@@ -36,6 +36,7 @@ import {
 } from "../RelationMetadataResolver";
 import { CascadeHandler } from "../CascadeHandler";
 import { runInSession } from "../../decorators/Transactional";
+import { declaredUniqueKeys, uniqueKeyOutsideTarget } from "./upsertUniqueKeys";
 import type { InheritanceStrategy } from "../../decorators/Inheritance";
 import { OrmError } from "../../errors/OrmError";
 import { OrmErrorCode } from "../../errors/OrmErrorCode";
@@ -275,6 +276,8 @@ export class WriteExecutor {
   private readonly upsertVersionWarnedEntities = new Set<Function>();
   /** SINGLE_TABLE children already warned that upsert skipped a sibling's row. */
   private readonly upsertSubtypeWarnedEntities = new Set<Function>();
+  /** Entity classes already warned that MySQL / MariaDB check every unique key. */
+  private readonly conflictTargetWarnedEntities = new Set<Function>();
 
   constructor(private readonly ctx: EntityManagerInternals) {
     this.dmlSqlBuilder = new DmlSqlBuilder(ctx);
@@ -4908,6 +4911,47 @@ export class WriteExecutor {
   }
 
   /**
+   * Warns once per entity class when an upsert or insertIgnore() on MySQL /
+   * MariaDB writes a unique key its conflict target does not cover. Those
+   * databases name no conflict target: `ON DUPLICATE KEY UPDATE` and
+   * `INSERT IGNORE` react to a duplicate on any unique key. A row that
+   * duplicates such a key updates the row holding it (insertIgnore() skips
+   * the row), where PostgreSQL and SQLite reject it. The keys are the ones
+   * the entity declares: the primary key and each `@UniqueIndex`.
+   */
+  private warnIfConflictTargetIgnored<T>(
+    entity: ClazzType<T>,
+    metadata: EntityScannerMetadata,
+    plan: UpsertPlan,
+    method: "upsert" | "batchUpsert" | "insertIgnore",
+  ): void {
+    if (!this.ctx.isMySqlFamily()) return;
+    if (this.conflictTargetWarnedEntities.has(entity)) return;
+    const written = new Set([
+      ...plan.insertableColumns.map((col: ColumnMetadata) => col.name),
+      ...plan.fkColumns.map((fk) => fk.joinColumn),
+    ]);
+    const keys = declaredUniqueKeys(
+      entity,
+      metadata.columns,
+      this.ctx.buildPropertyToColumnMap(metadata),
+    );
+    const key = uniqueKeyOutsideTarget(keys, plan.conflictNames, written);
+    if (!key) return;
+
+    this.conflictTargetWarnedEntities.add(entity);
+    const outcome =
+      method === "insertIgnore"
+        ? "is skipped"
+        : "updates the row that holds it";
+    this.ctx.getLogger().warn(
+      `${method}() on '${entity.name}' targets (${plan.conflictNames.join(", ")}), ` +
+        `but MySQL and MariaDB check every unique key: a row that duplicates (${key.join(", ")}) ${outcome}, ` +
+        `where PostgreSQL and SQLite reject it. Warned once per entity class.`,
+    );
+  }
+
+  /**
    * The tenant guard an upsert's conflict branch runs under, or null when the
    * entity is not tenant-scoped in this context.
    *
@@ -5058,6 +5102,7 @@ export class WriteExecutor {
     if (!plan) {
       return { affected: 0 };
     }
+    this.warnIfConflictTargetIgnored(entity, metadata, plan, "upsert");
 
     return this.ctx.executeInTransaction(async (session) => {
       const columnValues = this.upsertRowValues(plan, fieldsOf(row), "upsert()");
@@ -5117,6 +5162,7 @@ export class WriteExecutor {
     if (!plan) {
       return { affected: 0 };
     }
+    this.warnIfConflictTargetIgnored(entity, metadata, plan, "insertIgnore");
 
     return this.ctx.executeInTransaction(async (session) => {
       const columnValues = this.upsertRowValues(
@@ -5181,6 +5227,7 @@ export class WriteExecutor {
           (rel) => this.resolveFkValue(rel, fieldsOf(group.seeded[0])) !== undefined,
         );
         if (!plan) return [];
+        this.warnIfConflictTargetIgnored(entity, metadata, plan, "batchUpsert");
         const rows =
           plan.wrappedUpdate.length === 0 && plan.managed.reset.length > 0
             ? this.uniqueByConflictKey(metadata, plan, group.seeded)
