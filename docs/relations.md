@@ -920,17 +920,17 @@ The join table is queried to find which tag IDs belong to post #1, then those ta
 
 ### Managing Join Table Data
 
-To add or remove entries in the join table, execute SQL directly with `em.query()`. The join table is not an entity -- it is a pure relational bridge.
+The join table is not an entity. `attachRelation()` and `detachRelation()` add and remove one link in it. Both take the entity, the owner's key, the relation property and the related row's key, and both work from either side of the relation:
 
 ```typescript
-// Add a tag to a post
-await em.query("INSERT INTO post_tags (post_id, tag_id) VALUES ($1, $2)", [1, 3]);
+// Link post 1 to tag 3; a link that is already there is left alone
+await em.attachRelation(Post, 1, "tags", 3);
 
-// Remove a tag from a post
-await em.query("DELETE FROM post_tags WHERE post_id = $1 AND tag_id = $2", [1, 3]);
+// Remove that link
+await em.detachRelation(Post, 1, "tags", 3);
 ```
 
-> **Hint** See the [EntityManager](./entity-manager.md) documentation for details on `em.query()`.
+With `cascade` on the relation, `save()` links the rows of the collection as well ([Cascade on @ManyToMany](#cascade-on-manytomany)).
 
 ## Cascade -- Save/Delete with Parent
 
@@ -1041,6 +1041,31 @@ await em.save(User, { name: "alice", profile: { bio: "hi" }, avatar: { url: "a.p
 `restore()` only revives the targets of users that were soft-deleted, as with OneToMany children. `delete()` removes a soft-deleted user as well, and its cascaded rows go with it — on both OneToOne sides and for OneToMany children alike.
 
 Cascading on both sides is safe for an object graph that points back at the row being saved — `profile.user` set to the user itself, or each post in `user.posts` carrying `user`. A row already being saved further up the cascade is not saved again; the related row takes its key, and every row is written once.
+
+### Cascade on @ManyToMany
+
+With a cascade that saves (`"insert"`, `"update"` or `true`), `save()` and `saveMany()` link the rows a `@ManyToMany` collection holds. A row given as an object is saved first, so a new row is inserted and its key is written back onto the object. A bare key is linked as it is. The cascade works from either side of the relation.
+
+```typescript
+@Entity()
+class Post {
+  @ManyToMany(() => Tag, {
+    cascade: true,
+    joinTable: { name: "post_tags", joinColumn: "post_id", inverseJoinColumn: "tag_id" },
+  })
+  tags!: Tag[];
+}
+
+const orm = await em.findOne(Tag, { where: { label: "orm" } });
+await em.save(Post, { title: "Hello", tags: [orm, { label: "new" }, 7] });
+// Inserts the "new" tag, then links the post to it, to orm and to tag 7
+```
+
+The cascade only adds links. A link that is already there is left alone, and a row left out of the collection stays linked: saving the post again with `tags: [orm]` does not unlink the other two. Remove a link with `detachRelation()`.
+
+`"delete"` deletes no related row, since other owners may still link to it. Deleting the owner removes its links all the same, because the join table's foreign keys are `ON DELETE CASCADE`.
+
+Without a cascade that saves, `save()` links nothing, and a new row in the collection is reported under the [`unknownWriteKeys`](./entity-manager-writes.md#the-unknownwritekeys-policy) policy. Versions through 3.0.0 accepted `cascade` on a `@ManyToMany` and did nothing with it.
 
 ### What Happens Without Cascade
 

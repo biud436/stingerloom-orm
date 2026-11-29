@@ -40,7 +40,7 @@ interface DependentRelation {
 /** A relation property of a write payload holding a row the write does not persist. */
 export interface UnwrittenRelationPayload {
   property: string;
-  kind: "ManyToOne" | "OneToMany" | "OneToOne";
+  kind: "ManyToOne" | "OneToMany" | "OneToOne" | "ManyToMany";
 }
 
 /**
@@ -110,7 +110,8 @@ export class CascadeHandler {
    * On save, recursively persists the dependents of the saved row whose
    * cascade includes "insert" | "update": the children of each OneToMany
    * and the entity on the inverse side of each OneToOne. Each gets the
-   * parent's key in its join column first.
+   * parent's key in its join column first. Then each ManyToMany links the
+   * rows of its collection, saving them first (see {@link cascadeSaveManyToMany}).
    *
    * Runs scope-exempt: the child saves go through the public `ctx.save`
    * facade (kept so test spies / plugin wrappers observe them), but a cascade
@@ -161,6 +162,10 @@ export class CascadeHandler {
       if (!rel.joinColumn && !rel.inverseSide) continue;
       if (saves(rel.option?.cascade)) continue;
       relations.push({ property: rel.propertyKey, kind: "OneToOne", readTarget: () => rel.getRelatedEntity(), many: false });
+    }
+    for (const rel of this.resolver.resolveManyToManyMetadata(entity)) {
+      if (saves(rel.cascade)) continue;
+      relations.push({ property: rel.propertyKey, kind: "ManyToMany", readTarget: () => rel.getRelatedEntity(), many: true });
     }
     if (relations.length === 0) return [];
 
@@ -331,6 +336,67 @@ export class CascadeHandler {
           await this.ctx.save(RelatedEntity, counterpart);
         }
       });
+    }
+
+    await this.cascadeSaveManyToMany(entity, item, savedParentId, session);
+  }
+
+  /**
+   * The ManyToMany part of the save cascade, for a relation whose cascade
+   * includes "insert" | "update", on either side: each row of the collection
+   * is saved (a new one inserted, its key written back onto the object),
+   * then linked to the saved row in the join table. A bare key is linked as
+   * it is. A link already there is left alone, and a row left out of the
+   * collection stays linked: the cascade only adds links.
+   */
+  private async cascadeSaveManyToMany<T>(
+    entity: ClazzType<T>,
+    item: Partial<T>,
+    savedParentId: unknown,
+    session?: TransactionSessionManager,
+  ): Promise<void> {
+    for (const rel of this.resolver.resolveManyToManyMetadata(entity)) {
+      if (
+        !hasCascade(rel.cascade, "insert") &&
+        !hasCascade(rel.cascade, "update")
+      )
+        continue;
+      const rows = (item as any)[rel.propertyKey];
+      if (!Array.isArray(rows) || rows.length === 0) continue;
+
+      const RelatedEntity = rel.getRelatedEntity() as ClazzType<any>;
+      const relatedPk = this.resolver
+        .resolveEntityMetadata(RelatedEntity)
+        ?.columns.find((col: ColumnMetadata) => col.options?.primary);
+      if (!relatedPk) continue;
+      const key = relatedPk.propertyKey ?? relatedPk.name;
+
+      for (const row of rows) {
+        if (row !== null && typeof row === "object") {
+          // A row saved up the stack has no key yet; its own cascade links
+          // it once it has one.
+          if (!CascadeHandler.isAncestor(row)) {
+            await restoreOnRollback(this.sessionOf(session), [row], async () => {
+              const saved = session
+                ? await this.ctx.saveWithSession(RelatedEntity, row, session)
+                : await this.ctx.save(RelatedEntity, row);
+              if (row[key] === undefined || row[key] === null) {
+                row[key] = (saved as any)[key];
+              }
+            });
+          }
+        }
+        const relatedId =
+          row !== null && typeof row === "object" ? row[key] : row;
+        if (relatedId === undefined || relatedId === null) continue;
+        await this.ctx.linkManyToMany(
+          entity,
+          savedParentId,
+          rel.propertyKey,
+          relatedId,
+          this.sessionOf(session),
+        );
+      }
     }
   }
 

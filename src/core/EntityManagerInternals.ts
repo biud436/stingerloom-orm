@@ -303,6 +303,18 @@ export interface EntityManagerInternals {
     item: Partial<T>,
     session: TransactionSessionManager,
   ): Promise<InstanceType<ClazzType<T>>>;
+  /**
+   * Links `ownerId` to `relatedId` through the `@ManyToMany` named
+   * `propertyKey`, in `session` when given; an existing link is left as it
+   * is. The save cascade links a collection's rows with it.
+   */
+  linkManyToMany<T>(
+    entity: ClazzType<T>,
+    ownerId: unknown,
+    propertyKey: string,
+    relatedId: unknown,
+    session: TransactionSessionManager | undefined,
+  ): Promise<{ affected: number }>;
   find<T>(
     entity: ClazzType<T>,
     findOption: FindOption<T>,

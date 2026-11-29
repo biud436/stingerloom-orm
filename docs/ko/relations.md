@@ -929,17 +929,17 @@ WHERE "post_tags"."post_id" = 1;
 
 ### 조인 테이블 데이터 관리
 
-조인 테이블에 항목을 추가하거나 제거하려면 `em.query()`로 SQL을 직접 실행합니다. 조인 테이블은 엔티티가 아니라 관계를 잇기만 하는 테이블입니다.
+조인 테이블은 엔티티가 아니라 관계를 잇기만 하는 테이블입니다. 연결 하나를 추가할 때는 `attachRelation()`을 쓰고 제거할 때는 `detachRelation()`을 씁니다. 두 메서드는 엔티티, 그 엔티티 행의 키, 관계 속성, 관련 행의 키를 받습니다. 그리고 관계의 어느 쪽에서 호출해도 동작합니다.
 
 ```typescript
-// 글에 태그 추가
-await em.query("INSERT INTO post_tags (post_id, tag_id) VALUES ($1, $2)", [1, 3]);
+// 1번 글을 3번 태그와 연결합니다. 이미 있는 연결은 그대로 둡니다
+await em.attachRelation(Post, 1, "tags", 3);
 
-// 글에서 태그 제거
-await em.query("DELETE FROM post_tags WHERE post_id = $1 AND tag_id = $2", [1, 3]);
+// 그 연결을 제거합니다
+await em.detachRelation(Post, 1, "tags", 3);
 ```
 
-> 힌트: `em.query()`의 자세한 내용은 [EntityManager](./entity-manager.md) 문서를 참고하세요.
+관계에 `cascade`가 있으면 `save()`도 컬렉션의 행을 연결합니다([@ManyToMany의 cascade](#manytomany의-cascade)).
 
 ## Cascade: 부모와 함께 저장/삭제
 
@@ -1056,6 +1056,31 @@ await em.save(User, { name: "alice", profile: { bio: "hi" }, avatar: { url: "a.p
 `restore()`는 OneToMany 자식과 마찬가지로 소프트 삭제되어 있던 user의 대상만 복원합니다. `delete()`는 소프트 삭제된 user도 삭제하고 그 user의 cascade 대상도 함께 삭제합니다. OneToOne 양쪽과 OneToMany 자식 모두 같습니다.
 
 저장 중인 행을 다시 가리키는 객체 그래프에서도 양쪽에 cascade를 걸어도 안전합니다. `profile.user`에 user 자신을 넣거나 `user.posts`의 각 post가 `user`를 들고 있는 경우가 그 예입니다. cascade 상위에서 이미 저장 중인 행은 다시 저장하지 않습니다. 관련 행은 그 행의 키를 받아 갑니다. 그래서 모든 행은 한 번씩만 쓰입니다.
+
+### @ManyToMany의 cascade
+
+저장하는 cascade(`"insert"`, `"update"`, `true`)가 있으면 `save()`와 `saveMany()`는 `@ManyToMany` 컬렉션에 든 행을 연결합니다. 객체로 준 행은 먼저 저장합니다. 그래서 새 행은 삽입되고 그 키가 객체에 기록됩니다. 키 값만 준 행은 그 키로 바로 연결합니다. 이 cascade는 관계의 어느 쪽에서든 동작합니다.
+
+```typescript
+@Entity()
+class Post {
+  @ManyToMany(() => Tag, {
+    cascade: true,
+    joinTable: { name: "post_tags", joinColumn: "post_id", inverseJoinColumn: "tag_id" },
+  })
+  tags!: Tag[];
+}
+
+const orm = await em.findOne(Tag, { where: { label: "orm" } });
+await em.save(Post, { title: "Hello", tags: [orm, { label: "new" }, 7] });
+// "new" 태그를 삽입합니다. 그리고 글을 그 태그, orm 태그, 7번 태그와 연결합니다
+```
+
+이 cascade는 연결을 추가하기만 합니다. 이미 있는 연결은 그대로 둡니다. 컬렉션에서 빠진 행의 연결도 남습니다. 예를 들어 `tags: [orm]`으로 글을 다시 저장해도 "new" 태그와 7번 태그의 연결은 끊기지 않습니다. 연결을 제거하려면 `detachRelation()`을 씁니다.
+
+`"delete"`는 관련 행을 삭제하지 않습니다. 관련 행이 다른 행과도 연결되어 있을 수 있기 때문입니다. 다만 글을 삭제하면 그 글의 연결은 함께 삭제됩니다. 조인 테이블의 외래 키에 `ON DELETE CASCADE`가 걸려 있기 때문입니다.
+
+저장하는 cascade가 없으면 `save()`는 아무것도 연결하지 않습니다. 그리고 컬렉션에 든 새 행을 [`unknownWriteKeys`](./entity-manager-writes.md#unknownwritekeys-정책) 정책에 따라 보고합니다. 3.0.0 이하 버전은 `@ManyToMany`의 `cascade`를 받기만 하고 아무 동작도 하지 않았습니다.
 
 ### Cascade가 없을 때
 
