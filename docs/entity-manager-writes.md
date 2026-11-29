@@ -658,6 +658,21 @@ The conflict columns (third argument) must have a unique constraint or be the pr
 
 A name that is neither a property key nor a column of the entity throws `InvalidQueryError` (`ORM_INVALID_QUERY`) naming the closest column, before anything is sent. Each entry used to reach the database as written, so under `SnakeNamingStrategy` the property name `userEmail` failed with the driver's unknown-column error, and on MySQL, whose statement names no conflict target, a misspelled name went unnoticed.
 
+### MySQL and MariaDB check every unique key
+
+MySQL and MariaDB take no conflict target. `ON DUPLICATE KEY UPDATE` reacts to a duplicate on any unique key of the table, the primary key included, so the conflict columns do not choose which key decides the conflict there; they only stay out of the update. A row that duplicates another unique key updates the row that holds that key. With unique `slug` and `email`:
+
+```typescript
+// Stored: { id: 1, slug: "a", email: "x@example.com", name: "first" }
+await em.upsert(Member, { slug: "b", email: "x@example.com", name: "second" }, ["slug"]);
+// MySQL / MariaDB: member 1 now has name "second"; its slug stays "a"
+// PostgreSQL / SQLite: rejected with ORM_UNIQUE_VIOLATION on email
+```
+
+`insertIgnore()` splits the same way: MySQL and MariaDB skip the row, PostgreSQL and SQLite reject it.
+
+The ORM keeps each database's behaviour. On MySQL and MariaDB, `upsert()`, `batchUpsert()` and `insertIgnore()` log a warning once per entity class when the row writes a unique key the conflict target does not cover. The keys checked are the ones the entity declares: the primary key and each `@UniqueIndex`. A key that contains the whole conflict target is not reported, because it can only collide where the target does.
+
 ### MySQL 8.0.19+: the proposed row through a row alias
 
 The MySQL SQL on this page is what MariaDB and MySQL before 8.0.19 receive: the conflict branch reads each proposed value with `VALUES(col)`. MySQL 8.0.20 deprecated that function in favour of a row alias, so on MySQL 8.0.19 and later the same upsert declares one and reads through it:

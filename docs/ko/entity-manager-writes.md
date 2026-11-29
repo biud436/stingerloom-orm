@@ -658,6 +658,21 @@ ON DUPLICATE KEY UPDATE `name` = VALUES(`name`), `lastLoginAt` = VALUES(`lastLog
 
 엔티티의 속성 키도 컬럼도 아닌 이름은 쿼리를 보내기 전에 `InvalidQueryError`(`ORM_INVALID_QUERY`)로 거부합니다. 에러 메시지에는 가장 가까운 컬럼이 나옵니다. 예전에는 적은 이름이 그대로 데이터베이스까지 전달됐습니다. 그래서 `SnakeNamingStrategy`에서 속성 이름 `userEmail`을 쓰면 드라이버의 알 수 없는 컬럼 에러로 실패했습니다. MySQL은 SQL 문에 충돌 대상을 적지 않으므로 오타가 있어도 그냥 넘어갔습니다.
 
+### MySQL과 MariaDB의 고유 키 검사
+
+MySQL과 MariaDB에는 충돌 대상을 지정하는 문법이 없습니다. `ON DUPLICATE KEY UPDATE`는 기본 키를 포함한 테이블의 모든 고유 키에서 중복을 확인합니다. 그래서 충돌 컬럼을 지정해도 어느 키로 충돌을 판정할지는 바뀌지 않습니다. 충돌 컬럼은 갱신 목록에서 빠질 뿐입니다. 충돌 대상이 아닌 고유 키에서 값이 중복되는 행을 삽입하면 데이터베이스는 그 값을 가진 기존 행을 갱신합니다. 아래는 `slug`와 `email`에 각각 고유 제약 조건이 걸린 경우입니다.
+
+```typescript
+// 저장된 행: { id: 1, slug: "a", email: "x@example.com", name: "first" }
+await em.upsert(Member, { slug: "b", email: "x@example.com", name: "second" }, ["slug"]);
+// MySQL / MariaDB: 1번 회원의 name은 "second"로 갱신되고 slug는 "a"로 남습니다
+// PostgreSQL / SQLite: email이 중복되므로 ORM_UNIQUE_VIOLATION으로 거부합니다
+```
+
+`insertIgnore()`도 같은 차이가 있습니다. MySQL과 MariaDB는 그 행을 건너뜁니다. 반면 PostgreSQL과 SQLite는 그 행을 거부합니다.
+
+ORM은 이 차이를 그대로 둡니다. 대신 MySQL과 MariaDB에서는 삽입하는 행에 충돌 대상이 아닌 고유 키의 컬럼이 모두 들어 있으면 `upsert()`, `batchUpsert()`, `insertIgnore()`가 경고를 남깁니다. 경고는 엔티티 클래스마다 한 번만 남깁니다. 검사하는 키는 엔티티에 선언한 기본 키와 각 `@UniqueIndex`입니다. 충돌 대상의 컬럼을 모두 포함하는 키는 경고하지 않습니다. 그런 키의 값이 중복되면 충돌 대상의 값도 반드시 함께 중복되기 때문입니다.
+
 ### MySQL 8.0.19+: 행 별칭으로 읽는 제안 행
 
 이 페이지의 MySQL SQL 예시는 MariaDB와 8.0.19 이전 MySQL이 받는 형태입니다. 충돌 분기는 제안된 값을 `VALUES(col)`로 읽습니다. MySQL 8.0.20에서 이 함수가 deprecated가 됐고 대신 행 별칭을 권장합니다. 그래서 MySQL 8.0.19 이상에서는 같은 upsert가 별칭을 선언하고 그 별칭으로 값을 읽습니다.
