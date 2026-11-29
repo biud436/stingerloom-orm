@@ -854,6 +854,7 @@ author: t.manyToOne(() => Author, {
 - `lazy: true`: 즉시 로딩의 JOIN 대신 Proxy 기반 지연 로딩을 씁니다. 속성에 처음 접근하는 순간 쿼리를 실행합니다. `eager`와 `lazy`는 함께 쓰지 못합니다. 둘 다 설정하면 `eager`가 우선합니다.
 - `createForeignKeyConstraints: false`: 로딩과 캐스케이드 같은 논리적 관계는 유지합니다. 그리고 생성하는 DDL에서 외래 키 제약만 생략합니다. 다른 데이터베이스를 참조하는 경우나 제약 검사가 부담스러운 쓰기 집약 테이블에 유용합니다.
 - `inverseSide`: `oneToOne`만 받는 옵션입니다. 대상 엔티티에서 이쪽을 되돌아 가리키는 속성의 이름입니다. 이 옵션을 주면 관계를 양방향으로 탐색할 수 있습니다. `@OneToOne`의 `inverseSide`와 같습니다.
+- `unique: false`: `oneToOne`만 받는 옵션입니다. 소유 측 외래 키 컬럼에 생성하는 고유 인덱스를 생략합니다([소유 측 고유 인덱스](./relations.md#소유-측-고유-인덱스)).
 
 `oneToMany`는 역방향 속성 이름을 필수 두 번째 인자로 받습니다. 위 예제에서는 `Post`의 `manyToOne` 필드인 `"author"`가 이 인자입니다. 선택 옵션으로 `{ cascade }`도 받습니다. `manyToMany`는 `{ joinTable, mappedBy, cascade }`를 받습니다. 조인 테이블을 소유 측에 선언하면 조인 테이블 DDL을 자동으로 생성합니다. 로딩 전략과 캐스케이드의 개념은 [관계](./relations.md)를 참고하세요.
 

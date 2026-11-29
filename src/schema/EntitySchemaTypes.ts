@@ -164,6 +164,14 @@ export interface OneToOneRelationDef {
   createForeignKeyConstraints?: boolean;
 
   /**
+   * Whether the join column gets a unique index, so the database keeps one
+   * owner per related row. Set it to false for a table that already holds
+   * duplicates, where creating the index fails. Owning side only.
+   * @default true
+   */
+  unique?: boolean;
+
+  /**
    * FK column metadata (name, type, nullable, referencedColumn).
    * Decorator-free equivalent of pairing `@RelationColumn(...)` with the
    * owning side of the relation.

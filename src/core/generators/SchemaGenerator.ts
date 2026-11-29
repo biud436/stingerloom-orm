@@ -45,9 +45,11 @@ import {
 import { PrimaryKeyNotFoundError } from "../../errors/PrimaryKeyNotFoundError";
 import {
   collectTableForeignKeys,
+  collectTableRelations,
   generatorRelationResolver,
   TableForeignKey,
 } from "./tableRelations";
+import { oneToOneUniqueColumns } from "../oneToOneUniqueColumns";
 import {
   buildCreateTableDefinitions,
   buildInlineForeignKeyClause,
@@ -204,11 +206,24 @@ export class SchemaGenerator {
   generateUniqueIndexDDL<T>(entity: ClazzType<T>): string[] {
     const tableName = this.getTableName(entity);
     const schema = this.schemaOf(entity);
-    const uniqueIndexes = this.getUniqueIndexes(entity);
     const propColMap = this.buildPropertyToColumnMap(entity);
-    return uniqueIndexes.map((uq) => {
-      // Resolve property keys to actual DB column names (#176)
-      const resolvedColumns = uq.columns.map((col) => propColMap.get(col) ?? col);
+    // Resolve property keys to actual DB column names (#176)
+    const declared = this.getUniqueIndexes(entity).map((uq) => ({
+      columns: uq.columns.map((col) => propColMap.get(col) ?? col),
+      name: uq.name,
+    }));
+    // The owning side of each @OneToOne whose join column is on this table.
+    const primaryKey = this.getColumns(entity)
+      .filter((col) => col.options?.primary)
+      .map((col) => col.name);
+    const oneToOnes = collectTableRelations(entity, generatorRelationResolver())
+      .oneToOnes.map((r) => r.relation);
+    const implicit = oneToOneUniqueColumns(oneToOnes, [
+      primaryKey,
+      ...declared.map((uq) => uq.columns),
+    ]).map((column) => ({ columns: [column], name: undefined as string | undefined }));
+    return [...declared, ...implicit].map((uq) => {
+      const resolvedColumns = uq.columns;
       const indexName = uq.name ?? this.namingStrategy.uniqueIndexName(tableName, resolvedColumns);
       const columnList = resolvedColumns
         .map((col) => this.wrapId(col))

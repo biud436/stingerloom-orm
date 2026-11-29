@@ -146,16 +146,18 @@ describe.each(drivers)(
     });
 
     it("the batch inserts write each row's key", async () => {
+      // Each owner its own profile: the join column is unique.
+      const third = await em.save(ProfileE, { bio: "third" });
       await em.insertMany(UserE, [
         { name: "a", profile: first },
         { name: "b", profileId: second.id },
       ]);
-      await em.saveMany(UserE, [{ name: "c", profile: second.id }]);
+      await em.saveMany(UserE, [{ name: "c", profile: third.id }]);
 
       expect(await userKeys()).toEqual([
         { name: "a", fk: first.id },
         { name: "b", fk: second.id },
-        { name: "c", fk: second.id },
+        { name: "c", fk: third.id },
       ]);
     });
 

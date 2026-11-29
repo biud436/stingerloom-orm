@@ -71,6 +71,9 @@ type EntityRecord = Record<string, unknown>;
  * Every relation load uses a batched IN query to avoid N+1 problems.
  */
 export class RelationLoader {
+  /** Inverse `@OneToOne` relations already warned about more than one owner. */
+  private readonly sharedOwnerWarned = new Set<string>();
+
   constructor(
     private readonly resolver: RelationMetadataResolver,
     private readonly ctx: EntityManagerInternals,
@@ -1183,6 +1186,9 @@ export class RelationLoader {
         for (const parent of parents) {
           const group = relatedByParentId.get(this.parentIdOf(parent, pk));
           parent[rel.propertyKey] = group ? group[group.length - 1] : null;
+          if (group && group.length > 1) {
+            this.warnSharedOwner(entity, rel.propertyKey, RelatedEntity, fkColumn);
+          }
         }
       } else {
         for (const parent of parents) {
@@ -1190,6 +1196,29 @@ export class RelationLoader {
         }
       }
     }
+  }
+
+  /**
+   * Warns once per relation when the inverse side of a `@OneToOne` finds
+   * more than one owner row for a parent. The relation takes the last row
+   * read, which is not a choice the caller made. The owner's unique index
+   * prevents this; a table created without it (`unique: false`, or before
+   * the index existed) can hold such rows.
+   */
+  private warnSharedOwner(
+    entity: ClazzType<any>,
+    propertyKey: string,
+    owner: ClazzType<any>,
+    fkColumn: string,
+  ): void {
+    const key = `${entity.name}.${propertyKey}`;
+    if (this.sharedOwnerWarned.has(key)) return;
+    this.sharedOwnerWarned.add(key);
+    this.ctx.getLogger().warn(
+      `${key} is a @OneToOne, but more than one ${owner.name} row has the same ${fkColumn}; ` +
+        `the relation holds the last one read. Remove the duplicates; the unique index on ${fkColumn} then keeps them out. ` +
+        `Warned once per relation.`,
+    );
   }
 
   /**
