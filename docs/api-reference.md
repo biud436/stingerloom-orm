@@ -1191,7 +1191,7 @@ try {
 }
 ```
 
-`cause` holds the driver error behind `ORM_CONNECTION_FAILED`, `ORM_SCHEMA_SYNC_FAILED`, `ORM_QUERY_TIMEOUT`, `ORM_UNIQUE_VIOLATION` and `ORM_FK_VIOLATION`, and the original error behind `ORM_TRANSACTION_ROLLBACK_FAILED`, so its own fields stay readable: `(e.cause as { code?: string }).code` is `"ECONNREFUSED"`, a PostgreSQL SQLSTATE such as `"28P01"`, or a MySQL code such as `"ER_BAD_DB_ERROR"` ([which failures fail `register()`](./configuration.md#what-counts-as-a-failed-attempt)).
+`cause` holds the driver error behind `ORM_CONNECTION_FAILED`, `ORM_SCHEMA_SYNC_FAILED`, `ORM_QUERY_TIMEOUT`, `ORM_UNIQUE_VIOLATION` and `ORM_FK_VIOLATION`, and the error that failed the transaction behind `ORM_TRANSACTION_ROLLBACK_FAILED` and a transaction's `ORM_CONNECTION_LOST`, so its own fields stay readable: `(e.cause as { code?: string }).code` is `"ECONNREFUSED"`, a PostgreSQL SQLSTATE such as `"28P01"`, or a MySQL code such as `"ER_BAD_DB_ERROR"` ([which failures fail `register()`](./configuration.md#what-counts-as-a-failed-attempt)).
 
 | Error | Code | Thrown when |
 |-------|------|-------------|
@@ -1211,11 +1211,11 @@ try {
 | `DatabaseNotConnectedError` | `ORM_NOT_CONNECTED` | Nothing is registered under the connection name, e.g. a query before `register()` |
 | `DatabaseConnectionFailedError` | `ORM_CONNECTION_FAILED` | A query cannot get a connection (server down, pool exhausted); the driver error is `cause`. Also has `status: 500` |
 | `NotSupportedDatabaseTypeError` | `ORM_UNSUPPORTED_DATABASE` | `type` names a database the ORM has no driver for. Also has `status: 500` |
-| `TransactionError` | `ORM_TRANSACTION_FAILED` | Deprecated: nothing in the ORM throws it, so `instanceof TransactionError` never matches. A rollback that fails is an `OrmError` with `ORM_TRANSACTION_ROLLBACK_FAILED` |
+| `TransactionError` | `ORM_TRANSACTION_FAILED` | Deprecated: nothing in the ORM throws it, so `instanceof TransactionError` never matches. A rollback that fails is an `OrmError` with `ORM_TRANSACTION_ROLLBACK_FAILED`, or `ORM_CONNECTION_LOST` when the connection is gone |
 
 `register()` reports a connection it cannot open as an `OrmError` with `ORM_CONNECTION_FAILED` too. `DatabaseConnectionFailedError` and `NotSupportedDatabaseTypeError` used to extend a separate `Exception` class and had no `code`; `Exception` is still exported, but no ORM error extends it.
 
-`ORM_CONNECTION_LOST` is the one code that is never thrown. A pooled connection the server closes while no statement is running on it has no caller to reject, so the `OrmError` goes to the [`onConnectionError`](./configuration.md#connections-lost-after-startup) option, or to a warning in the log when the option is not set; the driver error is its `cause`.
+`ORM_CONNECTION_LOST` reaches you two ways. A transaction whose connection the server closes throws it: the ROLLBACK cannot run, but the server has ended the transaction and nothing it wrote was committed, so running it again is the remedy. A pooled connection the server closes while no statement is running on it has no caller to reject, so that `OrmError` goes to the [`onConnectionError`](./configuration.md#connections-lost-after-startup) option, or to a warning in the log when the option is not set; the driver error is its `cause`.
 
 ### Constraint violations
 

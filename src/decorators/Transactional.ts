@@ -2,6 +2,7 @@
 import { AsyncLocalStorage } from "async_hooks";
 import { TransactionSessionManager } from "../dialects/TransactionSessionManager";
 import { runInTransactionFlow } from "../dialects/TransactionFlow";
+import { rollbackFailure } from "../dialects/rollbackFailure";
 import { TRANSACTION_ISOLATION_LEVEL } from "../dialects/IsolationLevel";
 import { OrmError } from "../errors/OrmError";
 import { OrmErrorCode } from "../errors/OrmErrorCode";
@@ -248,7 +249,11 @@ async function openTransaction(
     await session.commit();
     return result;
   } catch (error) {
-    await session.rollback();
+    try {
+      await session.rollback();
+    } catch (rollbackError) {
+      throw rollbackFailure(error, rollbackError);
+    }
     throw error;
   } finally {
     await session.close();

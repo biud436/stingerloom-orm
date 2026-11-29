@@ -21,6 +21,8 @@
 | query | 쿼리 | 질의 | |
 | transaction | 트랜잭션 | | |
 | savepoint | 세이브포인트 | | |
+| commit | 커밋 | | SQL 문을 가리킬 때는 `COMMIT`으로 씁니다. |
+| rollback | 롤백 | | SQL 문을 가리킬 때는 `ROLLBACK`으로 씁니다. |
 | tenant | 테넌트 | | |
 | relation | 관계 | 연관, 연관관계 | |
 | eager loading | 즉시 로딩 | eager 로딩 | 옵션 이름 `eager`는 그대로 씁니다. |

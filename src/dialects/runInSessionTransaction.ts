@@ -9,6 +9,7 @@ import { IConnection } from "./IConnection";
 import { IDataSource } from "./IDataSource";
 import { TRANSACTION_ISOLATION_LEVEL } from "./IsolationLevel";
 import { runInTransactionFlow } from "./TransactionFlow";
+import { rollbackFailure } from "./rollbackFailure";
 
 /**
  * Runs `work` in one transaction on the connection `session` checks out of
@@ -44,15 +45,7 @@ export function runInSessionTransaction<R>(
         try {
           await session.rollback();
         } catch (rollbackError) {
-          const original = error instanceof Error ? error : new Error(String(error));
-          const combined = new OrmError(
-            OrmErrorCode.TRANSACTION_ROLLBACK_FAILED,
-            `Transaction failed and rollback also failed: ${original.message}`,
-            undefined,
-            { cause: original },
-          );
-          (combined as any).rollbackError = rollbackError;
-          throw combined;
+          throw rollbackFailure(error, rollbackError);
         }
       }
       throw error;

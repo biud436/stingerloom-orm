@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { TransactionSessionManager } from "../../dialects/TransactionSessionManager";
 import { runInTransactionFlow } from "../../dialects/TransactionFlow";
+import { rollbackFailure } from "../../dialects/rollbackFailure";
 import { ReplicationNodeConfig } from "../../dialects/ReplicationRouter";
 import {
   ambientSessionFor,
@@ -9,7 +10,6 @@ import {
   validateTransactionOptions,
 } from "../../decorators/Transactional";
 import { MetadataContext } from "../../metadata/MetadataContext";
-import { OrmError } from "../../errors/OrmError";
 import { OrmErrorCode } from "../../errors/OrmErrorCode";
 import { isDeadlockError, isStatementTimeoutError } from "./internal-utils";
 import { QueryTimeoutError } from "../../errors/QueryTimeoutError";
@@ -118,16 +118,13 @@ export class TransactionRunner {
         this.ctx.notifyPluginAfterTransaction(false);
         await this.ctx.notifyTransactionSubscribers("afterTransactionRollback");
       } catch (rollbackError) {
-        this.ctx.getLogger().error(`Failed to rollback transaction: ${rollbackError}`);
-        const original = e instanceof Error ? e : new Error(String(e));
-        const combined = new OrmError(
-          OrmErrorCode.TRANSACTION_ROLLBACK_FAILED,
-          `Transaction failed and rollback also failed: ${original.message}`,
-          undefined,
-          { cause: original },
-        );
-        (combined as any).rollbackError = rollbackError;
-        throw combined;
+        const failure = rollbackFailure(e, rollbackError);
+        // A ROLLBACK on a lost connection is expected to fail; the error
+        // the caller gets says what happened.
+        if (failure.code === OrmErrorCode.TRANSACTION_ROLLBACK_FAILED) {
+          this.ctx.getLogger().error(`Failed to rollback transaction: ${rollbackError}`);
+        }
+        throw failure;
       }
       throw e;
     } finally {
