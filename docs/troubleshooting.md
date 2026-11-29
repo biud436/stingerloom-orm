@@ -45,7 +45,7 @@ ls ./mydb.sqlite
 WARN A pooled PostgreSQL connection was lost. terminating connection due to administrator command
 ```
 
-The server closed a connection the pool was holding: a restart, a failover, an administrator ending the session, or a firewall dropping an idle connection. The pool has already discarded it and opens a new one for the next query, so there is nothing to repair. A transaction that was running on that connection fails; run it again.
+The server closed a connection the pool was holding: a restart, a failover, an administrator ending the session, or a firewall dropping an idle connection. The pool has already discarded it and opens a new one for the next query, so there is nothing to repair. A transaction that was running on that connection fails with `ORM_CONNECTION_LOST`. Nothing it wrote was committed; run it again.
 
 To count these or send them to your own logger instead of the warning, pass `onConnectionError` ([Connections Lost After Startup](./configuration.md#connections-lost-after-startup)):
 
@@ -59,7 +59,7 @@ await em.register({
 });
 ```
 
-Versions through 3.0.0 did not handle this error on PostgreSQL. It reached the process as an uncaught exception (`terminating connection due to administrator command`, `Connection terminated unexpectedly`) and ended the application. If a database restart takes your process down, upgrade.
+Versions through 3.0.0 did not handle this error on PostgreSQL. It reached the process as an uncaught exception (`terminating connection due to administrator command`, `Connection terminated unexpectedly`) and ended the application. A transaction on the lost connection failed with `ORM_TRANSACTION_ROLLBACK_FAILED` ("Transaction failed and rollback also failed") on every database. If a database restart takes your process down, upgrade.
 
 ### Invalid configuration errors
 

@@ -1190,7 +1190,7 @@ try {
 }
 ```
 
-`cause`에는 `ORM_CONNECTION_FAILED`, `ORM_SCHEMA_SYNC_FAILED`, `ORM_QUERY_TIMEOUT`, `ORM_UNIQUE_VIOLATION`, `ORM_FK_VIOLATION` 뒤의 드라이버 에러와 `ORM_TRANSACTION_ROLLBACK_FAILED` 뒤의 원래 에러가 담깁니다. 그래서 그 에러의 필드도 그대로 남아 있습니다. `(e.cause as { code?: string }).code`는 `"ECONNREFUSED"`, `"28P01"` 같은 PostgreSQL SQLSTATE, `"ER_BAD_DB_ERROR"` 같은 MySQL 코드 가운데 하나입니다. 어떤 실패가 `register()`를 실패시키는지는 [실패한 시도로 치는 경우](./configuration.md#실패한-시도로-치는-경우)에 있습니다.
+`cause`에는 `ORM_CONNECTION_FAILED`, `ORM_SCHEMA_SYNC_FAILED`, `ORM_QUERY_TIMEOUT`, `ORM_UNIQUE_VIOLATION`, `ORM_FK_VIOLATION` 뒤의 드라이버 에러가 담깁니다. `ORM_TRANSACTION_ROLLBACK_FAILED`와 트랜잭션이 던진 `ORM_CONNECTION_LOST`의 `cause`에는 트랜잭션을 실패시킨 에러가 담깁니다. 그래서 `cause`에 담긴 에러의 필드도 그대로 남아 있습니다. `(e.cause as { code?: string }).code`는 `"ECONNREFUSED"`, `"28P01"` 같은 PostgreSQL SQLSTATE, `"ER_BAD_DB_ERROR"` 같은 MySQL 코드 가운데 하나입니다. 어떤 실패가 `register()`를 실패시키는지는 [실패한 시도로 치는 경우](./configuration.md#실패한-시도로-치는-경우)에 있습니다.
 
 | Error | 코드 | 던지는 경우 |
 |-------|------|-------------|
@@ -1210,11 +1210,13 @@ try {
 | `DatabaseNotConnectedError` | `ORM_NOT_CONNECTED` | 그 연결 이름으로 등록된 것이 없을 때 (예: `register()` 전의 쿼리) |
 | `DatabaseConnectionFailedError` | `ORM_CONNECTION_FAILED` | 쿼리가 연결을 얻지 못했을 때 (서버 다운, 풀 고갈). 드라이버 에러가 `cause`이고 `status: 500`도 있음 |
 | `NotSupportedDatabaseTypeError` | `ORM_UNSUPPORTED_DATABASE` | `type`이 ORM에 드라이버가 없는 데이터베이스일 때. `status: 500`도 있음 |
-| `TransactionError` | `ORM_TRANSACTION_FAILED` | deprecated. ORM 어디에서도 던지지 않으므로 `instanceof TransactionError`는 맞는 경우가 없습니다. 롤백 실패는 `ORM_TRANSACTION_ROLLBACK_FAILED` 코드의 `OrmError`입니다 |
+| `TransactionError` | `ORM_TRANSACTION_FAILED` | deprecated. ORM 어디에서도 던지지 않으므로 `instanceof TransactionError`는 맞는 경우가 없습니다. 롤백(rollback) 실패는 `ORM_TRANSACTION_ROLLBACK_FAILED` 코드의 `OrmError`입니다. 연결이 끊겨 롤백하지 못했으면 `ORM_CONNECTION_LOST`입니다 |
 
 `register()`도 열지 못한 연결을 `ORM_CONNECTION_FAILED` 코드의 `OrmError`로 알립니다. `DatabaseConnectionFailedError`와 `NotSupportedDatabaseTypeError`는 예전에는 별도의 `Exception` 클래스를 상속했고 `code`가 없었습니다. `Exception`은 지금도 export합니다. 하지만 이 클래스를 상속하는 ORM 에러는 없습니다.
 
-`ORM_CONNECTION_LOST`는 ORM이 던지지 않는 유일한 코드입니다. 실행 중인 SQL 문이 없는 풀 연결을 서버가 닫으면 그 에러를 받을 호출자가 없습니다. 그래서 이 `OrmError`는 [`onConnectionError`](./configuration.md#시작-이후-끊긴-연결) 옵션으로 전달합니다. 옵션을 설정하지 않았으면 경고 로그로 남깁니다. 드라이버 에러는 `cause`에 담습니다.
+`ORM_CONNECTION_LOST`를 받는 경로는 두 가지입니다. 하나는 트랜잭션이 쓰던 연결을 서버가 닫은 경우입니다. 그 트랜잭션은 이 에러를 던집니다. 이때 `ROLLBACK`은 실패합니다. 하지만 서버가 이미 트랜잭션을 끝냈으므로 그 트랜잭션의 변경 사항은 커밋(commit)되지 않았습니다. 그래서 트랜잭션을 다시 실행하면 됩니다.
+
+다른 하나는 실행 중인 SQL 문이 없는 풀 연결을 서버가 닫은 경우입니다. 이때는 이 에러를 받을 호출자가 없습니다. 그래서 이 `OrmError`는 [`onConnectionError`](./configuration.md#시작-이후-끊긴-연결) 옵션으로 전달합니다. 옵션을 설정하지 않았으면 경고 로그로 남깁니다. 드라이버 에러는 `cause`에 담습니다.
 
 ### 제약 조건 위반
 

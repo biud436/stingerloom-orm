@@ -45,7 +45,7 @@ ls ./mydb.sqlite
 WARN A pooled PostgreSQL connection was lost. terminating connection due to administrator command
 ```
 
-연결 풀이 보유하던 연결을 서버가 닫았다는 뜻입니다. 흔한 원인은 데이터베이스 재시작, 페일오버, 관리자의 세션 종료, 방화벽의 유휴 연결 차단입니다. 풀은 이미 그 연결을 버렸습니다. 그리고 다음 쿼리를 실행할 때 새 연결을 엽니다. 그래서 따로 복구할 것은 없습니다. 다만 그 연결에서 실행 중이던 트랜잭션은 실패합니다. 그 트랜잭션은 다시 실행하세요.
+연결 풀이 보유하던 연결을 서버가 닫았다는 뜻입니다. 흔한 원인은 데이터베이스 재시작, 페일오버, 관리자의 세션 종료, 방화벽의 유휴 연결 차단입니다. 풀은 이미 그 연결을 버렸습니다. 그리고 다음 쿼리를 실행할 때 새 연결을 엽니다. 그래서 따로 복구할 것은 없습니다. 다만 그 연결에서 실행 중이던 트랜잭션은 `ORM_CONNECTION_LOST`로 실패합니다. 그 트랜잭션의 변경 사항은 커밋(commit)되지 않았습니다. 그래서 트랜잭션을 다시 실행하면 됩니다.
 
 끊긴 연결을 직접 집계하거나 경고 로그 대신 자체 로거로 보내려면 `onConnectionError`를 넘깁니다([시작 이후 끊긴 연결](./configuration.md#시작-이후-끊긴-연결)).
 
@@ -59,7 +59,7 @@ await em.register({
 });
 ```
 
-3.0.0 이하 버전은 PostgreSQL에서 이 에러를 처리하지 않았습니다. 에러는 uncaught exception으로 프로세스까지 올라갔고 애플리케이션이 종료됐습니다. 이때 메시지는 `terminating connection due to administrator command`나 `Connection terminated unexpectedly`였습니다. 데이터베이스를 재시작할 때 프로세스도 함께 종료된다면 업그레이드하세요.
+3.0.0 이하 버전은 PostgreSQL에서 이 에러를 처리하지 않았습니다. 에러는 uncaught exception으로 프로세스까지 올라갔고 애플리케이션이 종료됐습니다. 이때 메시지는 `terminating connection due to administrator command`나 `Connection terminated unexpectedly`였습니다. 끊긴 연결에서 실행 중이던 트랜잭션은 데이터베이스와 상관없이 `ORM_TRANSACTION_ROLLBACK_FAILED`로 실패했습니다. 에러 메시지는 `Transaction failed and rollback also failed`였습니다. 데이터베이스를 재시작할 때 프로세스도 함께 종료된다면 업그레이드하세요.
 
 ### 잘못된 설정 에러
 
