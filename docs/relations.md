@@ -616,7 +616,7 @@ One user, one profile. You could put all profile fields directly on the User tab
 2. Different access patterns: the user table is read on every request, the profile only on the profile page
 3. Separation of concerns: user authentication data vs. display data
 
-A One-to-One relation creates a FK on one side (the "owner" side) that guarantees at most one related record.
+A One-to-One relation stores a foreign key on one side, the owner side. The foreign key column also gets a unique index, so no two owners point at the same related row ([One owner per related row](#one-owner-per-related-row)).
 
 ### Unidirectional (Owner Side Only)
 
@@ -671,9 +671,11 @@ ALTER TABLE "user"
   ADD CONSTRAINT "fk_user_profile_id_c3d4e5f6"
   FOREIGN KEY ("profile_id") REFERENCES "profile" ("id")
   ON DELETE NO ACTION ON UPDATE NO ACTION;
+
+CREATE UNIQUE INDEX "uq_user_profile_id" ON "user" ("profile_id");
 ```
 
-A `profile_id` column is created in the user table. Since `eager: true`, the Profile is loaded together when querying User.
+A `profile_id` column with a unique index is created in the user table. Since `eager: true`, the Profile is loaded together when querying User.
 
 **Generated SQL for eager loading (PostgreSQL):**
 
@@ -690,6 +692,22 @@ WHERE "user"."id" = 1;
 ```
 
 > **Hint** `@OneToOne` resolves its FK column exactly like `@ManyToOne`: `@RelationColumn` first, then the legacy `joinColumn` option, then a `{propertyName}Id` `@Column` (e.g. `@Column({ name: "profile_fk" }) profileId: number`).
+
+### One Owner per Related Row
+
+The unique index on the join column is what keeps the relation one-to-one in the database. Saving a second user with the same profile fails with `ORM_UNIQUE_VIOLATION`. A NULL join column does not count, so any number of users can have no profile. A join column that is already unique by itself, such as the primary key or a single-column `@UniqueIndex`, gets no second index.
+
+`synchronize` adds the index to a table that already exists as well. If rows there already share a related row, the index cannot be created: `synchronize` logs the error and goes on, or stops the boot under `continueOnError: false`. Remove the duplicates, or keep the table as it is with `unique: false`:
+
+```typescript
+@OneToOne(() => Profile, { unique: false })
+@RelationColumn({ name: "profile_id" })
+profile!: Profile;
+```
+
+Without the index nothing stops two owners from sharing a row. The inverse side (`profile.user`, below) then holds the last of them read, and the ORM logs a warning once per relation.
+
+A generated migration creates the index with a new table. For a table that already exists, `migrate:generate` writes no index; add it by hand ([Adding an Index](./migrations.md#adding-an-index)). Versions through 3.0.0 created no index for a `@OneToOne`.
 
 ### Saving the Owner Side
 

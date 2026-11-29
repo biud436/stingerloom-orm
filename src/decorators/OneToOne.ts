@@ -57,6 +57,14 @@ export type OneToOneOption<T = any> = {
   createForeignKeyConstraints?: boolean;
 
   /**
+   * Whether the join column gets a unique index, so the database keeps one
+   * owner per related row. Set it to false for a table that already holds
+   * duplicates, where creating the index fails. Owning side only.
+   * @default true
+   */
+  unique?: boolean;
+
+  /**
    * TypeScript property name that backs this relation's FK value.
    *
    * Stingerloom's convention is `{relationProp}Id` (e.g. relation `profile`

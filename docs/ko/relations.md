@@ -625,7 +625,7 @@ SELECT * FROM "owner" WHERE "id" = 3;
 2. 접근 패턴이 다릅니다. 사용자 테이블은 요청마다 읽지만 프로필은 프로필 페이지에서만 읽습니다.
 3. 관심사를 분리합니다. 사용자 인증 데이터와 화면에 표시할 데이터를 나눕니다.
 
-One-to-One 관계는 한쪽에 외래 키를 생성해 관련 행이 최대 하나임을 보장합니다. 외래 키가 있는 쪽이 소유 측입니다.
+One-to-One 관계는 한쪽에 외래 키를 둡니다. 외래 키가 있는 쪽이 소유 측입니다. 외래 키 컬럼에는 고유 인덱스도 생성합니다. 그래서 소유 측의 두 행이 같은 관련 행을 가리키지 못합니다([소유 측 고유 인덱스](#소유-측-고유-인덱스)).
 
 ### 단방향 (소유 측만)
 
@@ -680,9 +680,11 @@ ALTER TABLE "user"
   ADD CONSTRAINT "fk_user_profile_id_c3d4e5f6"
   FOREIGN KEY ("profile_id") REFERENCES "profile" ("id")
   ON DELETE NO ACTION ON UPDATE NO ACTION;
+
+CREATE UNIQUE INDEX "uq_user_profile_id" ON "user" ("profile_id");
 ```
 
-`profile_id` 컬럼은 user 테이블에 생성됩니다. `eager: true`이므로 User를 조회할 때 Profile도 함께 로드됩니다.
+user 테이블에는 고유 인덱스가 걸린 `profile_id` 컬럼이 생성됩니다. `eager: true`이므로 User를 조회할 때 Profile도 함께 로드됩니다.
 
 **즉시 로딩으로 생성되는 SQL (PostgreSQL):**
 
@@ -699,6 +701,22 @@ WHERE "user"."id" = 1;
 ```
 
 > 힌트: `@OneToOne`도 `@ManyToOne`과 같은 순서로 외래 키 컬럼을 결정합니다. `@RelationColumn`이 먼저이고 그다음이 레거시 `joinColumn` 옵션입니다. 마지막은 `{propertyName}Id` 패턴의 `@Column`입니다. `@Column({ name: "profile_fk" }) profileId: number`가 그 예입니다.
+
+### 소유 측 고유 인덱스
+
+외래 키 컬럼의 고유 인덱스가 데이터베이스 수준에서 One-to-One 관계를 보장합니다. 같은 프로필을 가리키는 사용자를 하나 더 저장하면 `ORM_UNIQUE_VIOLATION`으로 실패합니다. 외래 키 컬럼이 NULL인 행은 중복으로 보지 않습니다. 그래서 프로필이 없는 사용자는 몇 명이든 저장해도 됩니다. 외래 키 컬럼이 이미 기본 키이거나 단일 컬럼 `@UniqueIndex`로 고유하면 인덱스를 하나 더 생성하지 않습니다.
+
+`synchronize`는 이미 있는 테이블에도 이 인덱스를 추가합니다. 그 테이블에 같은 관련 행을 가리키는 행이 이미 둘 이상 있으면 인덱스를 생성하지 못합니다. 이때 `synchronize`는 에러를 로그로 남기고 계속 진행합니다. `continueOnError: false`이면 부팅을 중단합니다. 중복을 정리하면 이 문제가 해결됩니다. 테이블을 지금 상태로 두려면 `unique: false`를 지정합니다.
+
+```typescript
+@OneToOne(() => Profile, { unique: false })
+@RelationColumn({ name: "profile_id" })
+profile!: Profile;
+```
+
+인덱스가 없으면 소유 측의 두 행이 같은 관련 행을 가리킬 수 있습니다. 이때 아래에서 설명하는 역방향 측(`profile.user`)에는 그 가운데 마지막으로 조회한 행이 들어갑니다. 그리고 ORM은 이런 행을 발견하면 관계마다 한 번 경고를 남깁니다.
+
+자동 생성한 마이그레이션에는 새 테이블과 함께 이 인덱스가 들어갑니다. 하지만 이미 있는 테이블에 추가할 인덱스는 `migrate:generate`가 작성하지 않습니다. 그런 인덱스는 마이그레이션에 직접 작성합니다([인덱스 추가](./migrations.md#인덱스-추가)). 3.0.0 이하 버전은 `@OneToOne`에 이 인덱스를 생성하지 않았습니다.
 
 ### 소유 측 저장
 

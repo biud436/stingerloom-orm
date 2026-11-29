@@ -4917,7 +4917,8 @@ export class WriteExecutor {
    * `INSERT IGNORE` react to a duplicate on any unique key. A row that
    * duplicates such a key updates the row holding it (insertIgnore() skips
    * the row), where PostgreSQL and SQLite reject it. The keys are the ones
-   * the entity declares: the primary key and each `@UniqueIndex`.
+   * the entity declares: the primary key, each `@UniqueIndex` and the join
+   * column of each owning `@OneToOne`.
    */
   private warnIfConflictTargetIgnored<T>(
     entity: ClazzType<T>,
@@ -4935,6 +4936,7 @@ export class WriteExecutor {
       entity,
       metadata.columns,
       this.ctx.buildPropertyToColumnMap(metadata),
+      this.resolver.resolveOneToOneMetadata(entity),
     );
     const key = uniqueKeyOutsideTarget(keys, plan.conflictNames, written);
     if (!key) return;

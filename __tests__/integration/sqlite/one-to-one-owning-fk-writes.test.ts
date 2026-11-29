@@ -204,17 +204,19 @@ describe("[Integration] SQLite: owning @OneToOne foreign keys are written", () =
     });
 
     it("insertMany() writes each row's key", async () => {
+      // Each owner its own profile: the join column is unique.
+      const third = await em.save(O2oFkProfile, { bio: "third" });
       await db().insertMany(E, [
         { name: "a", profile: first },
         { name: "b", profile: second.id },
-        { name: "c", profileId: first.id },
+        { name: "c", profileId: third.id },
         { name: "d" },
       ]);
 
       expect(await keys()).toEqual([
         { name: "a", fk: first.id },
         { name: "b", fk: second.id },
-        { name: "c", fk: first.id },
+        { name: "c", fk: third.id },
         { name: "d", fk: null },
       ]);
     });

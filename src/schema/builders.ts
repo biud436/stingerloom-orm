@@ -274,6 +274,8 @@ export interface OneToOneBuilderOptions {
   onDelete?: ReferentialAction;
   onUpdate?: ReferentialAction;
   createForeignKeyConstraints?: boolean;
+  /** See `OneToOneRelationDef.unique`. @default true */
+  unique?: boolean;
   relationColumn?: RelationColumnOption;
 }
 

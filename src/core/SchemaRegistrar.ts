@@ -9,6 +9,7 @@ import { getScannerInstance } from "../scanner/ScannerContainer";
 import { PostgresDriver } from "../dialects/postgres/PostgresDriver";
 import { SchemaGenerator, SchemaDialect } from "./generators/SchemaGenerator";
 import { describeSynchronizeGaps } from "./generators/uncomparedSchemaChanges";
+import { oneToOneUniqueColumns } from "./oneToOneUniqueColumns";
 import {
   ForeignKeyActions,
   referentialActionClause,
@@ -1521,15 +1522,22 @@ export class SchemaRegistrar {
   }
 
   /**
-   * Registers composite unique indexes declared via the @UniqueIndex decorator.
+   * Registers the table's unique indexes: each `@UniqueIndex`, and the join
+   * column of each owning `@OneToOne` (see {@link oneToOneUniqueColumns}).
    */
   async registerUniqueIndexes(TargetEntity: ClazzType<any>, tableName: string) {
-    const uniqueIndexes = Reflect.getMetadata(
-      UNIQUE_INDEX_TOKEN,
-      TargetEntity,
-    ) as UniqueIndexMetadata[] | undefined;
+    const uniqueIndexes =
+      (Reflect.getMetadata(UNIQUE_INDEX_TOKEN, TargetEntity) as
+        | UniqueIndexMetadata[]
+        | undefined) ?? [];
+    // The join columns on this table: a JOINED child's table does not hold
+    // the root's. The resolver may be a partial mock in unit tests.
+    const oneToOnes =
+      typeof this.resolver?.resolveOneToOneMetadata === "function"
+        ? this.tableRelations(TargetEntity).oneToOnes.map((r) => r.relation)
+        : [];
 
-    if (!uniqueIndexes || uniqueIndexes.length === 0) return;
+    if (uniqueIndexes.length === 0 && oneToOnes.length === 0) return;
 
     const driver = this.driverForEntity(TargetEntity);
 
@@ -1548,9 +1556,22 @@ export class SchemaRegistrar {
         : undefined,
     );
 
-    for (const uq of uniqueIndexes) {
-      // Resolve property keys to actual DB column names (#176)
-      const resolvedColumns = uq.columns.map((col) => propColMap.get(col) ?? col);
+    // Resolve property keys to actual DB column names (#176)
+    const declared = uniqueIndexes.map((uq) => ({
+      columns: uq.columns.map((col) => propColMap.get(col) ?? col),
+      name: uq.name,
+      oneToOne: false,
+    }));
+    const primaryKey = colMeta
+      .filter((col) => col.options?.primary)
+      .map((col) => col.name);
+    const implicit = oneToOneUniqueColumns(oneToOnes, [
+      primaryKey,
+      ...declared.map((uq) => uq.columns),
+    ]).map((column) => ({ columns: [column], name: undefined, oneToOne: true }));
+
+    for (const uq of [...declared, ...implicit]) {
+      const resolvedColumns = uq.columns;
       const indexName =
         uq.name ?? this.namingStrategy.uniqueIndexName(tableName, resolvedColumns);
 
@@ -1574,9 +1595,14 @@ export class SchemaRegistrar {
           // can leave a UniqueIndex pointing at a column that doesn't exist
           // yet. Log and continue so a single broken constraint doesn't
           // kill app boot — registerFullTextIndexes uses the same pattern.
+          // A @OneToOne's index also fails on rows that already share a
+          // related row.
           this.handleDdlError(
             err,
-            `Could not create unique index ${indexName} on ${tableName}(${resolvedColumns.join(", ")})`,
+            `Could not create unique index ${indexName} on ${tableName}(${resolvedColumns.join(", ")})` +
+              (uq.oneToOne
+                ? `. It keeps the @OneToOne one-to-one; if rows already share a related row, remove the duplicates or set unique: false on the relation`
+                : ""),
             this.activePolicy,
           );
         }

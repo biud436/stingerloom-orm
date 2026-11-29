@@ -667,6 +667,7 @@ interface OneToOneOption<T> {
   onDelete?: ReferentialAction;  // 'CASCADE' | 'SET NULL' | 'SET DEFAULT' | 'RESTRICT' | 'NO ACTION'
   onUpdate?: ReferentialAction;  // default: 'NO ACTION'
   createForeignKeyConstraints?: boolean;  // false to skip FK constraint in DDL
+  unique?: boolean;           // false to skip the join column's unique index (default: true)
 }
 
 interface ManyToManyOption<T> {

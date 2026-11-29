@@ -258,7 +258,7 @@ export class EntitySchemaRegistrar {
   private static registerOneToOne(
     cls: ClazzType,
     propertyKey: string,
-    def: { kind: "oneToOne"; target: () => ClazzType; joinColumn?: string; inverseSide?: string; eager?: boolean; cascade?: any; onDelete?: any; onUpdate?: any; createForeignKeyConstraints?: boolean; relationColumn?: any },
+    def: { kind: "oneToOne"; target: () => ClazzType; joinColumn?: string; inverseSide?: string; eager?: boolean; cascade?: any; onDelete?: any; onUpdate?: any; createForeignKeyConstraints?: boolean; unique?: boolean; relationColumn?: any },
   ): void {
     const scanner = getScannerInstance(OneToOneScanner);
 
@@ -281,6 +281,7 @@ export class EntitySchemaRegistrar {
         onDelete: def.onDelete,
         onUpdate: def.onUpdate,
         createForeignKeyConstraints: def.createForeignKeyConstraints,
+        unique: def.unique,
       },
     };
 
