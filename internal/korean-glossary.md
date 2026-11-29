@@ -11,6 +11,7 @@
 | connection | 연결 | 커넥션 | 연결을 맺는 동작도 "연결합니다"로 씁니다. |
 | connection pool | 연결 풀 | 커넥션 풀 | 문맥이 분명하면 "풀"로 줄입니다. |
 | connection leak | 연결 누수 | 커넥션 누수 | |
+| link | 연결 | 링크 | `@ManyToMany` 조인 테이블의 행 하나입니다. 데이터베이스 연결(connection)과는 문맥으로 구분합니다. |
 | row | 행 | 레코드, 로우 | |
 | column | 컬럼 | 열 | |
 | table | 테이블 | | |

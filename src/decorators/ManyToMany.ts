@@ -39,7 +39,12 @@ export type ManyToManyOption<T = any> = {
   mappedBy?: Extract<keyof T, string> | (string & {});
 
   /**
-   * Cascade option (insert, update, delete or true/false).
+   * Cascade option. With "insert" or "update" (or true), save() and
+   * saveMany() link the rows of the collection, on either side: a row given
+   * as an object is saved first, so a new one is inserted; a bare key is
+   * linked as it is. Links are only added — a row left out of the
+   * collection stays linked. "delete" deletes no related row; the join
+   * table's ON DELETE CASCADE removes the owner's links.
    */
   cascade?: CascadeOption;
 };

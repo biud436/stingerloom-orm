@@ -38,39 +38,65 @@ export class RelationExecutor {
     options: { ignoreExisting?: boolean } = {},
   ): Promise<{ affected: number }> {
     const ignoreExisting = options.ignoreExisting !== false;
+    return this.ctx.executeInTransaction((session) =>
+      this.attachInSession(
+        entity,
+        ownerId,
+        propertyKey,
+        relatedId,
+        session,
+        ignoreExisting,
+        "attachRelation()",
+      ),
+    );
+  }
+
+  /**
+   * {@link attachRelation} on a transaction the caller holds. The save
+   * cascade of a `@ManyToMany` links each row of the collection here, in the
+   * transaction that saved the owner. `site` names the call in the error
+   * for a row the active tenant cannot see.
+   */
+  async attachInSession<T>(
+    entity: ClazzType<T>,
+    ownerId: unknown,
+    propertyKey: keyof T & string,
+    relatedId: unknown,
+    session: TransactionSessionManager,
+    ignoreExisting: boolean,
+    site: string,
+  ): Promise<{ affected: number }> {
     const join = this.resolveJoinTableForRelation(entity, propertyKey);
 
     const tableName = this.ctx.wrapTable(join.tableName);
     const ownerCol = this.ctx.wrap(join.ownerColumn);
     const relatedCol = this.ctx.wrap(join.relatedColumn);
 
-    return this.ctx.executeInTransaction(async (session) => {
-      for (const [target, id] of [
-        [entity, ownerId],
-        [join.relatedEntity, relatedId],
-      ] as const) {
-        if (!(await this.isVisibleToTenant(target, id, session))) {
-          throw new EntityNotFoundError(
-            target.name,
-            `attachRelation() found no row with primary key ${String(id)} in the active tenant, so "${entity.name}.${propertyKey}" was not linked.`,
-          );
-        }
+    for (const [target, id] of [
+      [entity, ownerId],
+      [join.relatedEntity, relatedId],
+    ] as const) {
+      if (!(await this.isVisibleToTenant(target, id, session))) {
+        throw new EntityNotFoundError(
+          target.name,
+          `${site} found no row with primary key ${String(id)} in the active tenant, so "${entity.name}.${propertyKey}" was not linked.`,
+        );
       }
-      const insertSql = ignoreExisting
-        ? this.dmlSqlBuilder.buildInsertIgnoreJoinTableSql(
-            tableName,
-            ownerCol,
-            relatedCol,
-            ownerId,
-            relatedId,
-          )
-        : sql`INSERT INTO ${raw(tableName)} (${raw(ownerCol)}, ${raw(relatedCol)}) VALUES (${ownerId as any}, ${relatedId as any})`;
-      const queryResult: any = await session.query(insertSql);
-      const affected = this.ctx.isMySqlFamily()
-        ? (queryResult?.results?.affectedRows ?? 0)
-        : (queryResult?.rowCount ?? 0);
-      return { affected };
-    });
+    }
+    const insertSql = ignoreExisting
+      ? this.dmlSqlBuilder.buildInsertIgnoreJoinTableSql(
+          tableName,
+          ownerCol,
+          relatedCol,
+          ownerId,
+          relatedId,
+        )
+      : sql`INSERT INTO ${raw(tableName)} (${raw(ownerCol)}, ${raw(relatedCol)}) VALUES (${ownerId as any}, ${relatedId as any})`;
+    const queryResult: any = await session.query(insertSql);
+    const affected = this.ctx.isMySqlFamily()
+      ? (queryResult?.results?.affectedRows ?? 0)
+      : (queryResult?.rowCount ?? 0);
+    return { affected };
   }
 
   /**

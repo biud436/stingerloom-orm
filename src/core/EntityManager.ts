@@ -425,6 +425,10 @@ export class EntityManager implements BaseEntityManager {
     buildFindStatement: (e, o) => this.readExecutor.buildFindStatement(e, o),
     save: (e, i) => this.save(e, i),
     saveWithSession: (e, i, s) => this.finishWrite(e, this.writeExecutor.saveInternal(e, i, s), s),
+    linkManyToMany: (e, owner, property, related, s) =>
+      s
+        ? this.relationExecutor.attachInSession(e, owner, property as never, related, s, true, "save()")
+        : this.relationExecutor.attachRelation(e, owner, property as never, related),
     find: (e, o) => this.find(e, o),
     findOne: (e, o) => this.findOne(e, o),
     findAndCount: (e, o) => this.findAndCount(e, o),

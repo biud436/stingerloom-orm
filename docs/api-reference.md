@@ -675,6 +675,7 @@ interface OneToOneOption<T> {
 interface ManyToManyOption<T> {
   joinTable?: { name: string; joinColumn: string; inverseJoinColumn: string };
   mappedBy?: Extract<keyof T, string> | (string & {});     // IntelliSense supported
+  cascade?: CascadeOption;    // insert/update: save() links the collection's rows, inserting new ones
 }
 
 type CascadeOption = boolean | ("insert" | "update" | "delete" | "remove")[];
