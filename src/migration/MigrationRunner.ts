@@ -19,6 +19,23 @@ function withoutFinalPeriod(message: string): string {
   return message.replace(/[.\s]+$/, "");
 }
 
+/**
+ * `value` as an `Error` for an `"error"` listener. An object with a string
+ * `message` passes through as it is: a driver error from another realm (Jest
+ * loads better-sqlite3 that way) fails `instanceof Error` but keeps its code.
+ */
+function asError(value: unknown, fallbackMessage?: string): Error {
+  if (value instanceof Error) return value;
+  if (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { message?: unknown }).message === "string"
+  ) {
+    return value as Error;
+  }
+  return new Error(fallbackMessage ?? String(value));
+}
+
 /** A migration that ran but whose tracking row could not be written. */
 class TrackingFailure extends Error {
   constructor(readonly trackError: unknown) {
@@ -90,6 +107,38 @@ export interface MigrationRunnerOptions {
   hooks?: MigrationHooks;
 }
 
+/**
+ * What an `"error"` listener of a {@link MigrationRunner} receives.
+ */
+export interface MigrationErrorEvent {
+  /**
+   * The failure. An `AdvisoryLockError` when the lock is not acquired within
+   * `lockTimeoutMs`; the error a migration, a hook or the database raised; an
+   * `OrmError` with `ORM_MIGRATION_NOT_FOUND` when a migration to revert is
+   * recorded but not registered with the runner.
+   */
+  error: Error;
+  /**
+   * `"up"` from `runAll()`, `run()` and `runUp()`; `"down"` from
+   * `rollback()`, `revertLast()` and `runDown()`.
+   */
+  direction: "up" | "down";
+  /**
+   * The migration whose failed `MigrationResult` reports this error.
+   * `undefined` for an error the method throws: the lock, the tracking table,
+   * a `beforeAll` / `afterAll` / `onError` hook.
+   */
+  migration?: string;
+}
+
+/**
+ * The events a {@link MigrationRunner} emits, with their listener types.
+ */
+export interface MigrationRunnerEvents {
+  error: (event: MigrationErrorEvent) => void | Promise<void>;
+}
+
+
 export abstract class MigrationRunner {
   private readonly logger = new Logger(MigrationRunner.name);
   private readonly migrations: Migration[];
@@ -99,6 +148,11 @@ export abstract class MigrationRunner {
   private readonly lockId: string;
   private readonly lockTimeoutMs: number;
   private readonly hooks: MigrationHooks;
+  private readonly listeners: {
+    [K in keyof MigrationRunnerEvents]?: MigrationRunnerEvents[K][];
+  } = {};
+  /** The listener a `once()` wrapper stands for, so `off()` finds it. */
+  private readonly onceListeners = new WeakMap<object, object>();
 
   constructor(
     migrations: Migration[],
@@ -113,6 +167,147 @@ export abstract class MigrationRunner {
     this.lockTimeoutMs = options?.lockTimeoutMs ?? 10000;
     this.tableName = options?.tableName ?? "__migrations";
     this.hooks = options?.hooks ?? {};
+  }
+
+  /**
+   * Subscribes to a runner event.
+   *
+   * `"error"` fires for each failure while `runAll()`, `run()`, `rollback()`,
+   * `revertLast()`, `runUp()` or `runDown()` runs, including the ones that
+   * never reach a `MigrationResult`: an `AdvisoryLockError`, a tracking
+   * table that cannot be created or read, a `beforeAll` / `afterAll` /
+   * `onError` hook that throws. The method still throws or returns the
+   * failed result as it would without a listener.
+   *
+   * The runner awaits each listener in the order they were added before it
+   * goes on. A listener that throws is logged as a warning: it does not
+   * replace the error, and the listeners after it still run.
+   *
+   * @example
+   *   runner.on("error", ({ error, direction, migration }) => {
+   *     if (error instanceof AdvisoryLockError) return; // another process is migrating
+   *     alert(`${direction} ${migration ?? "run"} failed: ${error.message}`);
+   *   });
+   */
+  on<K extends keyof MigrationRunnerEvents>(
+    event: K,
+    listener: MigrationRunnerEvents[K],
+  ): this {
+    const registered = (this.listeners[event] ??=
+      []) as MigrationRunnerEvents[K][];
+    registered.push(listener);
+    return this;
+  }
+
+  /**
+   * Removes a listener added with `on()` or `once()`. Does nothing when it
+   * was not added.
+   */
+  off<K extends keyof MigrationRunnerEvents>(
+    event: K,
+    listener: MigrationRunnerEvents[K],
+  ): this {
+    const registered = this.listeners[event] as
+      | MigrationRunnerEvents[K][]
+      | undefined;
+    if (!registered) return this;
+    const index = registered.findIndex(
+      (l) => l === listener || this.onceListeners.get(l) === listener,
+    );
+    if (index >= 0) registered.splice(index, 1);
+    return this;
+  }
+
+  /**
+   * Subscribes to the next firing of an event only.
+   */
+  once<K extends keyof MigrationRunnerEvents>(
+    event: K,
+    listener: MigrationRunnerEvents[K],
+  ): this {
+    const wrapper = ((...args: unknown[]) => {
+      this.off(event, wrapper);
+      return (listener as (...a: unknown[]) => unknown)(...args);
+    }) as MigrationRunnerEvents[K];
+    this.onceListeners.set(wrapper, listener);
+    return this.on(event, wrapper);
+  }
+
+  /**
+   * Tells the `"error"` listeners about a failure, one at a time.
+   */
+  private async emitError(event: MigrationErrorEvent): Promise<void> {
+    const registered = this.listeners.error;
+    if (!registered || registered.length === 0) return;
+    // A copy, so a listener that removes itself does not skip the next one.
+    for (const listener of registered.slice()) {
+      try {
+        await listener(event);
+      } catch (e: unknown) {
+        this.logger.warn(
+          `MigrationRunner "error" listener threw: ${asError(e).message}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Runs `step` and, when it throws, tells the `"error"` listeners before
+   * rethrowing. Steps never nest, so each error is reported once.
+   */
+  private async reportingThrown<T>(
+    direction: "up" | "down",
+    step: () => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await step();
+    } catch (e: unknown) {
+      await this.emitError({ error: asError(e), direction });
+      throw e;
+    }
+  }
+
+  /**
+   * Runs `body` holding the migration lock, reporting a failure to acquire
+   * or release it.
+   */
+  private async withLock<T>(
+    direction: "up" | "down",
+    body: () => Promise<T>,
+  ): Promise<T> {
+    await this.reportingThrown(direction, async () => {
+      const acquired = await this.driver.acquireAdvisoryLock(
+        this.lockId,
+        this.lockTimeoutMs,
+      );
+      if (!acquired) {
+        throw new AdvisoryLockError(
+          `Failed to acquire migration lock "${this.lockId}" within ${this.lockTimeoutMs}ms. Another migration may be running.`,
+        );
+      }
+    });
+    try {
+      return await body();
+    } finally {
+      await this.reportingThrown(direction, () =>
+        this.driver.releaseAdvisoryLock(this.lockId),
+      );
+    }
+  }
+
+  /**
+   * The failed result for a recorded migration that is not registered with
+   * the runner.
+   */
+  private async notRegistered(name: string): Promise<MigrationResult> {
+    const error = `Migration "${name}" not found in registered migrations.`;
+    this.logger.error(error);
+    await this.emitError({
+      error: new OrmError(OrmErrorCode.MIGRATION_NOT_FOUND, error),
+      direction: "down",
+      migration: name,
+    });
+    return { name, direction: "down", success: false, error };
   }
 
   /**
@@ -173,24 +368,14 @@ export abstract class MigrationRunner {
    * Uses an advisory lock to prevent concurrent execution.
    */
   async runAll(): Promise<MigrationResult[]> {
-    const acquired = await this.driver.acquireAdvisoryLock(
-      this.lockId,
-      this.lockTimeoutMs,
-    );
-
-    if (!acquired) {
-      throw new AdvisoryLockError(
-        `Failed to acquire migration lock "${this.lockId}" within ${this.lockTimeoutMs}ms. Another migration may be running.`,
-      );
-    }
-
-    try {
-      await this.ensureMigrationTable();
-      const executed = await this.getExecutedMigrations();
-      const pending = this.migrations.filter((m) => !executed.includes(m.name));
-
+    return this.withLock("up", async () => {
       const ctx = this.createContext();
-      await this.hooks.beforeAll?.(ctx);
+      const pending = await this.reportingThrown("up", async () => {
+        await this.ensureMigrationTable();
+        const executed = await this.getExecutedMigrations();
+        await this.hooks.beforeAll?.(ctx);
+        return this.migrations.filter((m) => !executed.includes(m.name));
+      });
 
       const results: MigrationResult[] = [];
 
@@ -202,26 +387,26 @@ export abstract class MigrationRunner {
         }
       }
 
-      await this.hooks.afterAll?.(ctx, results);
+      await this.reportingThrown("up", async () => {
+        await this.hooks.afterAll?.(ctx, results);
+      });
 
       return results;
-    } finally {
-      await this.driver.releaseAdvisoryLock(this.lockId);
-    }
+    });
   }
 
   /**
    * Applies a single migration.
    */
   async runUp(migration: Migration): Promise<MigrationResult> {
-    return this.apply(migration, "up");
+    return this.reportingThrown("up", () => this.apply(migration, "up"));
   }
 
   /**
    * Reverts a single migration.
    */
   async runDown(migration: Migration): Promise<MigrationResult> {
-    return this.apply(migration, "down");
+    return this.reportingThrown("down", () => this.apply(migration, "down"));
   }
 
   /**
@@ -296,6 +481,7 @@ export abstract class MigrationRunner {
         `Migration ${up ? "failed" : "revert failed"}: ${name} - ${error}` +
           (inTransaction ? " (rolled back: none of its changes were kept)" : ""),
       );
+      await this.emitError({ error: asError(cause, error), direction, migration: name });
       await this.hooks.onError?.(
         migration,
         cause instanceof Error ? cause : new Error(error),
@@ -396,6 +582,7 @@ export abstract class MigrationRunner {
           : `CRITICAL: Migration "${migration.name}" reverted but tracking record removal failed: ${msg}. ` +
               `The __migrations table may be out of sync.`,
       );
+      await this.emitError({ error: asError(trackError, msg), direction, migration: migration.name });
       return {
         name: migration.name,
         direction,
@@ -435,19 +622,11 @@ export abstract class MigrationRunner {
    * Uses an advisory lock to prevent concurrent execution.
    */
   async revertLast(): Promise<MigrationResult | null> {
-    const acquired = await this.driver.acquireAdvisoryLock(
-      this.lockId,
-      this.lockTimeoutMs,
-    );
-    if (!acquired) {
-      throw new AdvisoryLockError(
-        `Failed to acquire migration lock "${this.lockId}" within ${this.lockTimeoutMs}ms. Another migration may be running.`,
-      );
-    }
-
-    try {
-      await this.ensureMigrationTable();
-      const executed = await this.getExecutedMigrations();
+    return this.withLock("down", async () => {
+      const executed = await this.reportingThrown("down", async () => {
+        await this.ensureMigrationTable();
+        return this.getExecutedMigrations();
+      });
 
       if (executed.length === 0) {
         this.logger.info("No migrations to revert.");
@@ -458,15 +637,11 @@ export abstract class MigrationRunner {
       const migration = this.migrations.find((m) => m.name === lastName);
 
       if (!migration) {
-        const error = `Migration "${lastName}" not found in registered migrations.`;
-        this.logger.error(error);
-        return { name: lastName, direction: "down", success: false, error };
+        return this.notRegistered(lastName);
       }
 
       return this.runDown(migration);
-    } finally {
-      await this.driver.releaseAdvisoryLock(this.lockId);
-    }
+    });
   }
 
   /**
@@ -495,19 +670,11 @@ export abstract class MigrationRunner {
    * @param n number of migrations to revert. Defaults to 1.
    */
   async rollback(n: number = 1): Promise<MigrationResult[]> {
-    const acquired = await this.driver.acquireAdvisoryLock(
-      this.lockId,
-      this.lockTimeoutMs,
-    );
-    if (!acquired) {
-      throw new AdvisoryLockError(
-        `Failed to acquire migration lock "${this.lockId}" within ${this.lockTimeoutMs}ms. Another migration may be running.`,
-      );
-    }
-
-    try {
-      await this.ensureMigrationTable();
-      const executed = await this.getExecutedMigrations();
+    return this.withLock("down", async () => {
+      const executed = await this.reportingThrown("down", async () => {
+        await this.ensureMigrationTable();
+        return this.getExecutedMigrations();
+      });
       const results: MigrationResult[] = [];
 
       const toRevert = executed.slice(-n).reverse();
@@ -515,9 +682,7 @@ export abstract class MigrationRunner {
       for (const name of toRevert) {
         const migration = this.migrations.find((m) => m.name === name);
         if (!migration) {
-          const error = `Migration "${name}" not found in registered migrations.`;
-          this.logger.error(error);
-          results.push({ name, direction: "down", success: false, error });
+          results.push(await this.notRegistered(name));
           break;
         }
         const result = await this.runDown(migration);
@@ -528,9 +693,7 @@ export abstract class MigrationRunner {
       }
 
       return results;
-    } finally {
-      await this.driver.releaseAdvisoryLock(this.lockId);
-    }
+    });
   }
 
   /**

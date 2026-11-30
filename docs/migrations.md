@@ -348,7 +348,7 @@ Server B: acquireAdvisoryLock("stingerloom_migration_lock") -> acquired!
 Server B: checks __migrations table, finds nothing pending, exits
 ```
 
-If the lock cannot be acquired within the timeout (default: 10 seconds), the runner throws an `AdvisoryLockError`. Only an elapsed timeout is reported that way: any other failure while acquiring the lock (a dropped connection, a cancelled backend, MySQL's `GET_LOCK` reporting an error) is thrown as itself.
+If the lock cannot be acquired within the timeout (default: 10 seconds), the runner throws an `AdvisoryLockError`. Only an elapsed timeout is reported that way: any other failure while acquiring the lock (a dropped connection, a cancelled backend, MySQL's `GET_LOCK` reporting an error) is thrown as itself. [Listening for Errors](#listening-for-errors) shows how to tell the two apart.
 
 The lock belongs to a database session, so the runner keeps one pooled connection for the whole run and releases the lock on that connection; the migrations' statements use the rest of the pool. With a pool of one, the lock is taken on the single connection every statement shares, which still keeps other processes out but cannot keep a second runner in the same process out — run migrations from application code with a pool of at least two.
 
@@ -426,6 +426,64 @@ for (const result of results) {
 ```
 
 If a migration fails, the runner stops immediately -- it does not attempt to run subsequent migrations, because they likely depend on the one that failed. On PostgreSQL and SQLite the failed migration has been rolled back; on MySQL, `result.error` lists the statements that stayed applied (see [Migrations Run in a Transaction](#migrations-run-in-a-transaction)).
+
+---
+
+## Listening for Errors
+
+`runner.on("error", listener)` receives every failure while a runner applies or reverts migrations, in one place. That includes the failures a result never shows, because the method throws them: an `AdvisoryLockError` when another process holds the lock, a `__migrations` table that cannot be created or read, a `beforeAll` / `afterAll` / `onError` hook that throws. The runner still throws those and still returns failed results; the listener hears about them as well.
+
+```typescript
+import {
+  AdvisoryLockError,
+  OrmError,
+  OrmErrorCode,
+  PostgresMigrationRunner,
+} from "@stingerloom/orm";
+
+const runner = new PostgresMigrationRunner(migrations, em.getDriver()!, queryRunner);
+
+runner.on("error", async ({ error, direction, migration }) => {
+  if (error instanceof AdvisoryLockError) {
+    // Another process is migrating. It applies the same migrations, so there is nothing to fix.
+    console.warn(`Skipped migrate (${direction}): ${error.message}`);
+    return;
+  }
+  if (error instanceof OrmError && error.code === OrmErrorCode.MIGRATION_NOT_FOUND) {
+    // The database recorded a migration this build does not ship: an older build is rolling back.
+  }
+  await notifySlack(`Migration ${migration ?? "run"} failed (${direction}): ${error.message}`);
+});
+
+try {
+  const results = await runner.runAll();
+  if (results.some((r) => !r.success)) process.exitCode = 1;
+} catch (e) {
+  // The listener has already reported it. A held lock is not a failure of this process.
+  if (!(e instanceof AdvisoryLockError)) process.exitCode = 1;
+}
+```
+
+The listener receives one object:
+
+| Field | Value |
+|-------|-------|
+| `error` | The failure as it was raised. A dropped connection while taking the lock arrives as the driver's error, not as an `AdvisoryLockError` |
+| `direction` | `"up"` from `runAll()`, `run()` and `runUp()`; `"down"` from `rollback()`, `revertLast()` and `runDown()` |
+| `migration` | The name of the migration whose failed result reports the error; `undefined` when the method throws it |
+
+What each failure does:
+
+| Failure | `error` | The method | `migration` |
+|---------|---------|------------|-------------|
+| The lock is not acquired within `lockTimeoutMs` | `AdvisoryLockError` (`ORM_ADVISORY_LOCK_FAILED`) | Throws it | `undefined` |
+| Taking or releasing the lock raises an error, the `__migrations` table cannot be created or read, `beforeAll` / `afterAll` / `onError` throws | The error as it was raised | Throws it | `undefined` |
+| A migration's `up()` / `down()` fails, its `beforeEach` / `afterEach` throws, or its tracking row cannot be written or deleted | The error as it was raised | Returns `{ success: false }` | Its name |
+| `rollback()` / `revertLast()` meets a recorded migration the runner was not given | `OrmError` (`ORM_MIGRATION_NOT_FOUND`) | Returns `{ success: false }` | Its name |
+
+The runner awaits each listener in the order they were added before it throws or moves on, so a notification finishes before `runAll()` settles. While `runAll()`, `run()`, `rollback()` or `revertLast()` runs, the runner holds the migration lock until the listener returns. A listener that throws is logged as a warning: it does not replace the error, and the listeners after it still run. `runner.once("error", listener)` listens to the next error only, and `runner.off("error", listener)` removes a listener added either way.
+
+The `onError` [hook](#migration-hooks) still fires, with the `Migration` and its context, but only when a migration fails. The listener also receives the failures that belong to no migration. `MigrationCli` and the `stingerloom` CLI create their own runner, so to listen, construct the runner yourself.
 
 ---
 
@@ -793,6 +851,8 @@ interface MigrationHooks {
 | `afterEach` | After each successful migration | Migration, MigrationContext, duration in ms |
 | `onError` | When a migration fails | Migration, error, MigrationContext |
 
+To also receive failures outside a migration, such as an `AdvisoryLockError`, use an [`"error"` listener](#listening-for-errors).
+
 ### Example: Slack notification on failure
 
 `MigrationRunner` is abstract: construct the runner for your dialect -- `MySqlMigrationRunner`, `PostgresMigrationRunner` or `SqliteMigrationRunner`. It takes the migrations, the driver and a query runner (any object with a `query(sql)` method), then the options.
@@ -837,6 +897,9 @@ All hooks can be async (return a Promise) or synchronous. They run outside the m
 | `revertLast()` | Revert the last migration |
 | `getPendingMigrations()` | Return the list of pending migrations |
 | `getExecutedMigrations()` | Return the list of executed migrations |
+| `on("error", listener)` | Receive each failure while migrations are applied or reverted ([Listening for Errors](#listening-for-errors)) |
+| `once("error", listener)` | Receive the next failure only |
+| `off("error", listener)` | Remove a listener added with `on()` or `once()` |
 
 ---
 

@@ -33,6 +33,14 @@ export enum OrmErrorCode {
   ADVISORY_LOCK_FAILED = "ORM_ADVISORY_LOCK_FAILED",
   OPTIMISTIC_LOCK_FAILED = "ORM_OPTIMISTIC_LOCK_FAILED",
 
+  // Migration
+  /**
+   * `rollback()` / `revertLast()` met a migration the tracking table records
+   * but the runner was not given. Reported to the runner's `"error"`
+   * listeners; the method returns a failed `MigrationResult`.
+   */
+  MIGRATION_NOT_FOUND = "ORM_MIGRATION_NOT_FOUND",
+
   // Validation
   /** A validation decorator rejected a value: always a `ValidationError`. */
   VALIDATION_FAILED = "ORM_VALIDATION_FAILED",

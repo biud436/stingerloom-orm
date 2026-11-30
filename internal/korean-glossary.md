@@ -122,6 +122,8 @@
 | concrete subclass | 구체 서브클래스 | | |
 | copy (`clone()`의 결과) | 복사본 | 복제본 | 복제본은 레플리카와 헷갈립니다. |
 | Git repository | Git 저장소 | Git 리포지토리 | store를 가리키는 저장소와 구분하려고 항상 "Git"을 붙입니다. |
+| event | 이벤트 | | |
+| listener | 리스너 | 청취자 | |
 | global listener | 전역 리스너 | global listener | |
 | created at | 생성 일시 | 생성 시각, 처음 넣은 시각 | |
 | updated at | 수정 일시 | 수정 시각, 갱신 시각 | |

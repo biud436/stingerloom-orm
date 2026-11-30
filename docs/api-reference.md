@@ -913,6 +913,18 @@ interface MigrationRunnerOptions {
 }
 ```
 
+### MigrationErrorEvent
+
+```typescript
+interface MigrationErrorEvent {
+  error: Error;
+  direction: "up" | "down";
+  migration?: string;              // undefined when the method throws the error
+}
+```
+
+`runner.on("error", listener)` / `once` / `off` pass it to the listener for each failure while a `MigrationRunner` applies or reverts migrations, `AdvisoryLockError` included; `MigrationRunnerEvents` maps the event name to the listener type. [Migrations](./migrations.md#listening-for-errors) lists which failure arrives how.
+
 ### MigrationCli
 
 ```typescript
@@ -1282,6 +1294,8 @@ enum OrmErrorCode {
   // Locking
   ADVISORY_LOCK_FAILED = "ORM_ADVISORY_LOCK_FAILED",
   OPTIMISTIC_LOCK_FAILED = "ORM_OPTIMISTIC_LOCK_FAILED",
+  // Migration: passed to a MigrationRunner "error" listener, never thrown
+  MIGRATION_NOT_FOUND = "ORM_MIGRATION_NOT_FOUND",
   // Validation
   VALIDATION_FAILED = "ORM_VALIDATION_FAILED",
   VALIDATION_ERROR = "ORM_VALIDATION_FAILED", // deprecated: the value of VALIDATION_FAILED

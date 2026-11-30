@@ -348,7 +348,7 @@ Server B: acquireAdvisoryLock("stingerloom_migration_lock") -> acquired!
 Server B: checks __migrations table, finds nothing pending, exits
 ```
 
-타임아웃 안에 잠금을 획득하지 못하면 러너가 `AdvisoryLockError`를 던집니다(기본값: 10초). 이 에러로 보고되는 것은 타임아웃이 지났을 때뿐입니다. 잠금을 얻는 중에 다른 실패가 생기면 러너는 그 에러를 그대로 던집니다. 끊긴 연결, 취소된 백엔드, MySQL `GET_LOCK`이 보고한 에러가 그 예입니다.
+타임아웃 안에 잠금을 획득하지 못하면 러너가 `AdvisoryLockError`를 던집니다(기본값: 10초). 이 에러로 보고되는 것은 타임아웃이 지났을 때뿐입니다. 잠금을 얻는 중에 다른 실패가 생기면 러너는 그 에러를 그대로 던집니다. 끊긴 연결, 취소된 백엔드, MySQL `GET_LOCK`이 보고한 에러가 그 예입니다. 타임아웃과 그 밖의 실패를 구분하는 방법은 [에러 수신](#에러-수신)에 있습니다.
 
 이 잠금은 데이터베이스 세션에 속합니다. 그래서 러너는 실행하는 동안 풀의 연결 하나를 계속 잡고 있다가 그 연결에서 잠금을 해제합니다. 마이그레이션의 SQL 문은 풀의 나머지 연결을 씁니다. 풀 크기가 1이면 모든 SQL 문이 공유하는 그 연결에서 잠금을 잡습니다. 이때 다른 프로세스는 막지만 같은 프로세스의 두 번째 러너는 막지 못합니다. 애플리케이션 코드에서 마이그레이션을 실행한다면 풀 크기를 2 이상으로 두세요.
 
@@ -426,6 +426,70 @@ for (const result of results) {
 ```
 
 마이그레이션이 실패하면 러너는 즉시 멈추고 이후 마이그레이션을 실행하지 않습니다. 이후 마이그레이션은 대부분 실패한 마이그레이션에 의존하기 때문입니다. PostgreSQL과 SQLite에서는 실패한 마이그레이션이 이미 롤백된 상태입니다. MySQL에서는 적용된 채로 남은 SQL 문이 `result.error`에 나옵니다([마이그레이션과 트랜잭션](#마이그레이션과-트랜잭션) 참고).
+
+---
+
+## 에러 수신
+
+`runner.on("error", listener)`로 등록한 리스너는 마이그레이션을 적용하거나 되돌리는 동안 생긴 에러를 모두 받습니다. 메서드가 던져서 결과에 남지 않는 에러도 받습니다. 다른 프로세스가 잠금을 잡고 있을 때의 `AdvisoryLockError`가 그 예입니다. `__migrations` 테이블을 생성하거나 조회하지 못한 에러와 `beforeAll`·`afterAll`·`onError` 훅이 던진 에러도 마찬가지입니다. 리스너를 등록해도 메서드의 동작은 바뀌지 않습니다. 던지던 에러는 전과 같이 던집니다. 실패 결과도 전과 같이 반환합니다.
+
+```typescript
+import {
+  AdvisoryLockError,
+  OrmError,
+  OrmErrorCode,
+  PostgresMigrationRunner,
+} from "@stingerloom/orm";
+
+const runner = new PostgresMigrationRunner(migrations, em.getDriver()!, queryRunner);
+
+runner.on("error", async ({ error, direction, migration }) => {
+  if (error instanceof AdvisoryLockError) {
+    // 다른 프로세스가 같은 마이그레이션을 적용하는 중이므로 처리할 것이 없습니다.
+    console.warn(`Skipped migrate (${direction}): ${error.message}`);
+    return;
+  }
+  if (error instanceof OrmError && error.code === OrmErrorCode.MIGRATION_NOT_FOUND) {
+    // 새 빌드가 기록한 마이그레이션은 이전 빌드의 마이그레이션 목록에 없으므로 되돌리지 못합니다.
+  }
+  await notifySlack(`Migration ${migration ?? "run"} failed (${direction}): ${error.message}`);
+});
+
+try {
+  const results = await runner.runAll();
+  if (results.some((r) => !r.success)) process.exitCode = 1;
+} catch (e) {
+  // 다른 프로세스가 잠금을 잡고 있었던 경우는 실패로 보지 않습니다.
+  if (!(e instanceof AdvisoryLockError)) process.exitCode = 1;
+}
+```
+
+리스너는 객체 하나를 받습니다.
+
+| 필드 | 값 |
+|------|-----|
+| `error` | 발생한 에러 그대로입니다. 잠금을 얻는 중에 연결이 끊기면 리스너는 `AdvisoryLockError`가 아니라 드라이버가 던진 에러를 받습니다. |
+| `direction` | `runAll()`, `run()`, `runUp()`에서는 `"up"`입니다. `rollback()`, `revertLast()`, `runDown()`에서는 `"down"`입니다. |
+| `migration` | 실패 결과로 보고되는 마이그레이션의 이름입니다. 메서드가 던지는 에러에서는 `undefined`입니다. |
+
+실패마다 리스너가 받는 값과 메서드의 동작이 다릅니다.
+
+| 실패 | `error` | 메서드 | `migration` |
+|------|---------|--------|-------------|
+| `lockTimeoutMs` 안에 잠금을 얻지 못했을 때 | `AdvisoryLockError` (`ORM_ADVISORY_LOCK_FAILED`) | 에러를 던집니다 | `undefined` |
+| 잠금을 얻거나 해제하는 중에 에러가 났을 때, `__migrations` 테이블을 생성하거나 조회하지 못했을 때, `beforeAll`·`afterAll`·`onError` 훅이 에러를 던졌을 때 | 발생한 에러 그대로 | 에러를 던집니다 | `undefined` |
+| 마이그레이션의 `up()`·`down()`이 실패했을 때, 그 마이그레이션의 `beforeEach`·`afterEach` 훅이 에러를 던졌을 때, 추적 테이블의 행을 기록하거나 삭제하지 못했을 때 | 발생한 에러 그대로 | `{ success: false }`를 반환합니다 | 그 마이그레이션의 이름 |
+| `rollback()`·`revertLast()`가 추적 테이블에는 있지만 러너에 넘기지 않은 마이그레이션을 만났을 때 | `OrmError` (`ORM_MIGRATION_NOT_FOUND`) | `{ success: false }`를 반환합니다 | 그 마이그레이션의 이름 |
+
+러너는 리스너를 등록한 순서대로 하나씩 호출합니다. 그리고 각 리스너가 끝날 때까지 기다린 뒤에 에러를 던지거나 다음 단계로 넘어갑니다. 그래서 알림을 보내는 비동기 리스너도 `runAll()`이 끝나기 전에 완료됩니다. `runAll()`·`run()`·`rollback()`·`revertLast()`가 실행되는 동안 호출된 리스너가 끝날 때까지 러너는 마이그레이션 잠금을 계속 잡고 있습니다.
+
+리스너가 에러를 던지면 러너는 경고 로그만 남깁니다. 리스너가 던진 에러는 원래 에러를 대신하지 않습니다. 뒤에 등록된 리스너도 그대로 호출됩니다.
+
+`runner.once("error", listener)`는 다음 에러 하나만 받습니다. `runner.off("error", listener)`는 `on()`이나 `once()`로 등록한 리스너를 제거합니다.
+
+마이그레이션이 실패하면 [`onError` 훅](#마이그레이션-훅)도 전과 같이 실행됩니다. 이 훅은 `Migration` 객체와 컨텍스트를 받습니다. 그리고 마이그레이션 하나가 실패했을 때만 실행됩니다. 반면 리스너는 어느 마이그레이션에도 속하지 않는 실패까지 받습니다.
+
+`MigrationCli`와 `stingerloom` CLI는 러너를 내부에서 생성해서 씁니다. 그래서 리스너를 등록하려면 러너를 직접 생성해야 합니다.
 
 ---
 
@@ -803,6 +867,8 @@ interface MigrationHooks {
 | `afterEach` | 개별 마이그레이션 성공 후 | Migration, MigrationContext, 소요 시간(ms) |
 | `onError` | 마이그레이션 실패 시 | Migration, error, MigrationContext |
 
+`AdvisoryLockError`처럼 마이그레이션 밖에서 생긴 실패까지 받으려면 [`"error"` 리스너](#에러-수신)를 씁니다.
+
 ### 예제: 실패 시 Slack 알림
 
 `MigrationRunner`는 추상 클래스입니다. 다이얼렉트에 맞는 러너를 생성하세요. `MySqlMigrationRunner`, `PostgresMigrationRunner`, `SqliteMigrationRunner`가 있습니다. 러너는 마이그레이션 목록, 드라이버, 쿼리 러너를 차례로 받고 마지막에 옵션을 받습니다. 쿼리 러너는 `query(sql)` 메서드가 있는 객체면 무엇이든 됩니다.
@@ -847,6 +913,9 @@ await runner.runAll();
 | `revertLast()` | 마지막 마이그레이션을 되돌림 |
 | `getPendingMigrations()` | 대기 중인 마이그레이션 목록을 반환 |
 | `getExecutedMigrations()` | 실행된 마이그레이션 목록을 반환 |
+| `on("error", listener)` | 마이그레이션을 적용하거나 되돌리는 동안 생긴 에러를 받음 ([에러 수신](#에러-수신) 참고) |
+| `once("error", listener)` | 다음 에러 하나만 받음 |
+| `off("error", listener)` | `on()`이나 `once()`로 등록한 리스너를 제거 |
 
 ---
 

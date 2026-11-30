@@ -12,11 +12,13 @@ export {
   MigrationGenerateOptions,
 } from "./MigrationCli";
 export {
+  MigrationErrorEvent,
   MigrationHooks,
   MigrationQueryRunner,
   MigrationRecord,
   MigrationResult,
   MigrationRunner,
+  MigrationRunnerEvents,
   MigrationRunnerOptions,
 } from "./MigrationRunner";
 export { MySqlMigrationRunner } from "./MySqlMigrationRunner";

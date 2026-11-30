@@ -911,6 +911,18 @@ interface MigrationRunnerOptions {
 }
 ```
 
+### MigrationErrorEvent
+
+```typescript
+interface MigrationErrorEvent {
+  error: Error;
+  direction: "up" | "down";
+  migration?: string;              // 메서드가 던지는 에러에서는 undefined
+}
+```
+
+`runner.on("error", listener)`나 `runner.once("error", listener)`로 등록한 리스너가 받는 객체입니다. `MigrationRunner`는 마이그레이션을 적용하거나 되돌리는 동안 실패가 생길 때마다 이 객체를 리스너에 전달합니다. 리스너는 `AdvisoryLockError`도 이 객체의 `error`로 받습니다. 이벤트 이름과 리스너 타입의 대응은 `MigrationRunnerEvents`에 있습니다. 실패별로 리스너가 받는 값은 [마이그레이션](./migrations.md#에러-수신)에 있습니다.
+
 ### MigrationCli
 
 ```typescript
@@ -1283,6 +1295,8 @@ enum OrmErrorCode {
   // Locking
   ADVISORY_LOCK_FAILED = "ORM_ADVISORY_LOCK_FAILED",
   OPTIMISTIC_LOCK_FAILED = "ORM_OPTIMISTIC_LOCK_FAILED",
+  // Migration: MigrationRunner가 던지지 않고 "error" 리스너에만 전달합니다
+  MIGRATION_NOT_FOUND = "ORM_MIGRATION_NOT_FOUND",
   // Validation
   VALIDATION_FAILED = "ORM_VALIDATION_FAILED",
   VALIDATION_ERROR = "ORM_VALIDATION_FAILED", // deprecated: VALIDATION_FAILED와 같은 값
