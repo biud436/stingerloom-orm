@@ -209,7 +209,8 @@ For an entity in an inheritance hierarchy the pipeline reads the rows `em.find()
 | `SINGLE_TABLE` child | Its own subtype only: the shared table filtered by the discriminator |
 | `JOINED` child | Its table joined to the root's, so the inherited columns come back and work in `where`, `select` and `orderBy` |
 | `TABLE_PER_CLASS` root | Every concrete table through a `UNION ALL`. Each row carries every column of the hierarchy (`NULL` where its own table has none) and the discriminator column, and subclass properties work in `where` |
-| Any other entity (`SINGLE_TABLE` / `JOINED` root, `TABLE_PER_CLASS` child) | Its own table |
+| `SINGLE_TABLE` root | The shared table: every subtype's rows. Subclass properties work in `where`, `select` and `orderBy` |
+| Any other entity (`JOINED` root, `TABLE_PER_CLASS` child) | Its own table |
 
 A `JOINED` root reads its own table: every row of the hierarchy, with the root's columns only.
 

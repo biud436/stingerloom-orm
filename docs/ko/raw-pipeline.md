@@ -209,7 +209,8 @@ await MetadataContext.run("acme", async () => {
 | `SINGLE_TABLE` 자식 | 자기 서브타입만: 공유 테이블을 구분 컬럼(discriminator column)으로 거른 행 |
 | `JOINED` 자식 | 자식 테이블을 루트 테이블과 조인한 행. 상속한 컬럼도 함께 반환되고 `where`·`select`·`orderBy`에 쓸 수 있습니다 |
 | `TABLE_PER_CLASS` 루트 | 모든 구체 테이블을 `UNION ALL`로 합친 행. 각 행에는 계층의 모든 컬럼과 구분 컬럼이 들어 있습니다. 자기 테이블에 없는 컬럼은 `NULL`입니다. 서브클래스 속성으로 `where`를 걸 수 있습니다 |
-| 그 밖의 엔티티(`SINGLE_TABLE`·`JOINED` 루트, `TABLE_PER_CLASS` 자식) | 자기 테이블 |
+| `SINGLE_TABLE` 루트 | 공유 테이블에 있는 모든 서브타입의 행. 서브클래스 속성을 `where`·`select`·`orderBy`에 쓸 수 있습니다 |
+| 그 밖의 엔티티(`JOINED` 루트, `TABLE_PER_CLASS` 자식) | 자기 테이블 |
 
 `JOINED` 루트는 자기 테이블을 읽습니다. 그래서 계층의 모든 행이 나오지만 컬럼은 루트의 컬럼만 있습니다.
 

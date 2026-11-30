@@ -12,7 +12,8 @@
  *     their keys independently.
  *
  * SnakeNamingStrategy is on, so property names resolve to column names that
- * differ from them — a subclass's included, on the root.
+ * differ from them — a subclass's included, on a SINGLE_TABLE or
+ * TABLE_PER_CLASS root.
  */
 import "reflect-metadata";
 import {
@@ -44,6 +45,7 @@ class RpiDog extends RpiAnimal {
 @DiscriminatorValue("cat")
 class RpiCat extends RpiAnimal {
   @Column({ nullable: true }) lives?: string;
+  @Column({ type: "int", nullable: true }) napHours?: number;
 }
 
 @Entity({ name: "rpi_doc" })
@@ -106,7 +108,7 @@ describe("[Integration] SQLite: em.pipe() over inheritance hierarchies", () => {
     ({ base, em } = await makeEm());
     await em.save(RpiDog, { name: "rex", breed: "lab" });
     await em.save(RpiDog, { name: "ace", breed: "pug" });
-    await em.save(RpiCat, { name: "tom", lives: "9" });
+    await em.save(RpiCat, { name: "tom", lives: "9", napHours: 14 });
 
     await em.save(RpiReview, { docTitle: "spec", reviewer: "ann" });
     await em.save(RpiReview, { docTitle: "plan", reviewer: "bob" });
@@ -142,6 +144,22 @@ describe("[Integration] SQLite: em.pipe() over inheritance hierarchies", () => {
 
     it("reads every subtype through the root", async () => {
       expect(await em.pipe(RpiAnimal).count()).toBe(3);
+    });
+
+    it("filters, selects and keyset-orders the root by a subclass property", async () => {
+      expect(await em.pipe(RpiAnimal, { where: { napHours: 14 } }).count()).toBe(1);
+      const rows = await drain(
+        em
+          .pipe(RpiAnimal, {
+            where: { napHours: { isNull: false } },
+            select: ["name", "napHours"],
+            orderBy: { napHours: "DESC" },
+            keyset: true,
+            batchSize: 1,
+          })
+          .raw(),
+      );
+      expect(rows.map((r: any) => [r.name, r.nap_hours])).toEqual([["tom", 14]]);
     });
   });
 
