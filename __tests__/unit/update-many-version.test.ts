@@ -163,8 +163,10 @@ describe("updateMany @Version increment", () => {
     expect(sqlText).not.toMatch(/version/i);
   });
 
-  it("maps the version PROPERTY key to its DB column (NamingStrategy)", async () => {
-    setupEm(em, snakeVersionedMeta, "version");
+  // After register() applies the NamingStrategy, VERSION_TOKEN holds the DB
+  // column name ("row_version"), not the property key ("version").
+  it("bumps the renamed version column (NamingStrategy)", async () => {
+    setupEm(em, snakeVersionedMeta, "row_version");
 
     await em.updateMany(
       snakeVersionedMeta.target,
@@ -174,5 +176,19 @@ describe("updateMany @Version increment", () => {
 
     const sqlText = getUpdateSqlText();
     expect(sqlText).toMatch(/`row_version`\s*=\s*`row_version`\s*\+\s*1/);
+  });
+
+  it("writes an explicit version once when the column is renamed (NamingStrategy)", async () => {
+    setupEm(em, snakeVersionedMeta, "row_version");
+
+    await em.updateMany(
+      snakeVersionedMeta.target,
+      { title: "Updated", version: 5 } as any,
+      { where: { id: 1 } as any },
+    );
+
+    const sqlText = getUpdateSqlText();
+    expect(sqlText).not.toMatch(/`row_version`\s*=\s*`row_version`\s*\+\s*1/);
+    expect(sqlText.match(/`row_version`\s*=/g)).toHaveLength(1);
   });
 });
