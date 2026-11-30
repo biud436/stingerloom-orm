@@ -1,19 +1,19 @@
 # Stingerloom ORM - Project Context
 
-## 프로젝트 개요
+## Project Overview
 
-TypeScript 기반의 ORM으로, PostgreSQL/MySQL/SQLite를 지원하며 Docker OverlayFS 방식의 **레이어드 메타데이터 시스템**을 통해 멀티테넌시를 지원합니다.
+A TypeScript ORM that supports PostgreSQL, MySQL, and SQLite. It supports multi-tenancy through a **layered metadata system** modeled on Docker OverlayFS.
 
-- **패키지명:** `@stingerloom/orm` (v3.0.0)
-- **패키지 매니저:** pnpm
-- **npm 배포:** https://www.npmjs.com/package/@stingerloom/orm
-- **진입점:** `dist/index.js` (CJS) / `dist/esm/index.js` (ESM) / `dist/index.d.ts`
-- **서브패스:** `@stingerloom/orm/nestjs`
-- **CLI:** `stingerloom` (마이그레이션, 인트로스펙션)
+- **Package:** `@stingerloom/orm` (v3.0.0)
+- **Package manager:** pnpm
+- **npm:** https://www.npmjs.com/package/@stingerloom/orm
+- **Entry points:** `dist/index.js` (CJS) / `dist/esm/index.js` (ESM) / `dist/index.d.ts`
+- **Subpath:** `@stingerloom/orm/nestjs`
+- **CLI:** `stingerloom` (migrations, introspection)
 
 ---
 
-## 디렉토리 구조
+## Directory Structure
 
 ```
 /
@@ -34,85 +34,85 @@ TypeScript 기반의 ORM으로, PostgreSQL/MySQL/SQLite를 지원하며 Docker O
 │   │   ├── mysql/              # MySqlDriver, MySqlConnector, MySqlDataSource, MySqlTenantMigrationRunner
 │   │   ├── postgres/           # PostgresDriver, PostgresConnector, PostgresDataSource, PostgresTenantMigrationRunner
 │   │   ├── sqlite/             # SqliteDriver, SqliteConnector, SqliteDataSource, SqliteTenantMigrationRunner
-│   │   ├── SqlDriver.ts        # ISqlDriver 인터페이스
-│   │   ├── FindOption.ts       # 쿼리 옵션 인터페이스
+│   │   ├── SqlDriver.ts        # ISqlDriver interface
+│   │   ├── FindOption.ts       # Query option interfaces
 │   │   ├── TransactionSessionManager.ts
 │   │   ├── ReplicationRouter.ts
 │   │   └── ConnectionLeakDetector.ts
 │   ├── metadata/               # LayeredMetadataStore, MetadataLayer, MetadataContext,
-│   │                           # MultiTenantMetadataManager (AsyncLocalStorage 기반)
-│   ├── scanner/                # EntityScanner, ColumnScanner, ManyToOneScanner 등 (TypeDI @Service)
+│   │                           # MultiTenantMetadataManager (AsyncLocalStorage-based)
+│   ├── scanner/                # EntityScanner, ColumnScanner, ManyToOneScanner, etc. (TypeDI @Service)
 │   ├── migration/              # MigrationRunner, Migration, MigrationCli, cli-entry
 │   ├── seeding/                # Seeder, SeederRunner
 │   ├── introspection/          # IntrospectionGenerator, EntityCodeBuilder, TypeMapper
-│   ├── schema/                 # defineEntity 코드 우선 빌더 (t 필드 빌더, InferEntity),
-│   │                           # EntitySchema (데코레이터 없는 엔티티 정의)
+│   ├── schema/                 # defineEntity code-first builder (t field builder, InferEntity),
+│   │                           # EntitySchema (decorator-free entity definitions)
 │   ├── integration/
 │   │   └── nestjs/             # StingerloomOrmModule, @InjectRepository, @InjectEntityManager
-│   ├── types/                  # ColumnType, CascadeType, ReferentialAction, DeepPartial 등
-│   ├── utils/                  # Logger, ReflectManager, uuid-v7, camelToSnakeCase 등
-│   └── errors/                 # OrmError, OrmErrorCode + 16개 커스텀 에러 클래스
+│   ├── types/                  # ColumnType, CascadeType, ReferentialAction, DeepPartial, etc.
+│   ├── utils/                  # Logger, ReflectManager, uuid-v7, camelToSnakeCase, etc.
+│   └── errors/                 # OrmError, OrmErrorCode + 16 custom error classes
 ├── __tests__/
-│   ├── unit/                   # 359개 유닛 테스트 파일 (6,866 tests)
-│   └── integration/            # 311개 통합 테스트 파일 (sqlite/ 197개 포함, INTEGRATION_TEST=true 필요)
+│   ├── unit/                   # 359 unit test files (6,866 tests)
+│   └── integration/            # 311 integration test files (197 in sqlite/; requires INTEGRATION_TEST=true)
 ├── examples/
-│   ├── nestjs-cats/            # NestJS 기본 예제 (CRUD, EntitySubscriber, cursor pagination)
-│   ├── nestjs-blog/            # NestJS 블로그 예제 (M2M, soft delete, upsert, 57 e2e tests)
-│   ├── nestjs-linear-clone/    # Linear/Jira식 이슈 트래커 (재귀 CTE, 윈도 함수, SKIP LOCKED 큐)
-│   ├── nestjs-multitenant/     # NestJS 멀티테넌시 예제 (PostgreSQL 스키마 격리)
-│   ├── nestjs-todo/            # NestJS 최소 CRUD 예제
-│   ├── nestjs-todo-sqlite/     # NestJS SQLite 예제
-│   └── vanilla-todo-sqlite/    # 비 NestJS code-first 스크립트 예제 (defineEntity, SQLite in-memory)
-├── mcp/                        # MCP 서버 (MySQL, PostgreSQL 직접 접근)
-├── docs/                       # 영어 문서 (52개 파일)
-│   └── ko/                     # 한국어 문서 (52개 파일)
-├── .claude/agents/             # 에이전트 전문가 정의 (5개)
-├── dist/                       # 빌드 결과물 (gitignored)
+│   ├── nestjs-cats/            # Basic NestJS example (CRUD, EntitySubscriber, cursor pagination)
+│   ├── nestjs-blog/            # NestJS blog example (M2M, soft delete, upsert, 57 e2e tests)
+│   ├── nestjs-linear-clone/    # Linear/Jira-style issue tracker (recursive CTE, window functions, SKIP LOCKED queue)
+│   ├── nestjs-multitenant/     # NestJS multi-tenancy example (PostgreSQL schema isolation)
+│   ├── nestjs-todo/            # Minimal NestJS CRUD example
+│   ├── nestjs-todo-sqlite/     # NestJS SQLite example
+│   └── vanilla-todo-sqlite/    # Non-NestJS code-first script example (defineEntity, SQLite in-memory)
+├── mcp/                        # MCP server (direct MySQL/PostgreSQL access)
+├── docs/                       # English docs (52 files)
+│   └── ko/                     # Korean docs (52 files)
+├── .claude/agents/             # Specialist agent definitions (5)
+├── dist/                       # Build output (gitignored)
 ├── package.json
-├── tsconfig.json               # CJS 빌드
-├── tsconfig.esm.json           # ESM 빌드
+├── tsconfig.json               # CJS build
+├── tsconfig.esm.json           # ESM build
 └── jest.config.js
 ```
 
 ---
 
-## 핵심 아키텍처
+## Core Architecture
 
-### 1. 레이어드 메타데이터 시스템 (멀티테넌시)
+### 1. Layered Metadata System (Multi-tenancy)
 
-Docker OverlayFS와 동일한 개념:
-- **Public Layer (하위):** 기본 스키마 (모든 엔티티 포함, 읽기 전용)
-- **Tenant Layer (상위):** 테넌트별 수정 사항 (Copy-on-Write)
-- **Context Switching:** `MetadataContext.run(tenantId, callback)` (AsyncLocalStorage 기반)
-- **Fallback:** 테넌트 레이어에 없으면 Public Layer에서 조회
-- **동시성 안전:** `resolveContext()`가 AsyncLocalStorage 우선 조회 → 인스턴스 상태 fallback
+The same idea as Docker OverlayFS:
+- **Public Layer (lower):** the base schema (contains every entity, read-only)
+- **Tenant Layer (upper):** per-tenant modifications (Copy-on-Write)
+- **Context Switching:** `MetadataContext.run(tenantId, callback)` (AsyncLocalStorage-based)
+- **Fallback:** anything missing from the tenant layer is looked up in the Public Layer
+- **Concurrency safety:** `resolveContext()` checks AsyncLocalStorage first, then falls back to instance state
 
-관련 파일: `src/metadata/LayeredMetadataStore.ts`, `MetadataLayer.ts`, `MetadataContext.ts`, `MultiTenantMetadataManager.ts`
+Related files: `src/metadata/LayeredMetadataStore.ts`, `MetadataLayer.ts`, `MetadataContext.ts`, `MultiTenantMetadataManager.ts`
 
-**중요:**
-- 메타데이터는 전역 싱글톤이 아니라 레이어 기반으로 격리되어야 함
-- 프로덕션 코드에서 `setContext()` 사용 금지 (deprecated) → `MetadataContext.run()` 사용
-- `getAllInContext()`는 public + 대상 컨텍스트 레이어만 병합 (다른 테넌트 데이터 격리)
+**Important:**
+- Metadata must be isolated by layer, never held in a global singleton
+- Do not use `setContext()` in production code (deprecated); use `MetadataContext.run()`
+- `getAllInContext()` merges only the public layer and the target context's layer (other tenants' data stays isolated)
 
-### 2. 드라이버/다이얼렉트 추상화
+### 2. Driver/Dialect Abstraction
 
-**인터페이스:** `src/dialects/SqlDriver.ts` (`ISqlDriver`)
+**Interface:** `src/dialects/SqlDriver.ts` (`ISqlDriver`)
 
-구현 드라이버:
-| 드라이버 | 식별자 래핑 | PK 생성 | 스키마 지원 |
+Implemented drivers:
+| Driver | Identifier quoting | PK generation | Schema support |
 |---------|------------|---------|------------|
-| MySQL | 백틱 (`) | AUTO_INCREMENT | 미지원 |
-| PostgreSQL | 큰따옴표 (") | SERIAL / RETURNING | 지원 (schema.table) |
-| SQLite | 큰따옴표 (") | INTEGER PRIMARY KEY | 미지원 |
+| MySQL | Backtick (`) | AUTO_INCREMENT | No |
+| PostgreSQL | Double quote (") | SERIAL / RETURNING | Yes (schema.table) |
+| SQLite | Double quote (") | INTEGER PRIMARY KEY | No |
 
-새 드라이버 작성 시 `ISqlDriver` 인터페이스 완전 구현 필수.
+A new driver must implement the full `ISqlDriver` interface.
 
-**SQL Injection 방지 원칙:**
-- 사용자 입력 값은 반드시 파라미터 바인딩 사용 (`sql-template-tag` 활용)
-- 테이블명/컬럼명은 `escapeIdentifier()` 메서드로 래핑
-- DDL 쿼리에서도 모든 식별자는 드라이버별 escape 처리
+**SQL injection prevention:**
+- Always bind user input as parameters (use `sql-template-tag`)
+- Wrap table and column names with `escapeIdentifier()`
+- Escape every identifier with the driver's rules in DDL queries too
 
-### 3. ColumnType 매핑
+### 3. ColumnType Mapping
 
 ```typescript
 type ColumnType = "varchar" | "int" | "number" | "float" | "double" | "bigint"
@@ -121,63 +121,63 @@ type ColumnType = "varchar" | "int" | "number" | "float" | "double" | "bigint"
                 | "json" | "jsonb" | "enum" | "array" | "uuid";
 ```
 
-각 드라이버에서 `castType(type: ColumnType): string` 메서드로 DB별 타입으로 변환.
+Each driver converts a `ColumnType` to its database type with `castType(type: ColumnType): string`.
 
-### 4. 트랜잭션 관리
+### 4. Transaction Management
 
-모든 쿼리는 자동으로 트랜잭션으로 래핑됨:
-1. `TransactionSessionManager` 생성
-2. DB 연결
+Every query is wrapped in a transaction automatically:
+1. Create a `TransactionSessionManager`
+2. Connect to the database
 3. `START TRANSACTION` (MySQL) / `BEGIN` (PostgreSQL)
-4. 쿼리 실행
-5. `COMMIT` 또는 에러 시 `ROLLBACK`
+4. Run the query
+5. `COMMIT`, or `ROLLBACK` on error
 
-관련 파일: `src/dialects/TransactionSessionManager.ts`
+Related file: `src/dialects/TransactionSessionManager.ts`
 
-### 5. Synchronize 모드
+### 5. Synchronize Modes
 
-| 모드 | CREATE | ADD | ALTER | DROP | RENAME |
+| Mode | CREATE | ADD | ALTER | DROP | RENAME |
 |------|--------|-----|-------|------|--------|
 | `true` | O | O | O | O | O |
-| `"safe"` | O | O | X (요약 warn + logDDL 시 스킵 문장 로그) | X (동일) | X (동일) |
-| `"dry-run"` | 로그만 | 로그만 | 로그만 | 로그만 | 로그만 |
+| `"safe"` | O | O | X (summary warning; skipped statements logged when logDDL is on) | X (same) | X (same) |
+| `"dry-run"` | Log only | Log only | Log only | Log only | Log only |
 | `false` | X | X | X | X | X |
 
-**표의 범위는 컬럼 단위** — DROP은 DROP COLUMN을 뜻한다. synchronize는 어떤 모드에서도 테이블을 삭제하지 않는다(`SchemaDiff.detectDroppedTables`는 SchemaDiff API 전용 옵션이고 synchronize·`migrate:generate` 어느 쪽에서도 켜지지 않음).
+**The table is per column:** DROP means DROP COLUMN. synchronize never drops a table in any mode. `SchemaDiff.detectDroppedTables` is an option of the SchemaDiff API only, and neither synchronize nor `migrate:generate` turns it on.
 
-**옵션 객체 폼** (Issue #331): 단일 값에 묶여 있던 *복원력 / 파괴적 변경 안전성 / DDL 가시성* 세 관심사를 분리.
+**Option object form** (Issue #331): splits three concerns that the single value used to bundle together: *resilience / destructive-change safety / DDL visibility*.
 ```ts
 synchronize: {
   mode: true | "safe" | "dry-run",
-  continueOnError: boolean,        // false → DDL 실패 시 부팅 중단 (default: true)
-  failOnDestructiveChange: boolean, // true → DROP / 좁히는 ALTER throw (default: false)
-  logDDL: boolean,                  // true → 모든 DDL을 info 로그 (default: false)
+  continueOnError: boolean,        // false → abort boot when DDL fails (default: true)
+  failOnDestructiveChange: boolean, // true → throw on DROP / narrowing ALTER (default: false)
+  logDDL: boolean,                  // true → log every DDL statement at info (default: false)
 }
 ```
-- 단일 값 폼(`true`, `"safe"`, `"dry-run"`, `false`)은 backward-compatible — 위 기본값으로 정규화됨
-- 정규화: `normalizeSynchronizePolicy()` → `SynchronizePolicy` (싱글 truth)
-- 에러 코드: `OrmErrorCode.SCHEMA_SYNC_FAILED`, `SCHEMA_SYNC_DESTRUCTIVE_CHANGE`
+- The single-value forms (`true`, `"safe"`, `"dry-run"`, `false`) stay backward-compatible and normalize to the defaults above
+- Normalization: `normalizeSynchronizePolicy()` → `SynchronizePolicy` (single source of truth)
+- Error codes: `OrmErrorCode.SCHEMA_SYNC_FAILED`, `SCHEMA_SYNC_DESTRUCTIVE_CHANGE`
 
-관련 파일: `src/core/SchemaRegistrar.ts` (`applySchemaDiff()`, `handleDdlError()`, `assertDestructiveAllowed()`), `src/core/DatabaseClientOptions.ts` (`SynchronizeOption`, `normalizeSynchronizePolicy()`), `src/core/generators/SchemaDiff.ts`
+Related files: `src/core/SchemaRegistrar.ts` (`applySchemaDiff()`, `handleDdlError()`, `assertDestructiveAllowed()`), `src/core/DatabaseClientOptions.ts` (`SynchronizeOption`, `normalizeSynchronizePolicy()`), `src/core/generators/SchemaDiff.ts`
 
 ### 6. NamingStrategy
 
-플러그인 방식의 네이밍 전략:
-- `NamingStrategy` 인터페이스: `tableName()`, `columnName()`, `joinColumnName()`
-- `SnakeNamingStrategy`: camelCase → snake_case 자동 변환
-- `ResultTransformer`에서 DB 컬럼명 → 엔티티 속성명 역매핑
-- SELECT, INSERT, UPDATE, DELETE, soft-delete, restore 전 연산에 적용
+A pluggable naming strategy:
+- `NamingStrategy` interface: `tableName()`, `columnName()`, `joinColumnName()`
+- `SnakeNamingStrategy`: converts camelCase to snake_case automatically
+- `ResultTransformer` maps database column names back to entity property names
+- Applies to every operation: SELECT, INSERT, UPDATE, DELETE, soft-delete, restore
 
-관련 파일: `src/core/generators/NamingStrategy.ts`, `src/core/generators/SnakeNamingStrategy.ts`
+Related files: `src/core/generators/NamingStrategy.ts`, `src/core/generators/SnakeNamingStrategy.ts`
 
-### 7. 데코레이터 메타데이터 시스템
+### 7. Decorator Metadata System
 
 ```typescript
-@Entity()                    // ENTITY_TOKEN 심볼로 메타데이터 저장
-@Column(options)             // design:type 자동 추론, ColumnType 매핑
-@ComputedColumn(expr)        // 계산 컬럼
-@PrimaryGeneratedColumn()    // auto-increment, "uuid" (UUIDv4) 또는 "uuid-v7" (UUIDv7)
-@PrimaryColumn()             // 복합 PK
+@Entity()                    // stores metadata under the ENTITY_TOKEN symbol
+@Column(options)             // infers design:type, maps to a ColumnType
+@ComputedColumn(expr)        // computed column
+@PrimaryGeneratedColumn()    // auto-increment, "uuid" (UUIDv4), or "uuid-v7" (UUIDv7)
+@PrimaryColumn()             // composite PK
 @ManyToOne(() => Entity, (e) => e.inverse, { joinColumn: "fk_column" })
 @OneToMany(() => Entity, { mappedBy: "owner" })
 @ManyToMany(() => Entity)
@@ -185,312 +185,312 @@ synchronize: {
 @Index()
 @UniqueIndex(["a", "b"])
 @FullTextIndex(["body"])
-@Version()                   // 낙관적 잠금
-@CreateTimestamp()            // INSERT 시 자동 시각 설정
-@UpdateTimestamp()            // INSERT/UPDATE 시 자동 시각 설정
-@DeletedAt()                 // Soft Delete
-@BeforeInsert() 등            // 생명주기 훅 (Before/After Insert·Update·Delete)
-@NotNull() / @MaxLength(n) 등 // 유효성 검사
-@Transactional()             // 트랜잭션 데코레이터
-@InjectRepository(Entity)    // NestJS 리포지토리 주입
-@InjectEntityManager()       // NestJS EntityManager 주입
+@Version()                   // optimistic locking
+@CreateTimestamp()           // sets the timestamp on INSERT
+@UpdateTimestamp()           // sets the timestamp on INSERT/UPDATE
+@DeletedAt()                 // soft delete
+@BeforeInsert(), etc.        // lifecycle hooks (Before/After Insert·Update·Delete)
+@NotNull() / @MaxLength(n), etc. // validation
+@Transactional()             // transaction decorator
+@InjectRepository(Entity)    // NestJS repository injection
+@InjectEntityManager()       // NestJS EntityManager injection
 ```
 
-스캐너 체계: `EntityScanner` → `ColumnScanner` → `ManyToOneScanner` → `OneToManyScanner` → `ManyToManyScanner` → `OneToOneScanner` (TypeDI @Service)
+Scanner chain: `EntityScanner` → `ColumnScanner` → `ManyToOneScanner` → `OneToManyScanner` → `ManyToManyScanner` → `OneToOneScanner` (TypeDI @Service)
 
-### 8. 플러그인 시스템
+### 8. Plugin System
 
 ```typescript
-em.extend(myPlugin)  // dayjs-style 플러그인 등록
+em.extend(myPlugin)  // register a dayjs-style plugin
 ```
 
-- `StingerloomPlugin` 인터페이스 + `PluginContext`
-- 의존성/충돌 검증, LIFO shutdown
-- 내장 플러그인: `bufferPlugin()` (WriteBuffer / Unit of Work)
+- `StingerloomPlugin` interface + `PluginContext`
+- Dependency and conflict validation, LIFO shutdown
+- Built-in plugin: `bufferPlugin()` (WriteBuffer / Unit of Work)
 
 ---
 
-## 개발 워크플로우
+## Development Workflow
 
-### 빌드
+### Build
 ```bash
-pnpm build          # dist/ 생성 (CJS + ESM)
+pnpm build          # generate dist/ (CJS + ESM)
 ```
 
-### 테스트
+### Tests
 ```bash
-pnpm test           # Jest 전체 테스트 실행
-pnpm test -- --testPathPattern="<패턴>"  # 특정 테스트
+pnpm test           # run the full Jest suite
+pnpm test -- --testPathPattern="<pattern>"  # run specific tests
 ```
 
-### 문서 개발
+### Docs
 ```bash
-pnpm docs:dev       # VitePress 개발 서버
-pnpm docs:build     # 프로덕션 빌드
+pnpm docs:dev       # VitePress dev server
+pnpm docs:build     # production build
 ```
 
-### 예제 실행
+### Running Examples
 ```bash
-pnpm build          # 먼저 빌드
+pnpm build          # build first
 cd examples/nestjs-cats
 pnpm install
-pnpm start          # NestJS 서버 시작
+pnpm start          # start the NestJS server
 ```
 
 ---
 
-## 테스트 구조
+## Test Layout
 
-### 유닛 테스트 (`__tests__/unit/`)
-359개 파일, 6,866개 테스트 (2026-11-13 기준, 0 failures)
+### Unit Tests (`__tests__/unit/`)
+359 files, 6,866 tests (as of 2026-11-13, 0 failures)
 
-### 통합 테스트 (`__tests__/integration/`)
-311개 파일 (2026-11-13 기준, `INTEGRATION_TEST=true` 필요)
-- MySQL/PostgreSQL 듀얼 드라이버: `crud-basic`, `relations-one-to-many`, `soft-delete`, `aggregate`, `batch-operations`, `lifecycle-hooks`, `one-to-one`, `many-to-many`, `schema-generator`, `entity-subscriber`, `upsert`, `complex-queries`
-- PostgreSQL 전용: `postgres-driver.test.ts`, `postgres-driver-ddl.test.ts`, `multi-tenancy-postgres.test.ts`
-- MySQL 전용: `mysql-driver-ddl.test.ts`
-- SQLite (in-memory): `sqlite/` 197개 파일, 1,959 tests (crud, relations, DDL, transactions, soft-delete, batch, hooks, queries 등)
-- `snake-naming-strategy.test.ts` — NamingStrategy 통합 테스트
+### Integration Tests (`__tests__/integration/`)
+311 files (as of 2026-11-13, requires `INTEGRATION_TEST=true`)
+- MySQL/PostgreSQL dual-driver: `crud-basic`, `relations-one-to-many`, `soft-delete`, `aggregate`, `batch-operations`, `lifecycle-hooks`, `one-to-one`, `many-to-many`, `schema-generator`, `entity-subscriber`, `upsert`, `complex-queries`
+- PostgreSQL only: `postgres-driver.test.ts`, `postgres-driver-ddl.test.ts`, `multi-tenancy-postgres.test.ts`
+- MySQL only: `mysql-driver-ddl.test.ts`
+- SQLite (in-memory): 197 files in `sqlite/`, 1,959 tests (crud, relations, DDL, transactions, soft-delete, batch, hooks, queries, etc.)
+- `snake-naming-strategy.test.ts` — NamingStrategy integration tests
 
-### e2e 테스트 (`examples/`)
-- `examples/nestjs-cats/` — NestJS 기본 예제 (EntitySubscriber, cursor pagination)
-- `examples/nestjs-blog/` — NestJS 블로그 예제 (57 e2e tests, M2M, soft delete, upsert)
-- `examples/nestjs-linear-clone/` — 프로덕션급 SQL 패턴 예제 (재귀 CTE, 윈도 함수, FOR UPDATE SKIP LOCKED, 낙관적 잠금)
-- `examples/nestjs-multitenant/` — PostgreSQL 멀티테넌시 예제 (TenantMigrationRunner)
-- `examples/nestjs-todo/` — NestJS 최소 CRUD 예제
-
----
-
-## 핵심 의존성
-
-### 런타임 (dependencies)
-| 패키지 | 용도 |
-|-------|-----|
-| `class-transformer` | 객체 직렬화/역직렬화 |
-| `sql-template-tag` | 파라미터화된 SQL 쿼리 빌드 |
-| `typedi` | 의존성 주입 (스캐너 등록) |
-
-### 피어 (peerDependencies, 모두 optional)
-| 패키지 | 용도 |
-|-------|-----|
-| `reflect-metadata` | 데코레이터 메타데이터 반영 |
-| `mysql2` | MySQL 드라이버 |
-| `pg` | PostgreSQL 드라이버 |
-| `better-sqlite3` | SQLite 드라이버 |
-| `@nestjs/common`, `@nestjs/core` | NestJS 통합 |
-| `fast-glob` | 엔티티 glob 패턴 해석 |
+### e2e Tests (`examples/`)
+- `examples/nestjs-cats/` — basic NestJS example (EntitySubscriber, cursor pagination)
+- `examples/nestjs-blog/` — NestJS blog example (57 e2e tests, M2M, soft delete, upsert)
+- `examples/nestjs-linear-clone/` — production-grade SQL patterns (recursive CTE, window functions, FOR UPDATE SKIP LOCKED, optimistic locking)
+- `examples/nestjs-multitenant/` — PostgreSQL multi-tenancy example (TenantMigrationRunner)
+- `examples/nestjs-todo/` — minimal NestJS CRUD example
 
 ---
 
-## 현재 구현 상태
+## Key Dependencies
 
-### 완료 (전체)
+### Runtime (dependencies)
+| Package | Purpose |
+|-------|-----|
+| `class-transformer` | Object serialization/deserialization |
+| `sql-template-tag` | Building parameterized SQL queries |
+| `typedi` | Dependency injection (scanner registration) |
+
+### Peer (peerDependencies, all optional)
+| Package | Purpose |
+|-------|-----|
+| `reflect-metadata` | Decorator metadata reflection |
+| `mysql2` | MySQL driver |
+| `pg` | PostgreSQL driver |
+| `better-sqlite3` | SQLite driver |
+| `@nestjs/common`, `@nestjs/core` | NestJS integration |
+| `fast-glob` | Resolving entity glob patterns |
+
+---
+
+## Implementation Status
+
+### Done (all)
 - CRUD (Create, Read, Update, Delete)
-- 관계: @ManyToOne, @OneToMany, @ManyToMany, @OneToOne
-- Eager / Lazy 로딩
-- 트랜잭션 (@Transactional, 격리 수준, Savepoint, 데드락 재시도)
-- MySQL / PostgreSQL / SQLite 드라이버
-- PostgreSQL ENUM 타입 + ENUM 값 동기화, 스키마 한정 식별자
-- NestJS 통합 (StingerloomOrmModule, @InjectRepository, @InjectEntityManager, multi-DB connectionName)
-- 마이그레이션 시스템 + CLI (`npx stingerloom migrate:run|rollback|status|generate`)
-- 연결 풀링 (PoolOptions), Connection Leak Detection
-- Schema Generation (syncSchema/DDL) + Synchronize true/safe/dry-run 모드
-- Soft Delete (@DeletedAt), Cascade, Batch 연산
-- 유효성 검사 데코레이터, 생명주기 훅
+- Relations: @ManyToOne, @OneToMany, @ManyToMany, @OneToOne
+- Eager / Lazy loading
+- Transactions (@Transactional, isolation levels, savepoints, deadlock retry)
+- MySQL / PostgreSQL / SQLite drivers
+- PostgreSQL ENUM types + ENUM value sync, schema-qualified identifiers
+- NestJS integration (StingerloomOrmModule, @InjectRepository, @InjectEntityManager, multi-DB connectionName)
+- Migration system + CLI (`npx stingerloom migrate:run|rollback|status|generate`)
+- Connection pooling (PoolOptions), Connection Leak Detection
+- Schema Generation (syncSchema/DDL) + Synchronize true/safe/dry-run modes
+- Soft Delete (@DeletedAt), Cascade, Batch operations
+- Validation decorators, lifecycle hooks
 - Aggregate (count/sum/avg/min/max)
 - SelectQueryBuilder (getMany/getPartialMany/getRawMany, JOIN/WHERE/GROUP BY/HAVING)
 - RawQueryBuilder (CTE, Window Functions, Set Operations)
-- 이벤트 시스템, EntitySubscriber 패턴
-- N+1 감지 + 슬로우 쿼리 경고 (QueryTracker)
-- 커서 기반 페이지네이션 (findWithCursor)
-- findAndCount() — `[T[], count]` 원자적 반환
+- Event system, EntitySubscriber pattern
+- N+1 detection + slow query warnings (QueryTracker)
+- Cursor-based pagination (findWithCursor)
+- findAndCount() — atomic `[T[], count]` result
 - Upsert (INSERT ON CONFLICT / ON DUPLICATE KEY)
-- @UniqueIndex 복합 고유 인덱스, @FullTextIndex
-- EXPLAIN 쿼리 (ExplainResult 타입)
-- 쿼리 타임아웃 (per-query / connection-level)
-- Read Replica (읽기/쓰기 분리)
-- 복합 PK (@PrimaryColumn)
-- 상속 매핑 STI/TPT/TPC (@Inheritance, @DiscriminatorColumn, @DiscriminatorValue, InheritanceResolver — PR #239, docs 4페이지 EN/KO)
-- Raw Query 제네릭 + Connection Retry
-- 멀티테넌시 레이어드 메타데이터 + AsyncLocalStorage 동시성 안전
-- TenantMigrationRunner (PostgreSQL 스키마 기반 자동 프로비저닝)
-- Schema Diff 기반 Migration 자동 생성 (SchemaDiff + SchemaDiffMigrationGenerator + 컬럼 리네임 감지)
-- ManyToMany 중간 테이블 DDL 자동 생성
-- 멀티 DB 지원 (named connections)
-- propagateShutdown() — 리소스 정리 라이프사이클
-- NamingStrategy (SnakeNamingStrategy 내장)
-- UUID 컬럼 타입 + UUIDv4("uuid") / UUIDv7("uuid-v7") 지원
-- 컬럼 트랜스포머 (@Column({ transformer }))
-- 계산 컬럼 (@ComputedColumn)
-- 플러그인 시스템 (em.extend(), WriteBuffer/UoW)
-- 시딩 시스템 (Seeder, SeederRunner)
-- 인트로스펙션 (DB 스키마 → 엔티티 클래스 자동 생성)
-- EntitySchema (데코레이터 없는 엔티티 정의)
-- defineEntity 코드 우선 빌더 (t 필드 빌더, InferEntity 타입 추론, 데코레이터 없는 생명주기 훅)
-- stream() AsyncGenerator 기반 스트리밍
+- @UniqueIndex composite unique indexes, @FullTextIndex
+- EXPLAIN queries (ExplainResult type)
+- Query timeouts (per-query / connection-level)
+- Read Replica (read/write splitting)
+- Composite PK (@PrimaryColumn)
+- Inheritance mapping STI/TPT/TPC (@Inheritance, @DiscriminatorColumn, @DiscriminatorValue, InheritanceResolver — PR #239, 4 docs pages EN/KO)
+- Raw Query generics + Connection Retry
+- Multi-tenancy layered metadata + AsyncLocalStorage concurrency safety
+- TenantMigrationRunner (automatic provisioning based on PostgreSQL schemas)
+- Migration generation from Schema Diff (SchemaDiff + SchemaDiffMigrationGenerator + column rename detection)
+- Automatic DDL for ManyToMany join tables
+- Multi-DB support (named connections)
+- propagateShutdown() — resource cleanup lifecycle
+- NamingStrategy (built-in SnakeNamingStrategy)
+- UUID column type + UUIDv4 ("uuid") / UUIDv7 ("uuid-v7")
+- Column transformers (@Column({ transformer }))
+- Computed columns (@ComputedColumn)
+- Plugin system (em.extend(), WriteBuffer/UoW)
+- Seeding system (Seeder, SeederRunner)
+- Introspection (generates entity classes from a database schema)
+- EntitySchema (decorator-free entity definitions)
+- defineEntity code-first builder (t field builder, InferEntity type inference, decorator-free lifecycle hooks)
+- stream() streaming based on AsyncGenerator
 - distinct, DISTINCT ON (PostgreSQL)
-- validate() / validateArray() 결과 검증 훅
-- Dual CJS/ESM 빌드
-- 영어 문서 (52페이지) + 한국어 문서 (52페이지)
-- SQL Injection 전 드라이버 감사 완료
-- WriteBuffer 1차 캐시 (PK findOne → Identity Map 히트 시 DB 스킵)
-- SelectQueryBuilder 14개 생산성 메서드 (when, pipe, whereHas, whereInSubquery, applyScope 등)
+- validate() / validateArray() result validation hooks
+- Dual CJS/ESM build
+- English docs (52 pages) + Korean docs (52 pages)
+- SQL injection audit completed for all drivers
+- WriteBuffer first-level cache (a PK findOne skips the database on an Identity Map hit)
+- 14 SelectQueryBuilder productivity methods (when, pipe, whereHas, whereInSubquery, applyScope, etc.)
 - QueryDSL (qAlias) + Entity-aware JOIN + Relation-based auto-join
-- 테넌트 프로비저닝 tableFilter 옵션
-- @CreateTimestamp / @UpdateTimestamp 커스텀 타입 지원
-- @RelationColumn 데코레이터
+- tableFilter option for tenant provisioning
+- Custom types for @CreateTimestamp / @UpdateTimestamp
+- @RelationColumn decorator
 - exists() / findByPK() / findByPKs() / findOneOrFail()
 - batchUpsert / streamBatch
-- NOWAIT / SKIP LOCKED 잠금
+- NOWAIT / SKIP LOCKED locking
 - Index hints (MySQL / PostgreSQL)
-- assertTenantContext() 테넌트 컨텍스트 경고
-- 중첩 관계 로딩(점 경로·객체 형식) + 관계별 where / orderBy / take / skip / withDeleted / select
-- 관계 필터 (some / none / every / is / isNot) + withCount 관계 카운트
-- find() 결과 타입 추론 (`FindResult` — select·관계 select가 반환 타입을 좁힘)
-- defineRow() / em.query(shape) 미매핑 테이블 타입 읽기
-- createInsertBuilder (INSERT … SELECT, executeAndReturn) + 쿼리 결과 캐시
+- assertTenantContext() tenant context warning
+- Nested relation loading (dot paths and object form) + per-relation where / orderBy / take / skip / withDeleted / select
+- Relation filters (some / none / every / is / isNot) + withCount relation counts
+- find() result type inference (`FindResult` — select and relation select narrow the return type)
+- defineRow() / em.query(shape) typed reads of unmapped tables
+- createInsertBuilder (INSERT … SELECT, executeAndReturn) + query result cache
 
-### 현재 안정성 상태 (v3.0.0 준비 main, 2026-11-01 기준)
-- **테스트:** 0 failures — 유닛 6,866 + SQLite 통합 1,959 (2026-11-13) + 실 PostgreSQL 777 / 실 MariaDB 629 (2026-10-03 검증, MySQL은 192.168.35.227:3306 원격 MariaDB) + stress 19 + temporal TZ 매트릭스 88×4존
-- **예제:** 7개 프로젝트 (nestjs-cats, nestjs-blog, nestjs-linear-clone, nestjs-multitenant, nestjs-todo, nestjs-todo-sqlite, vanilla-todo-sqlite) — NestJS 예제는 전부 NestJS 11, 타입 체크 7/7 통과 (2026-11-01 검증, prisma-import-demo는 2026-11-08 제거)
-- **보안:** SQL Injection 취약점 수정 완료, 전 드라이버 감사 완료
-- **격리:** 테넌트 간 메타데이터 유출 차단, AsyncLocalStorage 동시성 안전 확보
-
----
-
-## 팀 역할 분담
-
-에이전트 정의: `.claude/agents/*.md` (Claude Code 팀 시스템 사용)
-
-### dialect-engineer (다이얼렉트 엔지니어)
-- DB 드라이버 구현/유지 (MySQL, PostgreSQL, SQLite)
-- SQL Injection 방지 감사 및 수정
-- `ISqlDriver` 인터페이스 준수, 파라미터 바인딩 검증
-
-### test-engineer (테스트 엔지니어)
-- 유닛/통합 테스트 작성 (`__tests__/`)
-- 회귀 테스트, 엣지 케이스 커버리지 확보
-- 테스트 건강성 유지 (0 failures 보장)
-
-### arch-reviewer (아키텍처 리뷰어)
-- 레이어드 메타데이터 원칙 준수 검토
-- AsyncLocalStorage 동시성 안전성 감사
-- 성능, 메모리 누수, 타입 안전성 검토
-
-### docs-expert (문서 전문가) — **model: sonnet**
-- 프로덕션 품질 문서 작성 (API 레퍼런스, 가이드, 튜토리얼)
-- 소스코드-문서 일치 검증
-- 영어 주, 한국어 현지화
-
-### example-tester (예제 통합 테스터)
-- 예제 프로젝트 타입 체크 (`tsc --noEmit`)
-- 빌드 검증, e2e 테스트 유지
-- ORM API 변경 시 예제 동기화
+### Current Stability (main during v3.0.0 prep, as of 2026-11-01)
+- **Tests:** 0 failures — 6,866 unit + 1,959 SQLite integration (2026-11-13) + 777 on real PostgreSQL / 629 on real MariaDB (verified 2026-10-03; MySQL runs against the remote MariaDB at 192.168.35.227:3306) + 19 stress + temporal TZ matrix 88×4 zones
+- **Examples:** 7 projects (nestjs-cats, nestjs-blog, nestjs-linear-clone, nestjs-multitenant, nestjs-todo, nestjs-todo-sqlite, vanilla-todo-sqlite) — every NestJS example is on NestJS 11, type check passes 7/7 (verified 2026-11-01; prisma-import-demo removed 2026-11-08)
+- **Security:** SQL injection vulnerabilities fixed, all drivers audited
+- **Isolation:** cross-tenant metadata leaks blocked, AsyncLocalStorage concurrency safety in place
 
 ---
 
-## 코딩 컨벤션
+## Team Roles
 
-- **식별자 escape:** 드라이버의 `wrapIdentifier()` 또는 `escapeIdentifier()` 반드시 사용
-- **파라미터 바인딩:** 사용자 값은 `sql-template-tag`의 템플릿 리터럴 사용
-- **메타데이터 격리:** 전역 상태 사용 금지, 레이어를 통한 접근만 허용
-- **동시성 안전:** `setContext()` 대신 `MetadataContext.run()` 사용 (프로덕션 코드)
-- **TypeScript strict:** strict 모드 활성화, any 타입 사용 자제
-- **경로 별칭:** `@/` → `src/` (tsconfig paths)
+Agent definitions: `.claude/agents/*.md` (uses the Claude Code team system)
+
+### dialect-engineer
+- Implement and maintain the database drivers (MySQL, PostgreSQL, SQLite)
+- Audit for and fix SQL injection
+- Keep `ISqlDriver` compliance, verify parameter binding
+
+### test-engineer
+- Write unit/integration tests (`__tests__/`)
+- Regression tests, edge-case coverage
+- Keep the suite healthy (0 failures)
+
+### arch-reviewer
+- Review adherence to the layered metadata principles
+- Audit AsyncLocalStorage concurrency safety
+- Review performance, memory leaks, type safety
+
+### docs-expert — **model: sonnet**
+- Write production-quality docs (API reference, guides, tutorials)
+- Verify that docs match the source
+- English first, Korean localization
+
+### example-tester
+- Type-check the example projects (`tsc --noEmit`)
+- Verify builds, maintain e2e tests
+- Sync the examples when the ORM API changes
 
 ---
 
-## 중요 파일 위치
+## Coding Conventions
 
-| 파일 | 설명 |
+- **Identifier escaping:** always use the driver's `wrapIdentifier()` or `escapeIdentifier()`
+- **Parameter binding:** pass user values through `sql-template-tag` template literals
+- **Metadata isolation:** no global state; access metadata only through layers
+- **Concurrency safety:** use `MetadataContext.run()` instead of `setContext()` (production code)
+- **TypeScript strict:** strict mode on, avoid `any`
+- **Path alias:** `@/` → `src/` (tsconfig paths)
+
+---
+
+## Key Files
+
+| File | Description |
 |-----|-----|
-| `src/index.ts` | 패키지 공개 API 진입점 |
-| `src/core/EntityManager.ts` | 엔티티 매니저 (CRUD 진입점) |
-| `src/core/BaseRepository.ts` | 기본 리포지토리 패턴 |
-| `src/core/SelectQueryBuilder.ts` | DSL 쿼리 빌더 (getMany/getPartialMany/getRawMany) |
-| `src/core/RawQueryBuilder.ts` | SQL 쿼리 빌더 (CTE, Window, Set Operations) |
-| `src/core/SchemaRegistrar.ts` | 엔티티 등록 + synchronize 모드 적용 |
-| `src/core/ResultTransformer.ts` | 결과 역직렬화 + NamingStrategy 역매핑 |
-| `src/core/QueryTracker.ts` | N+1 감지 + 슬로우 쿼리 추적 |
-| `src/core/generators/SchemaGenerator.ts` | DDL 생성 |
-| `src/core/generators/SchemaDiff.ts` | 스키마 비교 (마이그레이션 자동 생성) |
-| `src/core/generators/NamingStrategy.ts` | NamingStrategy 인터페이스 |
-| `src/core/generators/SnakeNamingStrategy.ts` | camelCase → snake_case 변환 |
-| `src/core/plugin/StingerloomPlugin.ts` | 플러그인 시스템 인터페이스 |
-| `src/dialects/SqlDriver.ts` | ISqlDriver 인터페이스 |
-| `src/dialects/mysql/MySqlDriver.ts` | MySQL 드라이버 구현 |
-| `src/dialects/postgres/PostgresDriver.ts` | PostgreSQL 드라이버 구현 |
-| `src/dialects/sqlite/SqliteDriver.ts` | SQLite 드라이버 구현 |
-| `src/dialects/ReplicationRouter.ts` | Read Replica 라우팅 |
-| `src/dialects/TransactionSessionManager.ts` | 트랜잭션 세션 관리 |
-| `src/metadata/LayeredMetadataStore.ts` | 레이어드 메타데이터 핵심 |
-| `src/metadata/MetadataContext.ts` | AsyncLocalStorage 기반 컨텍스트 |
-| `src/integration/nestjs/index.ts` | NestJS 모듈 진입점 |
-| `src/DatabaseClient.ts` | DB 연결 싱글톤 |
+| `src/index.ts` | Public API entry point of the package |
+| `src/core/EntityManager.ts` | Entity manager (CRUD entry point) |
+| `src/core/BaseRepository.ts` | Base repository pattern |
+| `src/core/SelectQueryBuilder.ts` | DSL query builder (getMany/getPartialMany/getRawMany) |
+| `src/core/RawQueryBuilder.ts` | SQL query builder (CTE, Window, Set Operations) |
+| `src/core/SchemaRegistrar.ts` | Entity registration + applying the synchronize mode |
+| `src/core/ResultTransformer.ts` | Result deserialization + NamingStrategy reverse mapping |
+| `src/core/QueryTracker.ts` | N+1 detection + slow query tracking |
+| `src/core/generators/SchemaGenerator.ts` | DDL generation |
+| `src/core/generators/SchemaDiff.ts` | Schema comparison (migration generation) |
+| `src/core/generators/NamingStrategy.ts` | NamingStrategy interface |
+| `src/core/generators/SnakeNamingStrategy.ts` | camelCase → snake_case conversion |
+| `src/core/plugin/StingerloomPlugin.ts` | Plugin system interface |
+| `src/dialects/SqlDriver.ts` | ISqlDriver interface |
+| `src/dialects/mysql/MySqlDriver.ts` | MySQL driver implementation |
+| `src/dialects/postgres/PostgresDriver.ts` | PostgreSQL driver implementation |
+| `src/dialects/sqlite/SqliteDriver.ts` | SQLite driver implementation |
+| `src/dialects/ReplicationRouter.ts` | Read Replica routing |
+| `src/dialects/TransactionSessionManager.ts` | Transaction session management |
+| `src/metadata/LayeredMetadataStore.ts` | Core of the layered metadata |
+| `src/metadata/MetadataContext.ts` | AsyncLocalStorage-based context |
+| `src/integration/nestjs/index.ts` | NestJS module entry point |
+| `src/DatabaseClient.ts` | Database connection singleton |
 
 ---
 
-## 문서를 쓰는 원칙
+## Documentation Principles
 
-- 문서는 필요한 만큼만 작게 씁니다. 큰 문서 묶음을 한 번에 만들지 않습니다.
-- 메인테이너만 내릴 수 있는 결정은 문서에서 대신 내리지 않습니다. 먼저 묻고 답을 받은 뒤에 씁니다. 이 프로젝트에서 메인테이너만 내릴 수 있는 결정은 아래와 같습니다.
-  - 공개 API의 이름과 모양
-  - 기존 동작의 변경과 에러 코드의 의미
-  - 배포 시점과 버전
-  - 메인테이너가 이전에 내린 지시와 어긋나는 방향
-- 그 밖의 결정은 에이전트가 근거를 들어 내립니다. 그리고 PR 본문이나 보고에 "에이전트 결정"이라고 밝힙니다.
-- 결론을 먼저 씁니다. 배경과 근거는 그 뒤에 씁니다.
-- 문서는 색인에서 상세 내용으로 내려가는 구조로 만듭니다. `docs/`에서는 VitePress 사이드바가 색인입니다(`docs/.vitepress/config.mts`). 새 페이지를 만들면 사이드바에 넣습니다. 한 페이지에 여러 주제를 몰아 쓰지 않습니다. 검토하는 사람이 색인에서 시작해 필요한 곳만 펼쳐 보게 하려는 것입니다.
-- `docs/`는 영어 문서이고 `docs/ko/`는 같은 페이지의 한국어 문서입니다. 한쪽을 고치면 다른 쪽도 같은 커밋에서 고칩니다.
-- 모든 문서는 처음 보는 사람이 이해할 수 있게 씁니다. 쉬운 말로 먼저 설명하고 세부는 뒤에 둡니다. 비유는 자연스럽게 맞을 때만 씁니다. 비유 때문에 잘 쓰지 않는 단어나 어색한 표현을 쓰지 않습니다.
-- 모든 한국어 문장은 검수합니다. 아래 "교정 절차"의 패턴 검사로 끝내지 않습니다. 커밋하기 전에는 그 커밋에서 바뀐 한국어 문장을 검수자가 모두 읽습니다. 검수자는 그 문장을 쓰지 않은 사람이어야 합니다. 에이전트가 쓴 문장은 다른 에이전트가 검수합니다.
+- Keep each document as small as it needs to be. Do not produce a large bundle of documents at once.
+- Do not make maintainer-only decisions inside a document. Ask first, and write only after you have the answer. In this project, only the maintainer decides:
+  - The names and shapes of the public API
+  - Changes to existing behavior and the meaning of error codes
+  - Release timing and versions
+  - Any direction that contradicts an instruction the maintainer gave earlier
+- Agents make every other decision themselves and give the reasons. They label it "Agent decision" in the PR body or report.
+- Lead with the conclusion. Background and reasoning come after it.
+- Structure docs so a reader moves from an index down to the details. In `docs/`, the VitePress sidebar is the index (`docs/.vitepress/config.mts`). Add every new page to the sidebar. Do not pack several topics into one page. The goal is that a reviewer starts at the index and opens only the parts they need.
+- `docs/` holds the English docs, and `docs/ko/` holds the Korean version of the same pages. When you change one side, change the other in the same commit.
+- Write every document so that a first-time reader can follow it. Explain in plain words first and put the details after. Use an analogy only when it fits naturally. Do not reach for uncommon words or awkward phrasing to make an analogy work.
+- Every Korean sentence gets reviewed. The pattern checks in "Proofreading Procedure" below are not enough on their own. Before a commit, a reviewer reads every Korean sentence that the commit changes. The reviewer must not be the one who wrote the sentence. A sentence written by an agent is reviewed by a different agent.
 
-## 한국어 작성 규칙
+## Korean Writing Rules
 
-이 규칙은 `docs/ko/`, 이 파일, `internal/`의 한국어 문서에 적용합니다. `docs/ko/` 코드 예시에 붙는 한국어 주석은 "코드 주석 작성 규칙"도 함께 따릅니다. 코드, 식별자, 커밋 메시지, PR, `src/` 주석, 테스트는 영어로 쓰고 프로젝트 관례를 따릅니다. 제품 이름은 원어를 유지합니다. `docs/ko/index.md`의 랜딩 문구는 영어를 유지합니다. 기술 용어는 규칙 17을 따릅니다.
+These rules apply to the Korean documents in `docs/ko/` and `internal/`. Korean comments in `docs/ko/` code samples also follow "Code Comment Rules". Code, identifiers, commit messages, PRs, `src/` comments, and tests are written in English and follow the project's conventions. Product names keep their original spelling. The landing copy in `docs/ko/index.md` stays in English. Technical terms follow rule 17.
 
-1. 한 문장에는 정보를 하나만 담습니다. 절이 셋 이상 이어지면 문장을 나누거나 목록으로 바꿉니다.
-2. 연결어미(~고, ~며, ~지만, ~면, ~므로, ~는데, ~어서, ~려면) 뒤에 쉼표를 붙이지 않습니다.
-3. 조사와 어미를 생략하지 않습니다. 본문은 완결된 문장으로 끝냅니다. 명사만 나열해서 문장을 끝내지 않습니다. 표의 칸과 목록의 짧은 이름표는 예외입니다.
-4. 본문은 합니다체로 씁니다. 해요체는 권유나 가벼운 안내에만 가끔 섞습니다. 한 문서를 해요체로 채우지 않습니다. 반말(~한다)은 쓰지 않습니다.
-5. 대상 하나에는 이름 하나만 씁니다. 같은 대상을 행, 레코드, 로우처럼 바꿔 부르지 않습니다. 이름은 `internal/korean-glossary.md`를 따릅니다. 용어집에 없는 용어는 먼저 용어집에 추가합니다.
-6. 같은 내용을 여러 문서에 되풀이하지 않습니다. 한 문서에만 쓰고 다른 문서에서는 링크로 가리킵니다. `docs/ko/`의 각 페이지가 `docs/`의 같은 페이지와 내용을 맞추는 것은 되풀이가 아닙니다.
-7. 볼드는 용어를 정의할 때만 씁니다. 옵션이나 항목을 하나씩 설명하는 목록의 머리말도 정의로 봅니다. 강조하려고 볼드를 쓰지 않습니다.
-8. 문장 중간에 괄호를 끼워 넣지 않습니다. 출처, 참조, 기본값 같은 보충 설명은 문장이나 절의 끝에 둡니다. 규칙 17처럼 용어 바로 뒤에 원어나 코드 이름을 붙이는 괄호는 예외입니다.
-9. 선택지를 A안, K1 같은 기호로 부르지 않습니다. 짧은 이름으로 부릅니다.
-10. "~할 수 있습니다"는 가능성을 말할 때만 씁니다. 사실이면 단정합니다.
-11. 문장을 "또한", "따라서", "즉"으로 연달아 시작하지 않습니다.
-12. 번역투를 피합니다. "~를 통해", "~에 대해", "~에 있어서", "~되어지다", "~에 의해"는 다른 표현으로 바꿉니다. 동작을 나타내는 낱말은 용어집의 "동작을 나타내는 말" 표를 따릅니다. 고친 예시는 "코드 주석 작성 규칙"에 있습니다.
-13. 영어 문서를 문장 단위로 옮기지 않습니다. 사실만 가져와 한국어로 새로 씁니다. 문단 순서와 문장 경계도 다시 잡습니다. 영어 부사나 대명사를 그대로 옮긴 표현도 쓰지 않습니다. 예를 들어 silently를 "조용히"로, your를 "당신의"로 옮기지 않습니다.
-14. 문서 자신을 소개하는 문장을 쓰지 않습니다. "이 가이드에서는 ~를 다룹니다"나 "~를 아래에 모아 뒀습니다" 대신 바로 내용으로 들어갑니다.
-15. 절 제목은 한국 개발 문서에서 흔히 쓰는 명사형으로 짓습니다. "타입 변경", "새 경고와 로그"가 그 예입니다. "~하는 곳"이나 "~하는 것"으로 끝나는 서술형 제목은 번역투입니다.
-16. 대시(—, --)를 쓰지 않습니다. 콜론이나 접속사로 바꿉니다.
-17. 개발 용어를 한국어로 억지로 옮기지 않습니다. 예를 들어 source를 "원천"으로, hook을 "갈고리"로 옮기지 않습니다. 개발자들이 실제로 쓰는 음차가 있으면 음차로 씁니다. 처음 나올 때는 원어를 붙입니다. 커밋(commit), 마이그레이션(migration)이 그 예입니다. 굳어진 음차가 없거나 잘 모르겠으면 upsert처럼 영어를 그대로 씁니다. 자연스러운 한국어 낱말이 이미 널리 쓰이면 그 낱말을 씁니다.
+1. One sentence carries one piece of information. When three or more clauses chain together, split the sentence or turn it into a list.
+2. Do not put a comma after a connective ending (~고, ~며, ~지만, ~면, ~므로, ~는데, ~어서, ~려면).
+3. Do not drop particles or verb endings. Body text ends in complete sentences. Do not end a sentence with a bare string of nouns. Table cells and short list labels are exceptions.
+4. Write body text in 합니다체 (formal polite style). Mix in 해요체 only occasionally, for suggestions or light guidance. Do not fill a whole document with 해요체. Never use 반말 (the plain ~한다 style).
+5. Use one name for one thing. Do not call the same thing 행, 레코드, and 로우 by turns. Names follow `internal/korean-glossary.md`. Before using a term that is not in the glossary, add it to the glossary.
+6. Do not repeat the same content across documents. Write it in one document and link to it from the others. A `docs/ko/` page matching the content of the same page in `docs/` is not repetition.
+7. Use bold only to define a term. The lead-in of a list that explains options or items one by one also counts as a definition. Do not use bold for emphasis.
+8. Do not insert parentheses in the middle of a sentence. Put supplementary notes such as sources, references, and defaults at the end of the sentence or clause. Parentheses right after a term that give its original word or code name, as in rule 17, are the exception.
+9. Do not refer to options by labels like A안 or K1. Give them short names.
+10. Use "~할 수 있습니다" only to express possibility. When something is a fact, state it outright.
+11. Do not start consecutive sentences with "또한", "따라서", or "즉".
+12. Avoid translationese. Replace "~를 통해", "~에 대해", "~에 있어서", "~되어지다", and "~에 의해" with other expressions. Words for actions follow the "동작을 나타내는 말" table in the glossary. Corrected examples are in "Code Comment Rules".
+13. Do not translate English docs sentence by sentence. Take only the facts and write them anew in Korean. Rework the paragraph order and sentence boundaries too. Do not carry English adverbs or pronouns over literally either. For example, do not render silently as "조용히" or your as "당신의".
+14. Do not write sentences that introduce the document itself. Instead of "이 가이드에서는 ~를 다룹니다" or "~를 아래에 모아 뒀습니다", go straight into the content.
+15. Name section headings with the noun forms common in Korean developer docs, such as "타입 변경" and "새 경고와 로그". Descriptive headings ending in "~하는 곳" or "~하는 것" are translationese.
+16. Do not use dashes (—, --). Replace them with a colon or a conjunction.
+17. Do not force development terms into Korean. For example, do not render source as "원천" or hook as "갈고리". When developers actually use a transliteration, use it. Attach the original word on first use, as in 커밋(commit) and 마이그레이션(migration). When there is no established transliteration, or you are unsure, keep the English as is, like upsert. When a natural Korean word is already in wide use, use that word.
 
-고친 예시입니다.
+Corrected examples:
 
-| 고치기 전 | 고친 뒤 |
+| Before | After |
 |---|---|
 | SQLite는 설정이 간단하지만, 쓰기는 한 번에 하나뿐이고, 스키마 한정이 없으며, 트랜잭션은 차례로 대기합니다. | SQLite는 설정이 간단합니다. 하지만 쓰기는 한 번에 하나만 실행합니다. 스키마 한정 식별자도 지원하지 않습니다. 트랜잭션은 차례로 대기합니다. |
 | 풀이 끊긴 연결 폐기 후 다음 쿼리 시 새 연결. | 풀은 끊긴 연결을 버립니다. 그리고 다음 쿼리를 실행할 때 새 연결을 엽니다. |
 | 파라미터 바인딩을 통해 SQL 인젝션을 막을 수 있다. | 파라미터 바인딩으로 SQL 인젝션을 막습니다. |
 
-규칙 1~3은 서로 맞물려 있습니다. 조사와 어미를 살리라는 말은 문장을 길게 쓰라는 뜻이 아닙니다. 짧은 문장을 여러 개 쓰되 각 문장은 완결된 형태로 씁니다.
+Rules 1 to 3 work together. Keeping particles and endings does not mean writing long sentences. Write several short sentences, and make each one complete.
 
-## 코드 주석 작성 규칙
+## Code Comment Rules
 
-`docs/ko/` 코드 예시에 붙는 한국어 주석의 규칙입니다. 나중에 읽는 사람이 바로 이해하게 하려는 것입니다. 코드는 바꾸지 않고 주석만 다룹니다.
+These rules cover Korean comments in `docs/ko/` code samples. The goal is that a later reader understands them right away. They cover only the comments; the code stays unchanged.
 
-1. 주석의 첫 줄에는 그 기능의 핵심 내용을 짧게 적습니다. 한 줄을 띄운 뒤 상세 내용을 적습니다.
-2. 상세 내용은 한 줄에 한 문장씩 씁니다. 내용이 길면 빈 줄로 단락을 나눕니다.
-3. 선언에 붙는 주석은 한 문장이어도 여러 줄 블록으로 씁니다. 함수, 클래스, 엔티티 속성, 메서드, 내보내는 상수가 여기에 해당합니다. 함수 본문 안에서 특정 줄을 설명하는 `//` 주석은 한 줄로 씁니다.
-4. 상세 내용은 되도록 앞뒤 문장이 이어지게 씁니다. "그래서", "반면", "다만", "그리고"로 문장 사이의 관계를 드러냅니다. 억지로 잇지는 않습니다. 접속사는 두 문장의 실제 관계와 맞아야 합니다. 앞 문장이 뒤 문장의 이유가 아니면 "그래서"를 쓰지 않습니다.
-5. 동작을 나타내는 낱말은 개발 문서에서 굳어진 한자어를 씁니다. 목록은 용어집의 "동작을 나타내는 말" 표에 있습니다.
-6. 영어 문장을 직역하지 않습니다. 코드나 파일을 주어로 세워 "안다", "정한다"고 쓰지 않습니다. 다만 "이 인터페이스만 알고 있으면 됩니다"처럼 필요한 범위를 말하는 표현은 자연스러우므로 씁니다.
-7. 뜻이 둘로 읽히는 쉬운 말 대신 명확한 낱말을 씁니다. 지나치게 풀어 쓰지도 않습니다.
-8. 앞에서 말한 값을 "두 값"처럼 숫자로 다시 가리키지 않습니다. 이름을 그대로 씁니다. 속성을 가리킬 때는 생성 일시(createdAt)처럼 코드 이름을 붙입니다.
-9. 에러 메시지와 로그 문구는 ORM이 영어로 출력하므로 번역하지 않습니다. 설명하는 문장만 이 규칙을 따릅니다.
-10. 속성에는 "이름", "삭제 일시"처럼 짧은 이름표를 다는 것으로 충분합니다. 이때는 문장으로 끝맺지 않아도 됩니다. 동작이나 조건을 설명해야 할 때만 한 줄 띄우고 문장으로 덧붙입니다.
+1. The first line of a comment states the core of the feature briefly. Leave one blank line, then write the details.
+2. Write the details one sentence per line. When they run long, split them into paragraphs with blank lines.
+3. A comment on a declaration is a multi-line block even when it is a single sentence. This covers functions, classes, entity properties, methods, and exported constants. A `//` comment inside a function body that explains a specific line stays on one line.
+4. Where you can, make the detail sentences follow on from each other. Show how sentences relate with "그래서", "반면", "다만", and "그리고". Do not force a connection. The conjunction must match the actual relationship between the two sentences. Do not use "그래서" unless the first sentence is the reason for the second.
+5. For words that describe actions, use the Sino-Korean words established in developer docs. The list is the "동작을 나타내는 말" table in the glossary.
+6. Do not translate English sentences literally. Do not make code or a file the subject of verbs like "안다" (knows) or "정한다" (decides). Phrases that state the scope something needs, such as "이 인터페이스만 알고 있으면 됩니다", read naturally, so use them.
+7. Prefer a precise word over a plain word that can be read two ways. Do not over-paraphrase either.
+8. Do not refer back to values mentioned earlier by count, as in "두 값". Repeat their names. When referring to a property, attach its code name, as in 생성 일시(createdAt).
+9. Do not translate error messages or log text, because the ORM prints them in English. Only the explanatory sentences follow these rules.
+10. A short label such as "이름" or "삭제 일시" is enough for a property, and the label does not need to be a sentence. Add a blank line and full sentences only when behavior or conditions need explaining.
 
 ```typescript
 @Entity()
@@ -522,43 +522,43 @@ async function removePost(id: number): Promise<boolean> {
 }
 ```
 
-고친 예시입니다.
+Corrected examples:
 
-| 고치기 전 | 고친 뒤 | 이유 |
+| Before | After | Why |
 |---|---|---|
-| EntityManager는 이 계약만 압니다. | EntityManager는 이 인터페이스만 알고 있으면 됩니다. | 코드가 안다고 단정했습니다. "knows only"를 직역한 것입니다. |
-| 드라이버 선택은 DatabaseClient가 한곳에서 정합니다. | 어떤 드라이버를 쓸지는 DatabaseClient에서 결정합니다. | 클래스를 주어로 세웠습니다. "정합니다"보다 "결정합니다"가 분명합니다. |
-| find()는 행 배열을 돌려줍니다. | find()는 행 배열을 반환합니다. | "돌려주다"는 return의 직역입니다. |
-| 두 시각은 ORM이 채웁니다. | 생성 일시(createdAt)와 수정 일시(updatedAt)는 ORM이 채웁니다. | "두 시각"은 앞의 값을 숫자로 가리켰습니다. |
-| id가 없으면 넣고 있으면 행을 통째로 바꿉니다. | id가 없으면 삽입합니다. 있으면 행을 교체합니다. | 지나치게 풀어 썼습니다. 그리고 "넣고 있으면"은 진행형으로도 읽힙니다. |
-| id의 행을 지웁니다. | id에 해당하는 행을 삭제합니다. | 굳어진 한자어 동사를 씁니다. |
-| 드라이버를 바꿔도 아래 동작은 유지해야 합니다. 그래서 EntityManager는 ISqlDriver에만 의존합니다. | EntityManager는 ISqlDriver만 알고 있으면 됩니다. 그래서 드라이버를 바꿀 때는 구현만 교체하면 됩니다. | 앞 문장이 뒤 문장의 이유가 아닌데 "그래서"로 이었습니다. |
-| 처음 넣은 시각(created_at) | 생성 일시(createdAt) | 용어집의 이름과 코드의 속성 이름을 씁니다. |
+| EntityManager는 이 계약만 압니다. | EntityManager는 이 인터페이스만 알고 있으면 됩니다. | It asserts that code "knows" something. It is a literal rendering of "knows only". |
+| 드라이버 선택은 DatabaseClient가 한곳에서 정합니다. | 어떤 드라이버를 쓸지는 DatabaseClient에서 결정합니다. | It makes the class the subject. "결정합니다" is clearer than "정합니다". |
+| find()는 행 배열을 돌려줍니다. | find()는 행 배열을 반환합니다. | "돌려주다" is a literal rendering of "return". |
+| 두 시각은 ORM이 채웁니다. | 생성 일시(createdAt)와 수정 일시(updatedAt)는 ORM이 채웁니다. | "두 시각" refers back to earlier values by count. |
+| id가 없으면 넣고 있으면 행을 통째로 바꿉니다. | id가 없으면 삽입합니다. 있으면 행을 교체합니다. | It over-paraphrases. "넣고 있으면" can also be read as a progressive. |
+| id의 행을 지웁니다. | id에 해당하는 행을 삭제합니다. | Use the established Sino-Korean verb. |
+| 드라이버를 바꿔도 아래 동작은 유지해야 합니다. 그래서 EntityManager는 ISqlDriver에만 의존합니다. | EntityManager는 ISqlDriver만 알고 있으면 됩니다. 그래서 드라이버를 바꿀 때는 구현만 교체하면 됩니다. | It joins the sentences with "그래서" although the first sentence is not the reason for the second. |
+| 처음 넣은 시각(created_at) | 생성 일시(createdAt) | Use the glossary name and the property's code name. |
 
-## 교정 절차
+## Proofreading Procedure
 
-문서를 다 쓴 뒤 아래 명령으로 패턴을 셉니다. zsh에서는 `$f`가 파일 단위로 나뉘지 않으므로 bash에서 실행합니다.
+After finishing a document, count the patterns with the commands below. Run them in bash, because zsh does not split `$f` into separate files.
 
 ```bash
-f=$(ls AGENTS.md docs/ko/*.md)   # 검사할 파일
-grep -noE "[가-힣](하면|므로|하고|지만|으나|는데|이면|려면|어서|아서|하여|해서|며|고)," $f   # 연결어미 뒤 쉼표
-grep -no "\*\*" $f                                          # 볼드
-grep -noE "—| -- " $f                                       # 대시
-grep -noE "할 수 있|될 수 있|쓸 수 있" $f                    # 가능 표현
-grep -noE "(^|\. )(또한|따라서|즉|나아가)[ ,]" $f            # 문장 첫머리 접속사
-grep -noE "[을를] 통해|에 대해|에 있어서|되어지|에 의해" $f   # 번역투
-grep -noE "조용|당신의|모아 뒀|정리했습니다|이 가이드에서는|이 페이지에서는|돌려줍" $f   # 이 프로젝트에서 지적받은 표현
+f=$(ls docs/ko/*.md internal/korean-glossary.md)   # files to check
+grep -noE "[가-힣](하면|므로|하고|지만|으나|는데|이면|려면|어서|아서|하여|해서|며|고)," $f   # comma after a connective ending
+grep -no "\*\*" $f                                          # bold
+grep -noE "—| -- " $f                                       # dashes
+grep -noE "할 수 있|될 수 있|쓸 수 있" $f                    # "can" expressions
+grep -noE "(^|\. )(또한|따라서|즉|나아가)[ ,]" $f            # conjunctions at the start of a sentence
+grep -noE "[을를] 통해|에 대해|에 있어서|되어지|에 의해" $f   # translationese
+grep -noE "조용|당신의|모아 뒀|정리했습니다|이 가이드에서는|이 페이지에서는|돌려줍" $f   # expressions flagged in this project
 ```
 
-연결어미 뒤 쉼표와 대시는 0개가 목표입니다. 다만 코드 블록 안의 `--`는 명령줄 인자이므로 그대로 둡니다. 볼드는 용어 정의에만 남깁니다. 나머지 항목은 하나씩 읽고 필요한 것만 남깁니다.
+The target is zero commas after connective endings and zero dashes. A `--` inside a code block is a command-line flag, so leave it. Keep bold only for term definitions. Read each remaining hit one by one and keep only the ones that belong.
 
-숫자만 맞추고 끝내지 않습니다. 고친 문장을 처음부터 다시 읽습니다. 기계적으로 바꾸다가 뜻이 달라진 곳이 없는지 확인합니다. 낱말을 일괄로 바꿨다면 뒤에 붙은 조사도 확인합니다. 예를 들어 "로우"를 "행"으로 바꿨다면 "로우를"은 "행을"로 고쳐야 합니다.
+Do not stop once the counts look right. Reread every corrected sentence from the start. Check that no meaning changed during mechanical edits. When you replaced a word in bulk, check the particle that follows it too. For example, after replacing "로우" with "행", "로우를" must become "행을".
 
-절 제목을 바꾸면 그 제목의 앵커도 바뀝니다. 그 앵커를 가리키는 링크도 함께 고칩니다. 그리고 `pnpm docs:check`로 깨진 링크가 없는지 확인합니다.
+Changing a section heading changes its anchor. Fix the links that point to that anchor as well. Then run `pnpm docs:check` to confirm that no links are broken.
 
-독자가 모를 만한 약어는 처음 나올 때 풀어 씁니다.
+Spell out abbreviations a reader may not know the first time they appear.
 
-## 참고 자료
+## References
 
-- im-not-ai: 한국어 AI 문체 패턴 85개를 정리한 도구입니다. https://github.com/epoko77-ai/im-not-ai
-- KatFishNet: LLM이 쓴 한국어의 쉼표, 띄어쓰기, 품사 분포를 측정한 논문입니다. https://arxiv.org/abs/2503.00032
+- im-not-ai: a tool that catalogs 85 Korean AI writing-style patterns. https://github.com/epoko77-ai/im-not-ai
+- KatFishNet: a paper that measures comma, spacing, and part-of-speech distributions in Korean written by LLMs. https://arxiv.org/abs/2503.00032
