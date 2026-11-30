@@ -160,9 +160,10 @@ interface OrderKey {
 }
 
 /**
- * A TABLE_PER_CLASS root reads every concrete table, so it resolves names
- * through its subclasses' columns as well — a read of the root filters and
- * orders by a subclass property as a read of that subclass does.
+ * A TABLE_PER_CLASS root reads every concrete table, and a SINGLE_TABLE root
+ * reads rows of every subclass, so it resolves names through its subclasses'
+ * columns as well — a read of the root filters and orders by a subclass
+ * property as a read of that subclass does.
  */
 function withSubclassColumns(entity: ClazzType<any>, info: EntityInfo): EntityInfo {
   const columns = [...info.columns];
@@ -178,6 +179,18 @@ function withSubclassColumns(entity: ClazzType<any>, info: EntityInfo): EntityIn
   }
   attachWhereValueTransform(propToCol, columns);
   return { ...info, columns, propToCol };
+}
+
+/**
+ * Whether a read of `entity` returns rows of its subclasses: a
+ * TABLE_PER_CLASS root or a SINGLE_TABLE root with subclasses registered.
+ */
+function readsSubclassRows(entity: ClazzType<any>): boolean {
+  return (
+    isTpcPolymorphicRoot(inheritance, entity) ||
+    (inheritance.getStrategy(entity) === "SINGLE_TABLE" &&
+      inheritance.isPolymorphicQuery(entity))
+  );
 }
 
 function getEntityInfo(entity: ClazzType<any>): EntityInfo {
@@ -251,7 +264,7 @@ export class RawPipeline<T> {
     validateReadOptionShape(options, "pipe", entity.name, "pipe");
     this.batchSize = options.batchSize ?? 1000;
     const info = getEntityInfo(entity);
-    this.info = isTpcPolymorphicRoot(inheritance, entity)
+    this.info = readsSubclassRows(entity)
       ? withSubclassColumns(entity, info)
       : info;
     validateReadIdentifiers(
