@@ -3992,24 +3992,23 @@ export class WriteExecutor {
    * @Version: optimistic-lock counter. Criteria-based updates must bump it
    * exactly like save() does, or a later save() holding a now-stale version
    * would slip past the lock undetected. Skipped when the caller sets the
-   * version property explicitly. getVersionColumn returns the PROPERTY key,
-   * so it is mapped to the DB column the same way the SET keys are.
+   * version property explicitly, which the SET list already carries.
+   *
+   * getVersionColumn returns the DB column name once register() has applied
+   * the NamingStrategy, so it is compared with the SET columns, not with the
+   * payload's property keys.
    */
   private appendVersionIncrement<T>(
     entity: ClazzType<T>,
-    data: UpdateData<T>,
     setEntries: SetEntry[],
-    propertyToColumn: Map<string, string>,
   ): void {
-    const versionProp = this.resolver.getVersionColumn(entity);
-    if (versionProp && fieldsOf(data)[versionProp] === undefined) {
-      const column = propertyToColumn.get(versionProp) ?? versionProp;
-      const versionCol = this.ctx.wrap(column);
-      setEntries.push({
-        column,
-        clause: sql`${raw(versionCol)} = ${raw(versionCol)} + 1`,
-      });
-    }
+    const column = this.resolver.getVersionColumn(entity);
+    if (!column || setEntries.some((entry) => entry.column === column)) return;
+    const versionCol = this.ctx.wrap(column);
+    setEntries.push({
+      column,
+      clause: sql`${raw(versionCol)} = ${raw(versionCol)} + 1`,
+    });
   }
 
   /**
@@ -4104,7 +4103,7 @@ export class WriteExecutor {
       if (setEntries.length === 0) {
         return { affected: 0 };
       }
-      this.appendVersionIncrement(entity, data, setEntries, updatePropToCol);
+      this.appendVersionIncrement(entity, setEntries);
 
       // A JOINED child's columns span two tables: its update matches keys
       // across both, then writes each table by key (see updateJoinedRows).
