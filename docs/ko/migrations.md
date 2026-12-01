@@ -489,7 +489,19 @@ try {
 
 마이그레이션이 실패하면 [`onError` 훅](#마이그레이션-훅)도 전과 같이 실행됩니다. 이 훅은 `Migration` 객체와 컨텍스트를 받습니다. 그리고 마이그레이션 하나가 실패했을 때만 실행됩니다. 반면 리스너는 어느 마이그레이션에도 속하지 않는 실패까지 받습니다.
 
-`MigrationCli`와 `stingerloom` CLI는 러너를 내부에서 생성해서 씁니다. 그래서 리스너를 등록하려면 러너를 직접 생성해야 합니다.
+[`MigrationCli`](#migrationcli-사용-프로그래밍-방식)에도 같은 `on`·`once`·`off`가 있습니다. `cli.on()`이나 `cli.once()`로 등록한 리스너는 `connect()`가 생성한 러너의 에러를 받습니다. 리스너가 받는 에러는 `migrate:run`이나 `migrate:rollback`을 실행하는 동안 생긴 에러입니다. `connect()`보다 먼저 등록한 리스너도 같은 에러를 받습니다.
+
+```typescript
+const cli = new MigrationCli(migrations, options);
+cli.on("error", async ({ error, direction, migration }) => {
+  if (error instanceof AdvisoryLockError) return;
+  await notifySlack(`Migration ${migration ?? "run"} failed (${direction}): ${error.message}`);
+});
+await cli.connect();
+await cli.execute("migrate:run");
+```
+
+`stingerloom` CLI에는 리스너를 등록할 방법이 없습니다. 에러가 생기면 CLI는 에러를 모두 출력하고 종료 코드 1로 끝납니다. 그래서 CLI를 실행하는 스크립트에서는 종료 코드로 실패를 확인하면 됩니다.
 
 ---
 

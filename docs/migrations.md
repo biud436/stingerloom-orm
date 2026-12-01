@@ -483,7 +483,21 @@ What each failure does:
 
 The runner awaits each listener in the order they were added before it throws or moves on, so a notification finishes before `runAll()` settles. While `runAll()`, `run()`, `rollback()` or `revertLast()` runs, the runner holds the migration lock until the listener returns. A listener that throws is logged as a warning: it does not replace the error, and the listeners after it still run. `runner.once("error", listener)` listens to the next error only, and `runner.off("error", listener)` removes a listener added either way.
 
-The `onError` [hook](#migration-hooks) still fires, with the `Migration` and its context, but only when a migration fails. The listener also receives the failures that belong to no migration. `MigrationCli` and the `stingerloom` CLI create their own runner, so to listen, construct the runner yourself.
+The `onError` [hook](#migration-hooks) still fires, with the `Migration` and its context, but only when a migration fails. The listener also receives the failures that belong to no migration.
+
+[`MigrationCli`](#using-migrationcli-programmatic) has the same `on`, `once` and `off`. They receive the errors of the runner that `connect()` creates, while `migrate:run` or `migrate:rollback` runs. A listener added before `connect()` receives them as well:
+
+```typescript
+const cli = new MigrationCli(migrations, options);
+cli.on("error", async ({ error, direction, migration }) => {
+  if (error instanceof AdvisoryLockError) return;
+  await notifySlack(`Migration ${migration ?? "run"} failed (${direction}): ${error.message}`);
+});
+await cli.connect();
+await cli.execute("migrate:run");
+```
+
+The `stingerloom` CLI takes no listener. When a command fails, it prints each error and exits with code 1, so a script that runs it reads the exit code.
 
 ---
 

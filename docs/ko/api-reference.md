@@ -921,7 +921,7 @@ interface MigrationErrorEvent {
 }
 ```
 
-`runner.on("error", listener)`나 `runner.once("error", listener)`로 등록한 리스너가 받는 객체입니다. `MigrationRunner`는 마이그레이션을 적용하거나 되돌리는 동안 실패가 생길 때마다 이 객체를 리스너에 전달합니다. 리스너는 `AdvisoryLockError`도 이 객체의 `error`로 받습니다. 이벤트 이름과 리스너 타입의 대응은 `MigrationRunnerEvents`에 있습니다. 실패별로 리스너가 받는 값은 [마이그레이션](./migrations.md#에러-수신)에 있습니다.
+`runner.on("error", listener)`나 `runner.once("error", listener)`로 등록한 리스너가 받는 객체입니다. `MigrationRunner`는 마이그레이션을 적용하거나 되돌리는 동안 실패가 생길 때마다 이 객체를 리스너에 전달합니다. 리스너는 `AdvisoryLockError`도 이 객체의 `error`로 받습니다. 이벤트 이름과 리스너 타입의 대응은 `MigrationRunnerEvents`에 있습니다. `MigrationCli`에도 `MigrationRunner`와 같은 `on`·`once`·`off`가 있습니다. `on()`이나 `once()`로 등록한 리스너는 `connect()`가 생성한 러너의 에러를 받습니다. 실패별로 리스너가 받는 값은 [마이그레이션](./migrations.md#에러-수신)에 있습니다.
 
 ### MigrationCli
 
@@ -931,6 +931,9 @@ class MigrationCli {
   connect(): Promise<void>;
   close(): Promise<void>;
   execute(command: MigrationCommand): Promise<any>;
+  on(event: "error", listener: (event: MigrationErrorEvent) => void | Promise<void>): this;
+  once(event: "error", listener: (event: MigrationErrorEvent) => void | Promise<void>): this;
+  off(event: "error", listener: (event: MigrationErrorEvent) => void | Promise<void>): this;
 }
 
 type MigrationCommand = "migrate:run" | "migrate:rollback" | "migrate:status" | "migrate:generate";

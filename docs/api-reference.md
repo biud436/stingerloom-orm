@@ -923,7 +923,7 @@ interface MigrationErrorEvent {
 }
 ```
 
-`runner.on("error", listener)` / `once` / `off` pass it to the listener for each failure while a `MigrationRunner` applies or reverts migrations, `AdvisoryLockError` included; `MigrationRunnerEvents` maps the event name to the listener type. [Migrations](./migrations.md#listening-for-errors) lists which failure arrives how.
+`runner.on("error", listener)` / `once` / `off` pass it to the listener for each failure while a `MigrationRunner` applies or reverts migrations, `AdvisoryLockError` included; `MigrationRunnerEvents` maps the event name to the listener type. `MigrationCli` has the same `on` / `once` / `off` for the runner its `connect()` creates. [Migrations](./migrations.md#listening-for-errors) lists which failure arrives how.
 
 ### MigrationCli
 
@@ -933,6 +933,9 @@ class MigrationCli {
   connect(): Promise<void>;
   close(): Promise<void>;
   execute(command: MigrationCommand): Promise<any>;
+  on(event: "error", listener: (event: MigrationErrorEvent) => void | Promise<void>): this;
+  once(event: "error", listener: (event: MigrationErrorEvent) => void | Promise<void>): this;
+  off(event: "error", listener: (event: MigrationErrorEvent) => void | Promise<void>): this;
 }
 
 type MigrationCommand = "migrate:run" | "migrate:rollback" | "migrate:status" | "migrate:generate";

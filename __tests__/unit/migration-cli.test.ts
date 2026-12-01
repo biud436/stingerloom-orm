@@ -78,6 +78,7 @@ describe("MigrationCli", () => {
       run: jest.fn().mockResolvedValue([]),
       rollback: jest.fn().mockResolvedValue([]),
       status: jest.fn().mockResolvedValue({ executed: [], pending: [] }),
+      on: jest.fn(),
     };
 
     MockMigrationRunner.mockImplementation(() => mockRunnerInstance);
