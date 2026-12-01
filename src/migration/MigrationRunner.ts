@@ -7,6 +7,7 @@ import { AdvisoryLockError } from "../errors/AdvisoryLockError";
 import { OrmError } from "../errors/OrmError";
 import { OrmErrorCode } from "../errors/OrmErrorCode";
 import { MetadataContext } from "../metadata/MetadataContext";
+import { asError, MigrationListeners } from "./MigrationListeners";
 
 /**
  * What PostgreSQL and SQLite say when a statement cannot run in a
@@ -17,23 +18,6 @@ const TRANSACTION_BLOCK_ERROR = /(?:inside|within) a transaction|unsafe use of n
 
 function withoutFinalPeriod(message: string): string {
   return message.replace(/[.\s]+$/, "");
-}
-
-/**
- * `value` as an `Error` for an `"error"` listener. An object with a string
- * `message` passes through as it is: a driver error from another realm (Jest
- * loads better-sqlite3 that way) fails `instanceof Error` but keeps its code.
- */
-function asError(value: unknown, fallbackMessage?: string): Error {
-  if (value instanceof Error) return value;
-  if (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { message?: unknown }).message === "string"
-  ) {
-    return value as Error;
-  }
-  return new Error(fallbackMessage ?? String(value));
 }
 
 /** A migration that ran but whose tracking row could not be written. */
@@ -148,11 +132,10 @@ export abstract class MigrationRunner {
   private readonly lockId: string;
   private readonly lockTimeoutMs: number;
   private readonly hooks: MigrationHooks;
-  private readonly listeners: {
-    [K in keyof MigrationRunnerEvents]?: MigrationRunnerEvents[K][];
-  } = {};
-  /** The listener a `once()` wrapper stands for, so `off()` finds it. */
-  private readonly onceListeners = new WeakMap<object, object>();
+  private readonly listeners = new MigrationListeners(
+    MigrationRunner.name,
+    this.logger,
+  );
 
   constructor(
     migrations: Migration[],
@@ -193,9 +176,7 @@ export abstract class MigrationRunner {
     event: K,
     listener: MigrationRunnerEvents[K],
   ): this {
-    const registered = (this.listeners[event] ??=
-      []) as MigrationRunnerEvents[K][];
-    registered.push(listener);
+    this.listeners.on(event, listener);
     return this;
   }
 
@@ -207,14 +188,7 @@ export abstract class MigrationRunner {
     event: K,
     listener: MigrationRunnerEvents[K],
   ): this {
-    const registered = this.listeners[event] as
-      | MigrationRunnerEvents[K][]
-      | undefined;
-    if (!registered) return this;
-    const index = registered.findIndex(
-      (l) => l === listener || this.onceListeners.get(l) === listener,
-    );
-    if (index >= 0) registered.splice(index, 1);
+    this.listeners.off(event, listener);
     return this;
   }
 
@@ -225,30 +199,8 @@ export abstract class MigrationRunner {
     event: K,
     listener: MigrationRunnerEvents[K],
   ): this {
-    const wrapper = ((...args: unknown[]) => {
-      this.off(event, wrapper);
-      return (listener as (...a: unknown[]) => unknown)(...args);
-    }) as MigrationRunnerEvents[K];
-    this.onceListeners.set(wrapper, listener);
-    return this.on(event, wrapper);
-  }
-
-  /**
-   * Tells the `"error"` listeners about a failure, one at a time.
-   */
-  private async emitError(event: MigrationErrorEvent): Promise<void> {
-    const registered = this.listeners.error;
-    if (!registered || registered.length === 0) return;
-    // A copy, so a listener that removes itself does not skip the next one.
-    for (const listener of registered.slice()) {
-      try {
-        await listener(event);
-      } catch (e: unknown) {
-        this.logger.warn(
-          `MigrationRunner "error" listener threw: ${asError(e).message}`,
-        );
-      }
-    }
+    this.listeners.once(event, listener);
+    return this;
   }
 
   /**
@@ -262,7 +214,7 @@ export abstract class MigrationRunner {
     try {
       return await step();
     } catch (e: unknown) {
-      await this.emitError({ error: asError(e), direction });
+      await this.listeners.emitError({ error: asError(e), direction });
       throw e;
     }
   }
@@ -302,7 +254,7 @@ export abstract class MigrationRunner {
   private async notRegistered(name: string): Promise<MigrationResult> {
     const error = `Migration "${name}" not found in registered migrations.`;
     this.logger.error(error);
-    await this.emitError({
+    await this.listeners.emitError({
       error: new OrmError(OrmErrorCode.MIGRATION_NOT_FOUND, error),
       direction: "down",
       migration: name,
@@ -486,7 +438,7 @@ export abstract class MigrationRunner {
           : `Migration ${up ? "failed" : "revert failed"}: ${name} - ${error}` +
               (inTransaction ? " (rolled back: none of its changes were kept)" : ""),
       );
-      await this.emitError({ error: asError(cause, error), direction, migration: name });
+      await this.listeners.emitError({ error: asError(cause, error), direction, migration: name });
       await this.hooks.onError?.(
         migration,
         cause instanceof Error ? cause : new Error(error),

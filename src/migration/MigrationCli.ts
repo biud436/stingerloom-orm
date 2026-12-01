@@ -10,7 +10,8 @@ import { Logger, resolveEntityGlobs } from "../utils";
 import { OrmError } from "../errors/OrmError";
 import { OrmErrorCode } from "../errors/OrmErrorCode";
 import { Migration } from "./Migration";
-import { MigrationResult, MigrationRunner } from "./MigrationRunner";
+import { MigrationListeners } from "./MigrationListeners";
+import { MigrationResult, MigrationRunner, MigrationRunnerEvents } from "./MigrationRunner";
 import { MySqlMigrationRunner } from "./MySqlMigrationRunner";
 import { PostgresMigrationRunner } from "./PostgresMigrationRunner";
 import { SqliteMigrationRunner } from "./SqliteMigrationRunner";
@@ -41,6 +42,7 @@ export class MigrationCli {
   private runner?: MigrationRunner;
   private driver?: ISqlDriver;
   private generateOptions: MigrationGenerateOptions = {};
+  private readonly listeners = new MigrationListeners(MigrationCli.name, this.logger);
 
   constructor(
     private readonly migrations: Migration[],
@@ -52,6 +54,54 @@ export class MigrationCli {
    */
   setGenerateOptions(opts: MigrationGenerateOptions): this {
     this.generateOptions = opts;
+    return this;
+  }
+
+  /**
+   * Subscribes to an event of the runner that `connect()` creates. A listener
+   * added before `connect()` is subscribed as well.
+   *
+   * `"error"` fires for each failure while `migrate:run` or
+   * `migrate:rollback` runs, as {@link MigrationRunner.on} describes: an
+   * `AdvisoryLockError` when another process holds the migration lock, a
+   * migration that fails, a tracking table that cannot be read. `execute()`
+   * still throws or returns the failed results as it would without a
+   * listener. A listener that throws is logged as a warning.
+   *
+   * @example
+   *   cli.on("error", ({ error, direction, migration }) => {
+   *     if (error instanceof AdvisoryLockError) return; // another process is migrating
+   *     alert(`${direction} ${migration ?? "run"} failed: ${error.message}`);
+   *   });
+   */
+  on<K extends keyof MigrationRunnerEvents>(
+    event: K,
+    listener: MigrationRunnerEvents[K],
+  ): this {
+    this.listeners.on(event, listener);
+    return this;
+  }
+
+  /**
+   * Removes a listener added with `on()` or `once()`. Does nothing when it
+   * was not added.
+   */
+  off<K extends keyof MigrationRunnerEvents>(
+    event: K,
+    listener: MigrationRunnerEvents[K],
+  ): this {
+    this.listeners.off(event, listener);
+    return this;
+  }
+
+  /**
+   * Subscribes to the next firing of an event only.
+   */
+  once<K extends keyof MigrationRunnerEvents>(
+    event: K,
+    listener: MigrationRunnerEvents[K],
+  ): this {
+    this.listeners.once(event, listener);
     return this;
   }
 
@@ -116,6 +166,8 @@ export class MigrationCli {
           `Unsupported database type for migration runner: "${this.options.type}".`,
         );
     }
+
+    this.runner.on("error", (event) => this.listeners.emitError(event));
   }
 
   /**
