@@ -267,27 +267,44 @@ describe("MigrationRunner error events", () => {
       expect(events[0].error).toBe(foreign);
     });
 
-    it("reports a tracking row that cannot be written outside a transaction", async () => {
-      const trackError = new Error("disk full");
-      const runner = new TestMigrationRunner(
-        [new CreateTable()],
-        createDriver(),
-        createQueryRunner([], (sql) =>
-          sql.startsWith('INSERT INTO "__migrations"') ? trackError : undefined,
-        ),
-      );
-      const events = collect(runner);
+    it.each([
+      ["up", 'INSERT INTO "__migrations"', (r: MigrationRunner) => r.runUp(new CreateTable())],
+      ["down", 'DELETE FROM "__migrations"', (r: MigrationRunner) => r.runDown(new CreateTable())],
+    ] as const)(
+      "reports a tracking row that cannot be written outside a transaction (%s) and calls onError",
+      async (direction, trackingSql, call) => {
+        const trackError = new Error("disk full");
+        const hooks = { afterEach: jest.fn(), onError: jest.fn() };
+        const runner = new TestMigrationRunner(
+          [new CreateTable()],
+          createDriver(),
+          createQueryRunner([], (sql) => (sql.startsWith(trackingSql) ? trackError : undefined)),
+          { hooks },
+        );
+        const events = collect(runner);
+        const logError = jest
+          .spyOn((runner as any).logger, "error")
+          .mockImplementation(() => {});
 
-      const results = await runner.runAll();
+        const result = await call(runner);
 
-      expect(results[0]).toMatchObject({
-        success: false,
-        error: "Tracking failed: disk full",
-      });
-      expect(events).toEqual([
-        { error: trackError, direction: "up", migration: "001_create_table" },
-      ]);
-    });
+        expect(result).toEqual({
+          name: "001_create_table",
+          direction,
+          success: false,
+          error: "Tracking failed: disk full",
+        });
+        expect(events).toEqual([
+          { error: trackError, direction, migration: "001_create_table" },
+        ]);
+        expect(hooks.onError).toHaveBeenCalledTimes(1);
+        expect(hooks.onError.mock.calls[0][0]).toBeInstanceOf(CreateTable);
+        expect(hooks.onError.mock.calls[0][1]).toBe(trackError);
+        expect(hooks.afterEach).not.toHaveBeenCalled();
+        expect(logError).toHaveBeenCalledTimes(1);
+        expect(logError.mock.calls[0][0]).toMatch(/^CRITICAL: Migration "001_create_table" /);
+      },
+    );
 
     it.each([
       ["rollback", (r: MigrationRunner) => r.rollback()],
