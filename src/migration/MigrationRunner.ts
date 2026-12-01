@@ -454,8 +454,7 @@ export abstract class MigrationRunner {
         inTransaction = true;
         await this.applyInTransaction(migration, direction);
       } else {
-        const trackingFailed = await this.applyOutsideTransaction(migration, direction, applied);
-        if (trackingFailed) return trackingFailed;
+        await this.applyOutsideTransaction(migration, direction, applied);
       }
       const durationMs = Date.now() - startTime;
 
@@ -465,21 +464,27 @@ export abstract class MigrationRunner {
       );
       return { name, direction, success: true };
     } catch (e: unknown) {
-      const cause = e instanceof TrackingFailure ? e.trackError : e;
+      const trackingFailed = e instanceof TrackingFailure;
+      const cause = trackingFailed ? e.trackError : e;
       const message = cause instanceof Error ? cause.message : String(cause);
-      let error = e instanceof TrackingFailure ? `Tracking failed: ${message}` : message;
+      let error = trackingFailed ? `Tracking failed: ${message}` : message;
+      // Outside a transaction the migration's changes stay while its
+      // tracking row does not say so (#161).
+      const desynced = trackingFailed && !inTransaction;
       if (inTransaction) {
         if (!(cause instanceof OrmError) && TRANSACTION_BLOCK_ERROR.test(message)) {
           error =
             `${withoutFinalPeriod(error)}. The migration ran in a transaction, which this ` +
             "statement cannot run in; set `transaction = false` on it to run its statements one at a time";
         }
-      } else if (applied.length > 0) {
+      } else if (applied.length > 0 && !desynced) {
         error = withoutFinalPeriod(error) + this.describeApplied(applied, outsideReason ?? "");
       }
       this.logger.error(
-        `Migration ${up ? "failed" : "revert failed"}: ${name} - ${error}` +
-          (inTransaction ? " (rolled back: none of its changes were kept)" : ""),
+        desynced
+          ? this.describeDesync(name, direction, message)
+          : `Migration ${up ? "failed" : "revert failed"}: ${name} - ${error}` +
+              (inTransaction ? " (rolled back: none of its changes were kept)" : ""),
       );
       await this.emitError({ error: asError(cause, error), direction, migration: name });
       await this.hooks.onError?.(
@@ -550,14 +555,13 @@ export abstract class MigrationRunner {
 
   /**
    * Runs `migration` one statement at a time, recording into `applied` each
-   * one that ran. Returns a failed result when the migration ran but its
-   * tracking row could not be written or deleted.
+   * one that ran, then writes or deletes its tracking row.
    */
   private async applyOutsideTransaction(
     migration: Migration,
     direction: "up" | "down",
     applied: string[],
-  ): Promise<MigrationResult | undefined> {
+  ): Promise<void> {
     const context: MigrationContext = {
       driver: this.driver,
       query: async (sql: string) => {
@@ -570,26 +574,18 @@ export abstract class MigrationRunner {
 
     try {
       await this.track(direction, migration.name, (sql) => this.queryRunner.query(sql));
-      return undefined;
     } catch (trackError: unknown) {
-      // #161: the schema changed but the tracking row did not — critical desync
-      const msg =
-        trackError instanceof Error ? trackError.message : String(trackError);
-      this.logger.error(
-        direction === "up"
-          ? `CRITICAL: Migration "${migration.name}" applied but tracking record failed: ${msg}. ` +
-              `The __migrations table may be out of sync with the actual schema.`
-          : `CRITICAL: Migration "${migration.name}" reverted but tracking record removal failed: ${msg}. ` +
-              `The __migrations table may be out of sync.`,
-      );
-      await this.emitError({ error: asError(trackError, msg), direction, migration: migration.name });
-      return {
-        name: migration.name,
-        direction,
-        success: false,
-        error: `Tracking failed: ${msg}`,
-      };
+      throw new TrackingFailure(trackError);
     }
+  }
+
+  /** The log line for a tracking row that failed outside a transaction. */
+  private describeDesync(name: string, direction: "up" | "down", message: string): string {
+    return direction === "up"
+      ? `CRITICAL: Migration "${name}" applied but tracking record failed: ${message}. ` +
+          `The __migrations table may be out of sync with the actual schema.`
+      : `CRITICAL: Migration "${name}" reverted but tracking record removal failed: ${message}. ` +
+          `The __migrations table may be out of sync.`;
   }
 
   /** The note a failure outside a transaction gets about what stayed applied. */
