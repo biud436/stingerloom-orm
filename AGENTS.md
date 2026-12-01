@@ -220,7 +220,7 @@ pnpm build          # generate dist/ (CJS + ESM)
 ### Tests
 ```bash
 pnpm test           # run the full Jest suite
-pnpm test -- --testPathPattern="<pattern>"  # run specific tests
+npx jest --testPathPattern "<pattern>"      # run specific tests
 ```
 
 ### Docs
