@@ -12,6 +12,7 @@ import type { ManyToOneMetadata } from "../../../decorators/ManyToOne";
 import type { OneToOneMetadata } from "../../../decorators/OneToOne";
 import type { ManyToManyMetadata } from "../../../decorators/ManyToMany";
 import { MetadataContext } from "../../../metadata/MetadataContext";
+import { runInternalQuery } from "../../entity-manager/internal-query";
 
 /**
  * Callback to resolve identity map membership for loaded entities.
@@ -412,9 +413,11 @@ export class LazyRelationInjector {
 
         loadPromise = Promise.resolve(
           MetadataContext.runCaptured(hydrationContext, async () => {
-            const rows: any[] = await this.ctx.em.query(
-              `SELECT ${wrappedInverseCol} FROM ${wrappedTable} WHERE ${wrappedJoinCol} = ?`,
-              [parentPk],
+            const rows: any[] = await runInternalQuery(() =>
+              this.ctx.em.query(
+                `SELECT ${wrappedInverseCol} FROM ${wrappedTable} WHERE ${wrappedJoinCol} = ?`,
+                [parentPk],
+              ),
             );
             const ids = rows.map((r: any) => r[inverseJoinColumn]);
             if (ids.length === 0) return [] as any[];

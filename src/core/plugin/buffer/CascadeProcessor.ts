@@ -374,7 +374,7 @@ export class CascadeProcessor {
           for (const child of children) {
             const childPk = child[relatedPkColumns[0]];
             if (childPk == null) continue;
-            await this.insertPivotRow(txEm, rel.joinTable, parentPk, childPk);
+            await this.linkRows(txEm, entityClass, rel.propertyKey, parentPk, childPk);
             result.inserts++;
           }
         }
@@ -383,19 +383,20 @@ export class CascadeProcessor {
   }
 
   /**
-   * Insert a single M2M pivot (join table) row linking a parent PK to a child PK.
+   * Inserts the join-table row that links a parent to a child of a
+   * `@ManyToMany`, through `attachRelation()`: under a tenant it refuses a
+   * row the active tenant cannot see, as it does for a direct call.
    */
-  private async insertPivotRow(
+  private async linkRows(
     txEm: EntityManager,
-    joinTable: { name: string; joinColumn: string; inverseJoinColumn: string },
+    entity: ClazzType<any>,
+    propertyKey: string,
     parentPk: any,
     childPk: any,
   ): Promise<void> {
-    const wrappedTable = this.ctx.wrapTable(joinTable.name);
-    const wrappedJoinCol = this.ctx.wrap(joinTable.joinColumn);
-    const wrappedInverseCol = this.ctx.wrap(joinTable.inverseJoinColumn);
-    const sql = `INSERT INTO ${wrappedTable} (${wrappedJoinCol}, ${wrappedInverseCol}) VALUES (?, ?)`;
-    await txEm.query(sql, [parentPk, childPk]);
+    await txEm.attachRelation(entity, parentPk, propertyKey as never, childPk, {
+      ignoreExisting: false,
+    });
   }
 
   /**
@@ -497,19 +498,14 @@ export class CascadeProcessor {
     const { snapshot } = diff;
     if (!snapshot.joinTable) return;
 
-    const { name: tableName, joinColumn, inverseJoinColumn } = snapshot.joinTable;
     const parentPk = this.idMap.getParentPkValue(parentEntry.instance, parentEntry.entity);
     const childPkColumns = this.idMap.getColumnInfo(snapshot.relatedEntity).pkColumns;
-
-    const wrappedTable = this.ctx.wrapTable(tableName);
-    const wrappedJoinCol = this.ctx.wrap(joinColumn);
-    const wrappedInverseCol = this.ctx.wrap(inverseJoinColumn);
 
     // Added items -> INSERT into pivot table
     for (const child of diff.added) {
       const childPk = childPkColumns.length === 1 ? child[childPkColumns[0]] : null;
       if (childPk == null) continue;
-      await this.insertPivotRow(txEm, snapshot.joinTable, parentPk, childPk);
+      await this.linkRows(txEm, parentEntry.entity, snapshot.propertyKey, parentPk, childPk);
       result.inserts++;
     }
 
@@ -517,9 +513,14 @@ export class CascadeProcessor {
     for (const child of diff.removed) {
       const childPk = childPkColumns.length === 1 ? child[childPkColumns[0]] : null;
       if (childPk == null) continue;
-      const sql = `DELETE FROM ${wrappedTable} WHERE ${wrappedJoinCol} = ? AND ${wrappedInverseCol} = ?`;
-      await txEm.query(sql, [parentPk, childPk]);
-      result.deletes++;
+      // A row the active tenant cannot see is left alone, as detachRelation() does.
+      const { affected } = await txEm.detachRelation(
+        parentEntry.entity,
+        parentPk,
+        snapshot.propertyKey as never,
+        childPk,
+      );
+      result.deletes += affected;
     }
   }
 
