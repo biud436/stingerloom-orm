@@ -2251,11 +2251,11 @@ describe("Buffer Plugin", () => {
   // ── Phase 3: M2M Pivot Sync ──────────────────────────────────────
 
   describe("M2M pivot sync", () => {
-    it("should INSERT into pivot table for added M2M items", async () => {
+    it("should link added M2M items through attachRelation()", async () => {
       const em = createExtendedEm(Article, Tag);
       jest.spyOn(em, "transaction").mockImplementation(async (cb) => cb(em as any));
       jest.spyOn(em, "save").mockImplementation(async (_e: any, data: any) => data);
-      const querySpy = jest.spyOn(em, "query").mockResolvedValue([] as any);
+      const attachSpy = jest.spyOn(em, "attachRelation").mockResolvedValue({ affected: 1 });
 
       const mut = em.buffer();
 
@@ -2269,18 +2269,16 @@ describe("Buffer Plugin", () => {
 
       const result = await mut.flush();
 
-      expect(querySpy).toHaveBeenCalledWith(
-        expect.stringContaining("INSERT INTO"),
-        [1, 1], // parentPk=1, childPk=1
-      );
+      // parentPk=1, childPk=1; a plain INSERT, so a duplicate link still fails
+      expect(attachSpy).toHaveBeenCalledWith(Article, 1, "tags", 1, { ignoreExisting: false });
       expect(result.inserts).toBe(1); // pivot row
     });
 
-    it("should DELETE from pivot table for removed M2M items", async () => {
+    it("should unlink removed M2M items through detachRelation()", async () => {
       const em = createExtendedEm(Article, Tag);
       jest.spyOn(em, "transaction").mockImplementation(async (cb) => cb(em as any));
       jest.spyOn(em, "save").mockImplementation(async (_e: any, data: any) => data);
-      const querySpy = jest.spyOn(em, "query").mockResolvedValue([] as any);
+      const detachSpy = jest.spyOn(em, "detachRelation").mockResolvedValue({ affected: 1 });
 
       const mut = em.buffer();
 
@@ -2295,10 +2293,7 @@ describe("Buffer Plugin", () => {
 
       const result = await mut.flush();
 
-      expect(querySpy).toHaveBeenCalledWith(
-        expect.stringContaining("DELETE FROM"),
-        [1, 2], // parentPk=1, childPk=2
-      );
+      expect(detachSpy).toHaveBeenCalledWith(Article, 1, "tags", 2); // parentPk=1, childPk=2
       expect(result.deletes).toBe(1); // pivot row
     });
 
@@ -2307,6 +2302,8 @@ describe("Buffer Plugin", () => {
       jest.spyOn(em, "transaction").mockImplementation(async (cb) => cb(em as any));
       jest.spyOn(em, "save").mockImplementation(async (_e: any, data: any) => data);
       const querySpy = jest.spyOn(em, "query").mockResolvedValue([] as any);
+      const attachSpy = jest.spyOn(em, "attachRelation").mockResolvedValue({ affected: 1 });
+      const detachSpy = jest.spyOn(em, "detachRelation").mockResolvedValue({ affected: 1 });
 
       const mut = em.buffer();
 
@@ -2321,8 +2318,10 @@ describe("Buffer Plugin", () => {
 
       await mut.flush();
 
-      // No pivot queries for inverse side
+      // No pivot writes for inverse side
       expect(querySpy).not.toHaveBeenCalled();
+      expect(attachSpy).not.toHaveBeenCalled();
+      expect(detachSpy).not.toHaveBeenCalled();
     });
   });
 
