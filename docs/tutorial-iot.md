@@ -569,11 +569,13 @@ import {
   ManyToOne,
   RelationColumn,
   Index,
+  UniqueIndex,
   UpdateTimestamp,
 } from "@stingerloom/orm";
 import { Device } from "./device.entity";
 
 @Entity({ name: "daily_stats" })
+@UniqueIndex(["device_id", "date"])
 export class DailyStats {
   @PrimaryGeneratedColumn()
   id!: number;
@@ -605,6 +607,8 @@ export class DailyStats {
 
 The `@UpdateTimestamp()` decorator is critical here. When the nightly cron job re-aggregates today's data, the ORM automatically updates this field. If you see `updatedAt` is stale, you know the cron job hasn't run.
 
+`@UniqueIndex(["device_id", "date"])` allows one row per device per day. The aggregation job in Step 7 upserts on these two columns, and this index is what lets it update the day's row instead of adding another.
+
 ```sql
 -- What the ORM generates for this entity (PostgreSQL)
 CREATE TABLE "daily_stats" (
@@ -618,6 +622,7 @@ CREATE TABLE "daily_stats" (
   "updatedAt" TIMESTAMP DEFAULT NOW()
 );
 CREATE INDEX "idx_daily_stats_date" ON "daily_stats" ("date");
+CREATE UNIQUE INDEX "uq_daily_stats_device_id_date" ON "daily_stats" ("device_id", "date");
 ```
 
 ### Design Decisions Explained
@@ -1509,15 +1514,18 @@ export class StatsService {
 
     if (count === 0) return; // No readings for this day
 
-    // Upsert: create if new, update if already aggregated
-    await this.statsRepo.upsert({
-      device: { id: deviceId },
-      date,
-      avgTemperature: avg,
-      minTemperature: min,
-      maxTemperature: max,
-      readingCount: count,
-    });
+    // Upsert on (device_id, date): create if new, update if already aggregated
+    await this.statsRepo.upsert(
+      {
+        device: { id: deviceId },
+        date,
+        avgTemperature: avg,
+        minTemperature: min,
+        maxTemperature: max,
+        readingCount: count,
+      },
+      ["device_id", "date"],
+    );
   }
 }
 ```
@@ -1535,9 +1543,9 @@ SELECT COUNT(*) AS "result" FROM "building_a"."temperature_readings"
 
 -- Then an atomic upsert:
 INSERT INTO "building_a"."daily_stats"
-  ("device_id", "date", "avgTemperature", "minTemperature", "maxTemperature", "readingCount", "updatedAt")
+  ("date", "avgTemperature", "minTemperature", "maxTemperature", "readingCount", "updatedAt", "device_id")
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT ("id") DO UPDATE SET
+ON CONFLICT ("device_id", "date") DO UPDATE SET
   "avgTemperature" = EXCLUDED."avgTemperature",
   "minTemperature" = EXCLUDED."minTemperature",
   "maxTemperature" = EXCLUDED."maxTemperature",
@@ -1545,7 +1553,7 @@ ON CONFLICT ("id") DO UPDATE SET
   "updatedAt" = EXCLUDED."updatedAt"
 ```
 
-The `upsert()` is key — if the cron job runs twice for the same day, it overwrites instead of creating duplicates. Idempotent by design.
+The conflict target `["device_id", "date"]` is what makes the job idempotent. If the cron job runs twice for the same day, the second run finds that day's row through the unique index and overwrites it. Without a conflict target, `upsert()` checks the primary key for conflicts; the payload carries no `id`, so every run would insert another row for the same day.
 
 ### Raw SQL for Complex Aggregation
 

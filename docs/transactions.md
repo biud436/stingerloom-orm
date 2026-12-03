@@ -278,7 +278,9 @@ COMMIT;
 
 On MySQL/MariaDB the `SET TRANSACTION` comes before `START TRANSACTION`, since it applies to the next transaction there.
 
-A level you pass is always applied, whatever the server's or the session's default is. Without one, a MySQL/MariaDB transaction runs at READ COMMITTED (the ORM sets it, because InnoDB defaults to REPEATABLE READ), and a PostgreSQL transaction runs at the server's `default_transaction_isolation` with no extra statement. That is READ COMMITTED unless your database is configured otherwise.
+A level you pass is always applied to a transaction the call opens, whatever the server's or the session's default is. Without one, a MySQL/MariaDB transaction runs at READ COMMITTED (the ORM sets it, because InnoDB defaults to REPEATABLE READ), and a PostgreSQL transaction runs at the server's `default_transaction_isolation` with no extra statement. That is READ COMMITTED unless your database is configured otherwise.
+
+A call that joins a transaction already open runs at that transaction's level, and the level it passes is ignored, because the database fixes a transaction's isolation level when it begins. That covers `REQUIRED` (the default) inside an open transaction, and `NESTED`, whose savepoint belongs to the outer transaction. A step that needs a different level must run in a transaction of its own, with `REQUIRES_NEW`; on SQLite that is refused inside a transaction (see [Transactions on SQLite](#transactions-on-sqlite)).
 
 ---
 
