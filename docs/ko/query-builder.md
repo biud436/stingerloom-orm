@@ -323,7 +323,7 @@ const { text, values } = em
 // values: ["w", 42]
 ```
 
-### WriteBuffer(Unit-of-Work)와의 관계
+### 쓰기 버퍼(Unit of Work)와의 관계
 
 `UpdateQueryBuilder.execute()`는 벌크 DML이므로 바로 실행됩니다. 그리고 버퍼의 Identity Map과 변경 추적을 거치지 않습니다. `em.updateMany()`, `em.delete()`, `em.softDelete()`가 이미 이렇게 동작합니다. 이것은 의도된 설계입니다. 버퍼는 EntityManager를 직접 호출하는 코드를 가로채지 않습니다.
 

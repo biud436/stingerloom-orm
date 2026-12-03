@@ -167,7 +167,7 @@ RETURNING *;
 
 ### 모든 INSERT 경로에 같은 구분 값 적용
 
-어떤 메서드로 쓰든 모든 행에 같은 값이 들어갑니다. `save()`, `saveMany()`, `insertMany()`, `insertManyAndReturn()`, `upsert()`, `insertIgnore()`, `batchUpsert()`, `createInsertBuilder()`, 그리고 WriteBuffer flush까지 전부입니다. 페이로드에 구분 컬럼 값을 적어도 ORM이 엔티티의 구분 값으로 덮어씁니다.
+어떤 메서드로 쓰든 모든 행에 같은 값이 들어갑니다. `save()`, `saveMany()`, `insertMany()`, `insertManyAndReturn()`, `upsert()`, `insertIgnore()`, `batchUpsert()`, `createInsertBuilder()`, 그리고 쓰기 버퍼의 flush까지 전부입니다. 페이로드에 구분 컬럼 값을 적어도 ORM이 엔티티의 구분 값으로 덮어씁니다.
 
 ```typescript
 await em.insertMany(CreditCardPayment, [{ amount: 10 }, { amount: 20 }]);
@@ -551,9 +551,9 @@ SELECT "p".* FROM "payment" AS "p";
 
 QueryBuilder는 각 행의 구분 값을 읽고 알맞은 TypeScript 클래스의 인스턴스를 만듭니다. `em.find()`와 같은 방식입니다. 모든 QueryBuilder 메서드(`getMany()`, `getOne()`, `getCount()`, `exists()`)가 이 다형성 역직렬화를 지원합니다.
 
-## SELECT: WriteBuffer 사용
+## SELECT: 쓰기 버퍼 사용
 
-WriteBuffer 플러그인(Unit of Work)은 조회를 그대로 `EntityManager.find()`에 위임합니다. 그래서 구분 값 WHERE 절과 다형성 역직렬화를 비롯한 모든 상속 로직이 똑같이 동작합니다.
+쓰기 버퍼는 조회를 그대로 `EntityManager.find()`에 위임합니다. 그래서 구분 값 WHERE 절과 다형성 역직렬화를 비롯한 모든 상속 로직이 똑같이 동작합니다.
 
 ```typescript
 const buf = em.buffer();
@@ -571,7 +571,7 @@ const cards = await buf.find(CreditCardPayment, {});
 [
   CreditCardPayment { id: 1, amount: 100, cardNumber: "4111-1111-1111-1111" }
 ]
-// 이제 WriteBuffer의 Identity Map이 이 엔티티를 추적합니다.
+// 이제 쓰기 버퍼의 Identity Map이 이 엔티티를 추적합니다.
 // 같은 기본 키로 findOne()을 다시 호출하면 DB를 건너뛰고 Identity Map에서 반환합니다.
 ```
 
@@ -713,5 +713,5 @@ STI를 피해야 하는 경우는 다음과 같습니다.
 - [상속 매핑](./inheritance-mapping): 세 가지 전략(STI, TPT, TPC) 개요
 - [관계(Relations)](./relations): @ManyToOne, @OneToMany, @ManyToMany, @OneToOne
 - [EntityManager](./entity-manager): find, save, delete, 집계, 페이지네이션
-- [Write Buffer](./write-buffer): Unit of Work 패턴과 변경 추적(dirty tracking)
+- [쓰기 버퍼](./write-buffer): Unit of Work 패턴과 변경 추적(dirty tracking)
 - [Query Builder](./query-builder): JOIN, GROUP BY, 서브쿼리를 활용한 복잡한 SQL

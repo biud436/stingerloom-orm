@@ -87,6 +87,7 @@
 | tenant scope | 테넌트 범위 | 테넌트 스코프 | |
 | full-text search | 전문 검색 | 풀텍스트 검색 | |
 | single-valued relation | 단일 값 관계 | | ManyToOne과 OneToOne처럼 대상이 하나인 관계입니다. |
+| write buffer | 쓰기 버퍼 | 버퍼 플러그인, WriteBuffer 플러그인, Write Buffer | `em.extend(bufferPlugin())`로 켜고 `em.buffer()`로 얻는 Unit of Work 기능입니다. 클래스나 API를 가리킬 때만 코드 이름 `WriteBuffer`를 씁니다. 문맥이 분명하면 "버퍼"로 줄입니다. |
 | placeholder | 플레이스홀더 | 자리표시자 | |
 | circuit breaker | 서킷 브레이커 | 회로 차단기 | |
 | time window | 윈도 | 윈도우, 구간 | 일정한 길이의 시간 범위를 말합니다. |

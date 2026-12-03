@@ -142,7 +142,7 @@ await em.find(User, { select: ["id", "name"], groupBy: ["name"], relations: ["po
 await em.find(User, { select: ["name"], groupBy: ["id", "name"], relations: ["posts"] });
 ```
 
-[버퍼 플러그인](./write-buffer.md)에는 주의할 점이 하나 있습니다. 버퍼에서 `select` 읽기는 정규(canonical) 읽기가 아닙니다. 그래서 아이덴티티 맵이 이미 그 행을 추적하고 있으면 `buf.find()`는 방금 조회한 행 대신 추적 중인 인스턴스를 반환합니다. 이번 읽기가 로드한 관계는 그 인스턴스에 붙지 않습니다. 관계는 추적 중인 인스턴스에서 읽으세요. `await user.posts`로 지연 로딩됩니다. 아니면 `select` 없는 전체 읽기를 쓰세요.
+[쓰기 버퍼](./write-buffer.md)에는 주의할 점이 하나 있습니다. 버퍼에서 `select` 읽기는 정규(canonical) 읽기가 아닙니다. 그래서 아이덴티티 맵이 이미 그 행을 추적하고 있으면 `buf.find()`는 방금 조회한 행 대신 추적 중인 인스턴스를 반환합니다. 이번 읽기가 로드한 관계는 그 인스턴스에 붙지 않습니다. 관계는 추적 중인 인스턴스에서 읽으세요. `await user.posts`로 지연 로딩됩니다. 아니면 `select` 없는 전체 읽기를 쓰세요.
 
 ---
 
