@@ -6,6 +6,8 @@ import { TransactionSessionManager } from "../../src/dialects/TransactionSession
 import { MetadataLayerRegistry } from "../../src/scanner/MetadataScanner";
 import { MetadataContext } from "../../src/metadata/MetadataContext";
 import { SchemaQualifiedStrategy } from "../../src/core/TenantQueryStrategy";
+import { QueryTimeoutError } from "../../src/errors/QueryTimeoutError";
+import { Logger } from "../../src/utils/Logger";
 
 /**
  * Read-only query optimization tests (Issue #78).
@@ -553,6 +555,115 @@ describe("Read-only Query Optimization (Issue #78)", () => {
         "SET SESSION max_execution_time = 3000",
         "SET SESSION max_execution_time = 0",
       ]);
+    });
+
+    /** Answers the timeout statements and returns one row for anything else. */
+    function answerReads(failSelect?: unknown, failRestore?: unknown) {
+      mockQuery.mockImplementation(async (q: any) => {
+        const text = String(q?.text ?? q);
+        if (text.includes("statement_timeout")) {
+          if (failRestore && text.includes("= '0'")) throw failRestore;
+          return undefined;
+        }
+        if (failSelect) throw failSelect;
+        return { results: [{ id: 1, name: "Alice" }], fields: [] };
+      });
+    }
+
+    function timeoutStatements(): string[] {
+      return mockQuery.mock.calls
+        .map((c) => String(c[0]?.text ?? c[0]))
+        .filter((q) => q.includes("statement_timeout"));
+    }
+
+    function captureWarnings(): string[] {
+      const lines: string[] = [];
+      Logger.setOutput((line) => lines.push(line));
+      return lines;
+    }
+
+    afterEach(() => Logger.reset());
+
+    it("19a. PostgreSQL + timeout in the read's own transaction issues no restore", async () => {
+      const em = createTestEntityManager({ isMySql: false, isPostgres: true });
+      answerReads();
+
+      await em.find(User, { timeout: 5000 });
+
+      // COMMIT discards the SET LOCAL, so a restore before it is a wasted
+      // round trip.
+      expect(timeoutStatements()).toEqual(["SET LOCAL statement_timeout = '5000'"]);
+      expect(mockCommit).toHaveBeenCalledTimes(1);
+    });
+
+    it("19b. PostgreSQL timeout in the read's own transaction throws QueryTimeoutError without a restore warning", async () => {
+      const em = createTestEntityManager({ isMySql: false, isPostgres: true });
+      const cancelled = Object.assign(new Error("canceling statement due to statement timeout"), {
+        code: "57014",
+      });
+      answerReads(cancelled);
+      const lines = captureWarnings();
+
+      await expect(em.find(User, { timeout: 300 })).rejects.toBeInstanceOf(QueryTimeoutError);
+
+      // Before: a restore ran in the aborted transaction and logged
+      // "Failed to restore the query timeout: current transaction is aborted".
+      expect(timeoutStatements()).toEqual(["SET LOCAL statement_timeout = '300'"]);
+      expect(lines.filter((l) => l.includes("restore the query timeout"))).toEqual([]);
+      expect(mockRollback).toHaveBeenCalledTimes(1);
+    });
+
+    it("19c. PostgreSQL + timeout inside an ambient transaction restores the timeout", async () => {
+      const em = createTestEntityManager({ isMySql: false, isPostgres: true });
+      answerReads();
+
+      await em.transaction(async (tem) => {
+        await tem.find(User, { timeout: 5000 });
+      });
+
+      // The caller's later statements run in the same transaction, so the
+      // SET LOCAL must not stay in force for them.
+      expect(timeoutStatements()).toEqual([
+        "SET LOCAL statement_timeout = '5000'",
+        "SET LOCAL statement_timeout = '0'",
+      ]);
+    });
+
+    it("19d. a restore refused by an aborted ambient transaction is not reported", async () => {
+      const em = createTestEntityManager({ isMySql: false, isPostgres: true });
+      const cancelled = Object.assign(new Error("canceling statement due to statement timeout"), {
+        code: "57014",
+      });
+      const aborted = Object.assign(
+        new Error("current transaction is aborted, commands ignored until end of transaction block"),
+        { code: "25P02" },
+      );
+      answerReads(cancelled, aborted);
+      const lines = captureWarnings();
+
+      await expect(
+        em.transaction(async (tem) => {
+          await tem.find(User, { timeout: 300 });
+        }),
+      ).rejects.toBeInstanceOf(QueryTimeoutError);
+
+      expect(timeoutStatements()).toEqual([
+        "SET LOCAL statement_timeout = '300'",
+        "SET LOCAL statement_timeout = '0'",
+      ]);
+      expect(lines.filter((l) => l.includes("restore the query timeout"))).toEqual([]);
+    });
+
+    it("19e. any other restore failure is still reported", async () => {
+      const em = createTestEntityManager({ isMySql: false, isPostgres: true });
+      answerReads(undefined, Object.assign(new Error("connection reset"), { code: "ECONNRESET" }));
+      const lines = captureWarnings();
+
+      await em.transaction(async (tem) => {
+        await tem.find(User, { timeout: 5000 });
+      });
+
+      expect(lines.filter((l) => l.includes("restore the query timeout"))).toHaveLength(1);
     });
   });
 

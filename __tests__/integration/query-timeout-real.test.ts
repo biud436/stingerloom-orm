@@ -38,6 +38,8 @@ import "reflect-metadata";
 import { EntityManager } from "../../src/core/EntityManager";
 import { LockMode } from "../../src/dialects/FindOption";
 import { QueryTimeoutError } from "../../src/errors/QueryTimeoutError";
+import { TransactionPropagation } from "../../src";
+import { Logger } from "../../src/utils/Logger";
 import {
   createTestConnection,
   dropTestTable,
@@ -277,5 +279,142 @@ describe.each(drivers)(
         await expect(em.count(entity.EntityClass)).resolves.toBeGreaterThan(0);
       });
     });
+  },
+);
+
+/**
+ * What a cancelled read leaves behind on PostgreSQL. A failed statement aborts
+ * the transaction it runs in, so the `SET LOCAL` restore that used to follow
+ * every timed read was refused with "current transaction is aborted" and
+ * logged as "Failed to restore the query timeout" on every timeout. Both
+ * cases below logged that warning before the fix; MySQL/MariaDB restore their
+ * `SET SESSION` normally and pin that nothing changed there.
+ */
+describe.each(drivers)(
+  "[Integration] $label: queryTimeout restore after a cancelled read",
+  ({ options, type }) => {
+    let conn: TestConnectionResult;
+    let em: EntityManager;
+    let entity: DynamicEntityResult;
+    let rowId: number;
+    let lines: string[];
+
+    const sleepSql =
+      type === "postgres" ? "SELECT pg_sleep(0.6)" : "SELECT SLEEP(0.6)";
+
+    beforeAll(async () => {
+      conn = await createTestConnection(
+        { ...options, synchronize: true, logging: false, pool: { max: 4 } },
+        () => {
+          entity = createCrudTestEntity("qtimeout_restore");
+          return { entities: [entity.EntityClass] };
+        },
+      );
+      em = conn.em;
+      const saved: any = await em.save(entity.EntityClass, { name: "locked", age: 1 });
+      rowId = saved.id;
+    }, 30000);
+
+    afterAll(async () => {
+      if (!conn) return;
+      try {
+        await dropTestTable(entity.tableName);
+      } catch {
+        // ignore
+      }
+      await conn.cleanup();
+    }, 15000);
+
+    beforeEach(() => {
+      lines = [];
+      Logger.setOutput((line) => lines.push(line));
+    });
+
+    afterEach(() => Logger.reset());
+
+    /** Holds the seeded row's lock in another transaction until released. */
+    async function holdRowLock(): Promise<LockHolder> {
+      let acquired!: () => void;
+      const held = new Promise<void>((r) => (acquired = r));
+      let release!: () => void;
+      const releaseSignal = new Promise<void>((r) => (release = r));
+      const done = em.transaction(
+        async (tem) => {
+          await tem.find(entity.EntityClass, {
+            where: { id: rowId } as any,
+            lock: LockMode.PESSIMISTIC_WRITE,
+          });
+          acquired();
+          await Promise.race([
+            releaseSignal,
+            new Promise<void>((r) => setTimeout(r, HOLD_MS)),
+          ]);
+        },
+        { propagation: TransactionPropagation.REQUIRES_NEW },
+      );
+      await held;
+      return { release, done };
+    }
+
+    const restoreWarnings = () =>
+      lines.filter((line) => line.includes("restore the query timeout"));
+
+    it(
+      "a read cancelled in its own transaction logs no restore warning",
+      async () => {
+        const holder = await holdRowLock();
+        try {
+          await expect(
+            em.find(entity.EntityClass, {
+              where: { id: rowId } as any,
+              lock: LockMode.PESSIMISTIC_WRITE,
+              timeout: TIMEOUT_MS,
+            }),
+          ).rejects.toBeInstanceOf(QueryTimeoutError);
+        } finally {
+          holder.release();
+          await holder.done;
+        }
+        expect(restoreWarnings()).toEqual([]);
+      },
+      HOLD_MS + 20000,
+    );
+
+    it(
+      "a read cancelled in a NESTED savepoint leaves the outer transaction without its timeout",
+      async () => {
+        const holder = await holdRowLock();
+        let slept: number;
+        try {
+          slept = await em.transaction(async (tem) => {
+            await expect(
+              tem.transaction(
+                (inner) =>
+                  inner.find(entity.EntityClass, {
+                    where: { id: rowId } as any,
+                    lock: LockMode.PESSIMISTIC_WRITE,
+                    timeout: TIMEOUT_MS,
+                  }),
+                { propagation: TransactionPropagation.NESTED },
+              ),
+            ).rejects.toBeInstanceOf(QueryTimeoutError);
+            holder.release();
+
+            // Longer than TIMEOUT_MS: the outer transaction must not still run
+            // under the read's timeout. On PostgreSQL the ROLLBACK TO
+            // SAVEPOINT undoes the SET LOCAL that the refused restore could not.
+            const started = Date.now();
+            await tem.query(sleepSql);
+            return Date.now() - started;
+          });
+        } finally {
+          holder.release();
+          await holder.done;
+        }
+        expect(slept).toBeGreaterThanOrEqual(500);
+        expect(restoreWarnings()).toEqual([]);
+      },
+      HOLD_MS + 20000,
+    );
   },
 );
