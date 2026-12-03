@@ -8,6 +8,7 @@ import { hasCascade } from "../../../types/CascadeType";
 import { OrmError } from "../../../errors/OrmError";
 import { OrmErrorCode } from "../../../errors/OrmErrorCode";
 import { PluginContext } from "../PluginContext";
+import { runAtCallSite } from "../../entity-manager/call-site";
 import { TrackedEntry, DeleteEntry } from "./BufferEntry";
 import {
   BufferFlushResult,
@@ -385,7 +386,8 @@ export class CascadeProcessor {
   /**
    * Inserts the join-table row that links a parent to a child of a
    * `@ManyToMany`, through `attachRelation()`: under a tenant it refuses a
-   * row the active tenant cannot see, as it does for a direct call.
+   * row the active tenant cannot see, as it does for a direct call. The
+   * refusal names `flush()`, the call the application made.
    */
   private async linkRows(
     txEm: EntityManager,
@@ -394,9 +396,11 @@ export class CascadeProcessor {
     parentPk: any,
     childPk: any,
   ): Promise<void> {
-    await txEm.attachRelation(entity, parentPk, propertyKey as never, childPk, {
-      ignoreExisting: false,
-    });
+    await runAtCallSite("flush()", () =>
+      txEm.attachRelation(entity, parentPk, propertyKey as never, childPk, {
+        ignoreExisting: false,
+      }),
+    );
   }
 
   /**

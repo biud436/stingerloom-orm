@@ -143,6 +143,8 @@ describe("[Integration] SQLite: tenant_column buffer @ManyToMany", () => {
 
     expect(error).toBeInstanceOf(EntityNotFoundError);
     expect((error as Error).message).toContain('"TbpPost.tags" was not linked');
+    // The application called flush(), not attachRelation().
+    expect((error as Error).message).toContain("flush() found no row");
     expect(await pivotRows()).toEqual([]);
     expect(await MetadataContext.runUnscoped(() => em.find(TbpPost, {}))).toEqual([]);
   });
@@ -162,7 +164,9 @@ describe("[Integration] SQLite: tenant_column buffer @ManyToMany", () => {
       await buf.flush();
 
       post.tags = [red, { id: theirs.id } as TbpTag];
-      await expect(buf.flush()).rejects.toBeInstanceOf(EntityNotFoundError);
+      const error = await buf.flush().catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(EntityNotFoundError);
+      expect((error as Error).message).toContain("flush() found no row");
 
       expect(await pivotRows()).toEqual([{ post_id: post.id, tag_id: red.id }]);
     });
