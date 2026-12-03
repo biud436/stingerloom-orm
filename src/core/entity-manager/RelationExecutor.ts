@@ -8,6 +8,7 @@ import { InvalidQueryError } from "../../errors/InvalidQueryError";
 import { EntityNotFoundError } from "../../errors/EntityNotFoundError";
 import { TransactionSessionManager } from "../../dialects/TransactionSessionManager";
 import { bindParam, resultRows } from "./entity-access";
+import { callSiteOr } from "./call-site";
 
 /**
  * Executes @ManyToMany relationship management (join-table attach/detach) for
@@ -46,7 +47,7 @@ export class RelationExecutor {
         relatedId,
         session,
         ignoreExisting,
-        "attachRelation()",
+        callSiteOr("attachRelation()"),
       ),
     );
   }

@@ -109,6 +109,7 @@ describe("[Integration] SQLite: M2M attach/detach under tenant_column", () => {
 
     expect(error).toBeInstanceOf(EntityNotFoundError);
     expect(error.message).toContain('"MatPost"');
+    expect(error.message).toContain("attachRelation() found no row");
     expect(await pivot()).toEqual([{ post_id: globexPost.id, tag_id: globexTag.id }]);
   });
 
