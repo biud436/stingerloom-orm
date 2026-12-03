@@ -11,7 +11,11 @@ import {
 } from "../../decorators/Transactional";
 import { MetadataContext } from "../../metadata/MetadataContext";
 import { OrmErrorCode } from "../../errors/OrmErrorCode";
-import { isDeadlockError, isStatementTimeoutError } from "./internal-utils";
+import {
+  isDeadlockError,
+  isFailedTransactionError,
+  isStatementTimeoutError,
+} from "./internal-utils";
 import { QueryTimeoutError } from "../../errors/QueryTimeoutError";
 import type {
   TransactionOptions,
@@ -149,16 +153,23 @@ export class TransactionRunner {
    * - **Restoring the session.** MySQL/MariaDB use `SET SESSION`, which
    *   outlives the query and rides the pooled connection into whatever runs
    *   next. A per-query override is undone afterwards, back to the
-   *   connection-level default (or "no limit" when there is none). SQLite is
-   *   left alone: its `PRAGMA busy_timeout` is a lock wait, not a statement
-   *   timeout, and zeroing it would drop better-sqlite3's default lock wait.
+   *   connection-level default (or "no limit" when there is none). So is a
+   *   PostgreSQL `SET LOCAL` in a transaction the read joined, since the
+   *   caller's later statements run in it. SQLite is left alone: its
+   *   `PRAGMA busy_timeout` is a lock wait, not a statement timeout, and
+   *   zeroing it would drop better-sqlite3's default lock wait.
    * - **What the caller catches.** Drivers report the cancellation with their
    *   own codes; the documented contract is a `QueryTimeoutError`.
+   *
+   * @param endsWithRead true when `session` is a PostgreSQL transaction opened
+   *   for this read alone. Its COMMIT or ROLLBACK discards the `SET LOCAL`,
+   *   so nothing is restored.
    */
   private async withQueryTimeout<R>(
     session: TransactionSessionManager,
     timeout: number | undefined,
     fn: (session: TransactionSessionManager) => Promise<R>,
+    endsWithRead = false,
   ): Promise<R> {
     const driver = this.ctx.getDriver();
     if (!timeout || timeout <= 0 || !driver) {
@@ -176,13 +187,17 @@ export class TransactionRunner {
       throw e;
     } finally {
       const fallback = this.ctx.getDefaultQueryTimeout() ?? 0;
-      if (fallback !== timeout && !this.ctx.isSqlite()) {
+      if (fallback !== timeout && !endsWithRead && !this.ctx.isSqlite()) {
         try {
           await session.query(driver.setQueryTimeout(fallback));
         } catch (restoreError) {
-          this.ctx
-            .getLogger()
-            .warn(`Failed to restore the query timeout: ${restoreError}`);
+          // A failed read leaves a PostgreSQL transaction refusing everything
+          // but a rollback, and the rollback discards the SET LOCAL too.
+          if (!isFailedTransactionError(restoreError)) {
+            this.ctx
+              .getLogger()
+              .warn(`Failed to restore the query timeout: ${restoreError}`);
+          }
         }
       }
     }
@@ -221,7 +236,14 @@ export class TransactionRunner {
       tenant !== "public" &&
       this.ctx.getTenantStrategy().needsTransactionForTenantRead();
     if (this.ctx.isPostgres() && (needsTxForTenant || (timeout && timeout > 0))) {
-      return this.ctx.executeInTransaction(run, existingSession, readNodeOverride);
+      // The transaction is the read's own and commits right after it, and
+      // COMMIT discards the SET LOCAL: restoring the timeout first would be
+      // a wasted round trip.
+      return this.ctx.executeInTransaction(
+        (session) => this.withQueryTimeout(session, timeout, fn, true),
+        existingSession,
+        readNodeOverride,
+      );
     }
 
     // 3. Lightweight read-only path (no BEGIN/COMMIT)

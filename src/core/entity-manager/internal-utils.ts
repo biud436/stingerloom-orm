@@ -40,6 +40,23 @@ export function isStatementTimeoutError(e: unknown): boolean {
 }
 
 /**
+ * Checks whether an error is PostgreSQL refusing a statement because the
+ * transaction it runs in has already failed: SQLSTATE `25P02`
+ * (in_failed_sql_transaction). The transaction accepts nothing but a
+ * rollback after that, so a `SET LOCAL` issued in it is moot — a ROLLBACK
+ * or a ROLLBACK TO an earlier savepoint undoes it anyway.
+ *
+ * Matched by the `code` property alone, without `instanceof Error`: a
+ * driver error can come from another realm (Jest module registries), where
+ * that check fails.
+ */
+export function isFailedTransactionError(e: unknown): boolean {
+  return (
+    typeof e === "object" && e !== null && (e as { code?: unknown }).code === "25P02"
+  );
+}
+
+/**
  * Distinguishes a tagged-template invocation from a plain string / array
  * argument. The runtime hands tag functions a frozen array with a `raw`
  * sibling array — that's the contract we test for.
