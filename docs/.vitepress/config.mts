@@ -266,7 +266,7 @@ function sidebarKo() {
       ],
     },
     {
-      text: "Write Buffer",
+      text: "쓰기 버퍼",
       collapsed: false,
       items: [
         { text: "기본", link: "/ko/write-buffer" },

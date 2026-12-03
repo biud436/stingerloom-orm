@@ -1,4 +1,4 @@
-# Write Buffer: 기본편
+# 쓰기 버퍼: 기본편
 
 ## 즉시 저장의 문제점
 
@@ -17,7 +17,7 @@ UPDATE가 2번 실행되고 라운드 트립과 트랜잭션도 2번씩 생깁�
 
 ## 설정
 
-WriteBuffer는 직접 켜야 하는(opt-in) 플러그인입니다. EntityManager에 추가하면 됩니다.
+쓰기 버퍼는 직접 켜야 하는(opt-in) 플러그인입니다. EntityManager에 추가하면 됩니다.
 
 ```typescript
 import { bufferPlugin } from "@stingerloom/orm";
@@ -634,7 +634,7 @@ buf.clear();
 
 ## 다음 단계
 
-- [Write Buffer: Advanced](./write-buffer-advanced.md): 지연 로딩, 잠금, 배치 DML, flush 모드, 중첩 UoW
+- [쓰기 버퍼: 고급편](./write-buffer-advanced.md): 지연 로딩, 잠금, 배치 DML, flush 모드, 중첩 UoW
 - [Plugin System](./plugins.md): 커스텀 플러그인 작성
 - [Transactions](./transactions.md): 직접 관리하는 트랜잭션과 데코레이터 기반 트랜잭션
 - [API Reference](./api-reference.md): 전체 메서드 시그니처

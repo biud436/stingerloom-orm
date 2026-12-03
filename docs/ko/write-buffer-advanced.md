@@ -1,6 +1,6 @@
-# Write Buffer: 고급편
+# 쓰기 버퍼: 고급편
 
-WriteBuffer의 고급 기능을 쓰려면 Identity Map, 변경 추적(dirty checking), 엔티티 상태, `flush()`를 먼저 이해해야 합니다. 아직 읽지 않았다면 [Write Buffer: 기본편](./write-buffer.md)부터 읽으세요.
+쓰기 버퍼의 고급 기능을 쓰려면 Identity Map, 변경 추적(dirty checking), 엔티티 상태, `flush()`를 먼저 이해해야 합니다. 아직 읽지 않았다면 [쓰기 버퍼: 기본편](./write-buffer.md)부터 읽으세요.
 
 ---
 
@@ -41,7 +41,7 @@ SELECT * FROM "user" WHERE "id" = $2   -- post 2's author
 
 관계 데이터를 아예 쓰지 않을 때도 있기 때문입니다. 목록 화면에는 게시글 제목만 필요할 수 있습니다. 이때 작성자 10명의 아바타, 소개, 설정까지 전부 즉시 로딩하면 대역폭과 메모리가 낭비됩니다. 지연 로딩은 실제로 접근할 때만 로드한다는 뜻입니다.
 
-WriteBuffer는 관계 속성을 자동으로 지연 로딩 프록시(lazy proxy)로 초기화합니다. 로드되지 않은 관계에 접근하면 DB 쿼리가 실행됩니다. 그리고 로드된 엔티티는 버퍼의 Identity Map에 등록됩니다.
+쓰기 버퍼는 관계 속성을 자동으로 지연 로딩 프록시(lazy proxy)로 초기화합니다. 로드되지 않은 관계에 접근하면 DB 쿼리가 실행됩니다. 그리고 로드된 엔티티는 버퍼의 Identity Map에 등록됩니다.
 
 ### 지연 로딩 프록시의 동작 방식
 
@@ -648,7 +648,7 @@ try {
 
 ## 다음 단계
 
-- [Write Buffer: 기본편](./write-buffer.md): 핵심 개념, Identity Map, 변경 추적(dirty checking), flush
+- [쓰기 버퍼: 기본편](./write-buffer.md): 핵심 개념, Identity Map, 변경 추적(dirty checking), flush
 - [Plugin System](./plugins.md): 커스텀 플러그인 작성
 - [Events & Subscribers](./events.md): 엔티티 생명주기 이벤트
 - [API Reference](./api-reference.md): 전체 메서드 시그니처

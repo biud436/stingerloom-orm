@@ -637,9 +637,9 @@ LEFT JOIN "bank_transfer_payment"
 
 접두사 제거와 서브클래스 인스턴스 생성은 `ResultTransformer.toTPTPolymorphicEntities()` 메서드가 처리합니다. `em.find()`와 같은 방식입니다. 모든 QueryBuilder 메서드(`getMany()`, `getOne()`, `getCount()`, `exists()`)가 TPT 다형성 역직렬화를 지원합니다.
 
-## 9. SELECT: WriteBuffer와 함께
+## 9. SELECT: 쓰기 버퍼와 함께
 
-WriteBuffer 플러그인(Unit of Work)은 TPT 상속을 별도 설정 없이 지원합니다. 모든 쿼리가 EntityManager에 위임되므로 TPT JOIN과 2단계 쓰기가 자동으로 처리됩니다.
+쓰기 버퍼는 TPT 상속을 별도 설정 없이 지원합니다. 모든 쿼리가 EntityManager에 위임되므로 TPT JOIN과 2단계 쓰기가 자동으로 처리됩니다.
 
 ```typescript
 import { bufferPlugin } from "@stingerloom/orm";
@@ -865,5 +865,5 @@ ORM은 모든 자식 테이블의 행을 루트 테이블의 행보다 먼저 �
 - [상속 매핑](./inheritance-mapping): 세 가지 전략(STI, TPT, TPC) 개요
 - [관계](./relations): @ManyToOne, @OneToMany, @ManyToMany, @OneToOne
 - [EntityManager](./entity-manager): find, save, delete, 집계, 페이지네이션
-- [Write Buffer](./write-buffer): Unit of Work 패턴과 변경 추적(dirty tracking)
+- [쓰기 버퍼](./write-buffer): Unit of Work 패턴과 변경 추적(dirty tracking)
 - [Query Builder](./query-builder): JOIN, GROUP BY, 서브쿼리를 활용한 복잡한 SQL

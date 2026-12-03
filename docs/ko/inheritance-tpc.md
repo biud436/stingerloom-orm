@@ -456,14 +456,14 @@ QueryBuilder는 UNION ALL 서브쿼리를 자동으로 생성합니다. 이 서�
 `em.find()`의 다형성 쿼리에 있는 UNION ALL 성능 문제는 QueryBuilder에도 똑같이 적용됩니다. 데이터가 많을 때 느려질 수 있는 이유는 [6절](#_6-select-다형성-쿼리-루트-엔티티-union-all)을 참고하세요.
 :::
 
-## 9. SELECT: WriteBuffer와 함께
+## 9. SELECT: 쓰기 버퍼와 함께
 
-WriteBuffer(Unit of Work 플러그인)는 내부에서 `EntityManager`에 작업을 위임합니다. 그래서 상속 전략이 별도 설정 없이 그대로 동작합니다. Identity Map도 서브클래스 인스턴스를 올바르게 추적합니다.
+쓰기 버퍼는 내부에서 `EntityManager`에 작업을 위임합니다. 그래서 상속 전략이 별도 설정 없이 그대로 동작합니다. Identity Map도 서브클래스 인스턴스를 올바르게 추적합니다.
 
 ```typescript
 import { bufferPlugin } from "@stingerloom/orm";
 
-// 버퍼 플러그인을 활성화합니다
+// 쓰기 버퍼를 활성화합니다
 em.extend(bufferPlugin());
 
 const buf = em.buffer();
@@ -637,5 +637,5 @@ id!: string;
 - [상속 매핑 개요](./inheritance-mapping): 세 가지 전략(STI, TPT, TPC) 비교
 - [EntityManager](./entity-manager): find, save, delete, 집계, 페이지네이션
 - [Query Builder](./query-builder): JOIN, GROUP BY, 서브쿼리를 활용한 복잡한 쿼리
-- [Write Buffer](./write-buffer): Unit of Work 패턴, Identity Map, 변경 추적(dirty tracking)
+- [쓰기 버퍼](./write-buffer): Unit of Work 패턴, Identity Map, 변경 추적(dirty tracking)
 - [관계](./relations): @ManyToOne, @OneToMany, @ManyToMany, @OneToOne

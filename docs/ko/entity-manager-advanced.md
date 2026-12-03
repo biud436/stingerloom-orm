@@ -581,7 +581,7 @@ Stingerloom의 컴파일 쿼리는 ORM 계층에서 결과를 기억해 두는 �
 
 | 상황 | 먼저 살펴볼 방법 |
 |------|-----------------|
-| 같은 트랜잭션 안에서 같은 행을 여러 번 조회 | [WriteBuffer](./write-buffer.md): 기본 키 캐시에 있으면 데이터베이스에 가지 않음 |
+| 같은 트랜잭션 안에서 같은 행을 여러 번 조회 | [쓰기 버퍼](./write-buffer.md): 기본 키 캐시에 있으면 데이터베이스에 가지 않음 |
 | 많은 INSERT/UPDATE를 한꺼번에 처리 | [`batchInsert()` / `batchUpsert()`](./entity-manager-writes.md): 한 번의 호출로 묶음 |
 | 큰 결과를 한 행씩 꺼내며 처리 | [`stream()` / `streamBatch()`](#배치-스트리밍-streambatch): 커서 형태의 쿼리 하나로 처리 |
 | 집계 연산 | [RawQueryBuilder](./raw-sql.md)의 GROUP BY / 윈도 함수: 계산을 데이터베이스에 맡김 |

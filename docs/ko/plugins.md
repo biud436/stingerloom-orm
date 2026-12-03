@@ -313,12 +313,12 @@ Stingerloom에는 기본 제공 플러그인이 두 개 있습니다.
 | **Raw Pipeline** | `rawPipelinePlugin()` | 대규모 데이터를 처리할 때 엔티티 변환을 우회합니다. 데이터베이스 드라이버에서 raw 행이나 바이너리 버퍼를 직접 스트리밍합니다. 배치 페이지네이션과 변환 체이닝을 지원합니다. 100K 행 기준으로 `em.find()`보다 4.4배 빠릅니다. |
 
 자세한 내용은 전용 가이드를 참고하세요.
-- [WriteBuffer (Unit of Work)](./write-buffer.md)
+- [쓰기 버퍼(Unit of Work)](./write-buffer.md)
 - [Raw Pipeline](./raw-pipeline.md)
 
 ## 다음 단계
 
-- [WriteBuffer (Unit of Work)](./write-buffer.md): 기본 제공 UoW 플러그인
+- [쓰기 버퍼(Unit of Work)](./write-buffer.md): 기본 제공 UoW 플러그인
 - [Raw Pipeline](./raw-pipeline.md): 엔티티 오버헤드 없는 대용량 데이터 스트리밍
 - [EntityManager](./entity-manager.md): CRUD, 페이지네이션, 이벤트
 - [Transactions](./transactions.md): 수동 트랜잭션과 데코레이터 기반 트랜잭션
