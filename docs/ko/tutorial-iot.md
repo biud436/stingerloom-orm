@@ -569,11 +569,13 @@ import {
   ManyToOne,
   RelationColumn,
   Index,
+  UniqueIndex,
   UpdateTimestamp,
 } from "@stingerloom/orm";
 import { Device } from "./device.entity";
 
 @Entity({ name: "daily_stats" })
+@UniqueIndex(["device_id", "date"])
 export class DailyStats {
   @PrimaryGeneratedColumn()
   id!: number;
@@ -605,6 +607,8 @@ export class DailyStats {
 
 여기서는 `@UpdateTimestamp()` 데코레이터가 중요합니다. 야간 cron job이 오늘의 데이터를 다시 집계하면 ORM이 이 필드를 자동으로 갱신합니다. 그래서 `updatedAt`이 오래되었다면 cron job이 실행되지 않았다는 뜻입니다.
 
+`@UniqueIndex(["device_id", "date"])`는 디바이스마다 하루에 행을 하나만 허용합니다. Step 7의 집계 작업은 이 두 컬럼을 충돌 대상으로 삼아 upsert합니다. 이 고유 인덱스가 있어야 집계 작업이 같은 날짜의 행을 하나 더 삽입하지 않고 기존 행을 갱신합니다.
+
 ```sql
 -- What the ORM generates for this entity (PostgreSQL)
 CREATE TABLE "daily_stats" (
@@ -618,6 +622,7 @@ CREATE TABLE "daily_stats" (
   "updatedAt" TIMESTAMP DEFAULT NOW()
 );
 CREATE INDEX "idx_daily_stats_date" ON "daily_stats" ("date");
+CREATE UNIQUE INDEX "uq_daily_stats_device_id_date" ON "daily_stats" ("device_id", "date");
 ```
 
 ### 설계 결정 설명
@@ -1509,15 +1514,18 @@ export class StatsService {
 
     if (count === 0) return; // No readings for this day
 
-    // Upsert: create if new, update if already aggregated
-    await this.statsRepo.upsert({
-      device: { id: deviceId },
-      date,
-      avgTemperature: avg,
-      minTemperature: min,
-      maxTemperature: max,
-      readingCount: count,
-    });
+    // Upsert on (device_id, date): create if new, update if already aggregated
+    await this.statsRepo.upsert(
+      {
+        device: { id: deviceId },
+        date,
+        avgTemperature: avg,
+        minTemperature: min,
+        maxTemperature: max,
+        readingCount: count,
+      },
+      ["device_id", "date"],
+    );
   }
 }
 ```
@@ -1535,9 +1543,9 @@ SELECT COUNT(*) AS "result" FROM "building_a"."temperature_readings"
 
 -- Then an atomic upsert:
 INSERT INTO "building_a"."daily_stats"
-  ("device_id", "date", "avgTemperature", "minTemperature", "maxTemperature", "readingCount", "updatedAt")
+  ("date", "avgTemperature", "minTemperature", "maxTemperature", "readingCount", "updatedAt", "device_id")
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT ("id") DO UPDATE SET
+ON CONFLICT ("device_id", "date") DO UPDATE SET
   "avgTemperature" = EXCLUDED."avgTemperature",
   "minTemperature" = EXCLUDED."minTemperature",
   "maxTemperature" = EXCLUDED."maxTemperature",
@@ -1545,7 +1553,7 @@ ON CONFLICT ("id") DO UPDATE SET
   "updatedAt" = EXCLUDED."updatedAt"
 ```
 
-핵심은 `upsert()`입니다. cron job이 같은 날에 두 번 실행되어도 중복 행을 만들지 않고 기존 행을 덮어씁니다. 그래서 이 작업은 처음부터 멱등성(idempotency)을 가집니다.
+집계 작업은 충돌 대상 `["device_id", "date"]` 덕분에 멱등(idempotent)합니다. cron job이 같은 날짜를 두 번 집계하면 두 번째 실행은 고유 인덱스로 그 날짜의 행을 찾아 덮어씁니다. 충돌 대상을 지정하지 않으면 `upsert()`는 기본 키로 충돌을 판정합니다. 그런데 페이로드에는 `id`가 없습니다. 그래서 실행할 때마다 같은 날짜의 행이 하나씩 늘어납니다.
 
 ### 복잡한 집계를 위한 Raw SQL
 

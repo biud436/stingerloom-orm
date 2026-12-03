@@ -59,6 +59,8 @@
 | property | 속성 | 프로퍼티 | 엔티티 클래스의 필드도 속성입니다. |
 | shadow property | 섀도 속성 | 섀도우 프로퍼티 | |
 | unique (constraint, key) | 고유 제약 조건, 고유 키 | 유니크 | 고유 인덱스와 같은 규칙입니다. |
+| conflict target | 충돌 대상 | 충돌 타깃 | upsert 계열 쓰기의 세 번째 인자나 `.onConflict()`로 지정하는 컬럼 목록입니다. 목록에 든 컬럼은 충돌 컬럼이라고 부릅니다. |
+| payload | 페이로드 | | 쓰기 메서드에 넘기는 값을 담은 객체입니다. 이벤트가 리스너에 넘기는 객체도 페이로드라고 부릅니다. |
 | discriminator column | 구분 컬럼 | 판별자, discriminator 컬럼 | 처음 나올 때 구분 컬럼(discriminator column)으로 씁니다. |
 | discriminator value | 구분 값 | 판별자 값 | |
 | lifecycle hook | 생명주기 훅 | 라이프사이클 훅 | |

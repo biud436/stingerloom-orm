@@ -278,10 +278,12 @@ COMMIT;
 
 MySQL/MariaDB에서는 `SET TRANSACTION`이 다음 트랜잭션에 적용되는 SQL 문입니다. 그래서 `START TRANSACTION`보다 먼저 실행됩니다.
 
-격리 수준을 지정하면 서버나 세션의 기본값과 관계없이 항상 그 수준으로 실행됩니다. 지정하지 않으면 데이터베이스마다 다음과 같이 동작합니다.
+격리 수준을 지정하면 새로 여는 트랜잭션은 서버나 세션의 기본값과 관계없이 항상 그 수준으로 실행됩니다. 지정하지 않으면 데이터베이스마다 다음과 같이 동작합니다.
 
 - MySQL/MariaDB는 READ COMMITTED로 실행됩니다. InnoDB의 기본값은 REPEATABLE READ이므로 ORM이 직접 설정합니다.
 - PostgreSQL은 추가 SQL 문 없이 서버의 `default_transaction_isolation`을 따릅니다. 데이터베이스 설정을 따로 바꾸지 않았다면 이 값도 READ COMMITTED입니다.
+
+이미 열린 트랜잭션에 합류하는 호출은 바깥 트랜잭션의 격리 수준으로 실행됩니다. 데이터베이스는 트랜잭션이 시작될 때 격리 수준을 확정하기 때문입니다. 그래서 합류하는 호출이 지정한 격리 수준은 무시됩니다. 열린 트랜잭션 안에서 기본값인 `REQUIRED`나 `NESTED`를 쓰면 여기에 해당합니다. `NESTED`의 세이브포인트도 바깥 트랜잭션에 속하기 때문입니다. 다른 격리 수준이 필요한 작업은 `REQUIRES_NEW`로 별도 트랜잭션을 열어 실행해야 합니다. 다만 SQLite에서는 ORM이 트랜잭션 안의 `REQUIRES_NEW`를 거부합니다. 자세한 내용은 [SQLite의 트랜잭션](#transactions-on-sqlite)에 있습니다.
 
 ---
 
