@@ -582,6 +582,32 @@ CREATE UNIQUE INDEX "UQ_post_categoryId_slug" ON "post" ("categoryId", "slug");
 @UniqueIndex(["categoryId", "slug"], "uq_post_category_slug")
 ```
 
+컬럼 목록에는 속성 키나 DB 컬럼 이름을 적습니다. `@ManyToOne`과 소유 측 `@OneToOne`은 관계 속성 이름(`device`)으로 적어도 되고 외래 키 섀도 속성 이름(`deviceId`)으로 적어도 됩니다. 두 이름 모두 그 관계의 조인 컬럼을 가리킵니다.
+
+```typescript
+/**
+ * 장치별 일일 집계
+ *
+ * device는 조인 컬럼 device_id를 가리킵니다.
+ * 그래서 이 고유 인덱스는 device_id와 date 컬럼에 생성됩니다.
+ */
+@UniqueIndex(["device", "date"])
+@Entity()
+export class DailyStats {
+  @PrimaryGeneratedColumn()
+  id!: number;
+
+  @Column()
+  date!: string;
+
+  @ManyToOne(() => Device, (device) => device.stats)
+  @RelationColumn({ name: "device_id" })
+  device!: Device;
+}
+```
+
+`@Index([...])`와 `upsert()`의 충돌 대상도 같은 이름을 받습니다. 예전에는 관계 속성 이름을 적으면 DDL에 `device`라는 컬럼 이름이 그대로 들어갔습니다. 그래서 synchronize는 경고만 남기고 인덱스를 생성하지 않았습니다.
+
 > 힌트: `@UniqueIndex`와 `@Index(columns)`는 둘 다 클래스 수준 데코레이터입니다. 인자 없는 속성 수준 `@Index()`는 개별 속성에 붙입니다.
 
 ### 고급 인덱스 옵션

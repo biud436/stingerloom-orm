@@ -36,7 +36,7 @@ import { OrmError } from "../../errors/OrmError";
 import { OrmErrorCode } from "../../errors/OrmErrorCode";
 import { NamingStrategy, DefaultNamingStrategy } from "./NamingStrategy";
 import { RelationMetadataResolver } from "../RelationMetadataResolver";
-import { buildPropertyToColumnMap as buildSharedPropertyToColumnMap } from "../PropertyColumnMap";
+import { buildKeyColumnMap } from "../PropertyColumnMap";
 import {
   collectTableColumns,
   collectTableComputedColumns,
@@ -725,13 +725,15 @@ export class SchemaGenerator {
    * column this generator actually emits in CREATE TABLE. Previously only
    * `@Column` metadata was consulted, so an `@Index()` on a shadow property
    * produced DDL against the nonexistent camelCase column — which
-   * `continueOnError` then swallowed, silently dropping the index.
+   * `continueOnError` then swallowed, silently dropping the index. A
+   * `@ManyToOne` / owning `@OneToOne` property name resolves to its join
+   * column the same way.
    */
   private buildPropertyToColumnMap<T>(entity: ClazzType<T>): Map<string, string> {
     const columns = (Reflect.getMetadata(COLUMN_TOKEN, entity.prototype) ??
       []) as ColumnMetadata[];
     this.relationResolver ??= new RelationMetadataResolver();
-    return buildSharedPropertyToColumnMap(
+    return buildKeyColumnMap(
       { target: entity, columns },
       this.relationResolver,
     );

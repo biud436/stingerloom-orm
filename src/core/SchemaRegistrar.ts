@@ -51,7 +51,7 @@ import { assertColumnType, assertNumericOptions } from "../dialects/BaseColumnDe
 import { InvalidQueryError } from "../errors/InvalidQueryError";
 import { PrimaryKeyNotFoundError } from "../errors/PrimaryKeyNotFoundError";
 import { RelationMetadataResolver } from "./RelationMetadataResolver";
-import { buildPropertyToColumnMap as buildSharedPropertyToColumnMap } from "./PropertyColumnMap";
+import { buildKeyColumnMap } from "./PropertyColumnMap";
 import { EntityManagerInternals } from "./EntityManagerInternals";
 import {
   SchemaDiff,
@@ -1542,14 +1542,15 @@ export class SchemaRegistrar {
     const driver = this.driverForEntity(TargetEntity);
 
     // Build property-to-column name map to resolve @UniqueIndex() property
-    // keys (#176), including @RelationColumn FK shadow properties so an
-    // index on e.g. `workspaceId` targets the real `workspace_id` column.
+    // keys (#176), including @RelationColumn FK shadow properties and
+    // relation names, so an index on e.g. `workspaceId` or `workspace`
+    // targets the real `workspace_id` column.
     const colMeta = (Reflect.getMetadata(
       COLUMN_TOKEN,
       TargetEntity.prototype,
     ) ?? []) as ColumnMetadata[];
     // ctx may be a partial mock in unit tests, so guard the resolver access.
-    const propColMap = buildSharedPropertyToColumnMap(
+    const propColMap = buildKeyColumnMap(
       { target: TargetEntity, columns: colMeta },
       typeof this.ctx.getResolver === "function"
         ? this.ctx.getResolver()
@@ -2195,14 +2196,15 @@ export class SchemaRegistrar {
     if (indexer) {
       const driver = this.driverForEntity(TargetEntity);
       // Build property-to-column name map to resolve @Index() property keys
-      // (#176), including @RelationColumn FK shadow properties so an index
-      // on e.g. `workspaceId` targets the real `workspace_id` column.
+      // (#176), including @RelationColumn FK shadow properties and relation
+      // names, so an index on e.g. `workspaceId` or `workspace` targets the
+      // real `workspace_id` column.
       const columns = (Reflect.getMetadata(
         COLUMN_TOKEN,
         TargetEntity.prototype,
       ) ?? []) as ColumnMetadata[];
       // ctx may be a partial mock in unit tests, so guard the resolver access.
-      const propColMap = buildSharedPropertyToColumnMap(
+      const propColMap = buildKeyColumnMap(
         { target: TargetEntity, columns },
         typeof this.ctx.getResolver === "function"
           ? this.ctx.getResolver()

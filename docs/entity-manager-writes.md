@@ -656,7 +656,7 @@ The "conflict columns" tell the database which uniqueness constraint to check. I
 The conflict columns (third argument) must have a unique constraint or be the primary key. Otherwise, the database will reject the query. In PostgreSQL, you will get: `there is no unique or exclusion constraint matching the ON CONFLICT specification`.
 :::
 
-A name that is neither a property key nor a column of the entity throws `InvalidQueryError` (`ORM_INVALID_QUERY`) naming the closest column, before anything is sent. Each entry used to reach the database as written, so under `SnakeNamingStrategy` the property name `userEmail` failed with the driver's unknown-column error, and on MySQL, whose statement names no conflict target, a misspelled name went unnoticed.
+A `@ManyToOne` or owning `@OneToOne` may be named by its relation property (`device`) as well as its FK shadow property (`deviceId`); both stand for the join column, as they do in [`@UniqueIndex`](./entities#composite-unique-index-uniqueindex). A name that is neither a property key nor a column of the entity throws `InvalidQueryError` (`ORM_INVALID_QUERY`) naming the closest column, before anything is sent. Each entry used to reach the database as written, so under `SnakeNamingStrategy` the property name `userEmail` failed with the driver's unknown-column error, and on MySQL, whose statement names no conflict target, a misspelled name went unnoticed.
 
 ### MySQL and MariaDB check every unique key
 

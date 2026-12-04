@@ -563,6 +563,26 @@ You can also specify the index name directly.
 @UniqueIndex(["categoryId", "slug"], "uq_post_category_slug")
 ```
 
+Each entry is a property key or a DB column name. A `@ManyToOne` or an owning `@OneToOne` can be named by its relation property (`device`) or its FK shadow property (`deviceId`); both stand for the join column the relation writes:
+
+```typescript
+@UniqueIndex(["device", "date"]) // indexes device_id and date
+@Entity()
+export class DailyStats {
+  @PrimaryGeneratedColumn()
+  id!: number;
+
+  @Column()
+  date!: string;
+
+  @ManyToOne(() => Device, (device) => device.stats)
+  @RelationColumn({ name: "device_id" })
+  device!: Device;
+}
+```
+
+`@Index([...])` takes the same names, and so does the conflict target of `upsert()`. A relation property name used to reach the DDL as a column named `device`, so synchronize logged a warning and created no index.
+
 > **Hint** `@UniqueIndex` and `@Index(columns)` are both **class-level** decorators. Property-level `@Index()` (no arguments) is placed on individual properties.
 
 ### Advanced Index Options
