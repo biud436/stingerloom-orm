@@ -243,7 +243,7 @@ author!: User;
 | `name` | `string` | `{propertyName}Id` | FK column name in the database |
 | `type` | `ColumnType` | target PK type | FK column type (e.g., `"int"`, `"bigint"`, `"uuid"`) |
 | `nullable` | `boolean` | `true` | Whether the FK column allows NULL |
-| `referencedColumn` | `string` | target PK | The column to reference in the target entity |
+| `referencedColumn` | `string` | target PK | The column to reference in the target entity (`@ManyToOne` only) |
 
 **Coexisting with @Column:** If you also need direct FK access (e.g., `post.authorId = 5`), declare both `@Column` and `@RelationColumn` with the same name. The DDL will not create a duplicate column.
 
@@ -323,7 +323,9 @@ owner!: Owner;
 
 The join column then holds the value of that column everywhere, not only in the constraint: `save()` writes `owner.uuid` when given an `Owner` instance (a bare value is taken as the `uuid` itself), `relations: ["owner"]` and lazy loading find the owner by `uuid`, and the inverse `@OneToMany` (`owner.cats`, `withCount`, cascades) matches cats by it. The referenced column should be unique -- the databases require that for the constraint, and a to-one relation resolves to a single row. A cascading save of the `@OneToMany` side needs the parent's referenced value in the object being saved.
 
-> **Composite primary keys** A foreign key column references one column. When the target entity has a composite primary key (`@PrimaryColumn()` on more than one property) and `synchronize` builds the schema, a `@ManyToOne` or owning `@OneToOne` must either name the column it references with `referencedColumn` (a unique column of the target) or set `createForeignKeyConstraints: false`, and a `@ManyToMany` cannot use that entity on either side. `register()` rejects such a relation with a `SCHEMA_ERROR` that names the relation and the key columns, and `migrate:generate` rejects it the same way before it writes a migration.
+`referencedColumn` applies to `@ManyToOne`. A `@OneToOne` always references the target's primary key, so `register()` rejects a `@OneToOne` whose `referencedColumn` names any other column with a `SCHEMA_ERROR`; earlier versions ignored the option on every path. For a one-to-one link through another column, declare a `@ManyToOne` with `referencedColumn` and add a `@UniqueIndex` over its join column.
+
+> **Composite primary keys** A foreign key column references one column. When the target entity has a composite primary key (`@PrimaryColumn()` on more than one property) and `synchronize` builds the schema, a `@ManyToOne` must either name the column it references with `referencedColumn` (a unique column of the target) or set `createForeignKeyConstraints: false`, an owning `@OneToOne` must set `createForeignKeyConstraints: false`, and a `@ManyToMany` cannot use that entity on either side. `register()` rejects such a relation with a `SCHEMA_ERROR` that names the relation and the key columns, and `migrate:generate` rejects it the same way before it writes a migration.
 
 This generates:
 

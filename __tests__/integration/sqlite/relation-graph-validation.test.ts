@@ -494,3 +494,82 @@ describe("[SQLite] two ManyToMany relations naming one join table are validated 
     await expect(register([RgiJtLabel, RgiJtNote, RgiJtTask], false)).resolves.toBeDefined();
   });
 });
+
+// A @OneToOne references the primary key of its target on every path. A
+// @RelationColumn({ referencedColumn }) naming another column was ignored:
+// the constraint, the key save() wrote and the row the loaders found all
+// used the primary key, while the declaration said otherwise.
+@Entity({ name: "rgi_oo_accounts" })
+@UniqueIndex(["code"])
+class RgiOoAccount {
+  @PrimaryGeneratedColumn() id!: number;
+  @Column({ type: "varchar", length: 40 }) code!: string;
+}
+
+@Entity({ name: "rgi_oo_profiles" })
+class RgiOoProfile {
+  @PrimaryGeneratedColumn() id!: number;
+  @OneToOne(() => RgiOoAccount)
+  @RelationColumn({ name: "account_code", type: "varchar", referencedColumn: "code" } as any)
+  account?: Relation<RgiOoAccount> | null;
+}
+
+@Entity({ name: "rgi_oo_pk_profiles" })
+class RgiOoPkProfile {
+  @PrimaryGeneratedColumn() id!: number;
+  @OneToOne(() => RgiOoAccount)
+  @RelationColumn({ name: "account_id", referencedColumn: "id" })
+  account?: Relation<RgiOoAccount> | null;
+}
+
+@Entity({ name: "rgi_oo_ck_badges" })
+class RgiOoCkBadge {
+  @PrimaryGeneratedColumn() id!: number;
+  @OneToOne(() => RgiCkOrder)
+  @RelationColumn({ name: "order_id" })
+  order?: Relation<RgiCkOrder> | null;
+}
+
+describe("[SQLite] a @OneToOne referencedColumn is validated at register()", () => {
+  const open: EntityManager[] = [];
+
+  afterEach(async () => {
+    for (const em of open.splice(0)) await em.propagateShutdown();
+  });
+
+  async function register(entities: any[]) {
+    const em = new EntityManager();
+    open.push(em);
+    await em.register({ type: "sqlite", database: ":memory:", entities, synchronize: true, logging: false } as any);
+    return em;
+  }
+
+  it("rejects a referencedColumn other than the target's primary key", async () => {
+    const error = await rejectionOf(() => register([RgiOoAccount, RgiOoProfile]));
+
+    expect(error?.code).toBe(OrmErrorCode.SCHEMA_ERROR);
+    expect(error?.message).toContain(
+      'RgiOoProfile.account: @OneToOne names @RelationColumn({ referencedColumn: "code" }), which @OneToOne does not support',
+    );
+    expect(error?.message).toContain("@ManyToOne with referencedColumn");
+  });
+
+  it("accepts a referencedColumn that names the primary key", async () => {
+    const em = await register([RgiOoAccount, RgiOoPkProfile]);
+
+    const account = await em.save(RgiOoAccount, { code: "A" });
+    await em.save(RgiOoPkProfile, { account });
+    const [profile] = await em.find(RgiOoPkProfile, { relations: ["account"] } as any);
+    expect(profile.account).toMatchObject({ id: account.id, code: "A" });
+  });
+
+  it("does not offer referencedColumn for a target with a composite key", async () => {
+    const error = await rejectionOf(() => register([RgiCkOrder, RgiOoCkBadge]));
+
+    expect(error?.code).toBe(OrmErrorCode.SCHEMA_ERROR);
+    expect(error?.message).toContain(
+      "RgiOoCkBadge.order: @OneToOne needs a single-column key on RgiCkOrder",
+    );
+    expect(error?.message).not.toContain("referencedColumn");
+  });
+});
