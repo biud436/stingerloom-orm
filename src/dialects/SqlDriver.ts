@@ -350,6 +350,17 @@ export interface ISqlDriver<T = any> {
   setQueryTimeout(ms: number): string;
 
   /**
+   * Returns the SQL statement that puts the query timeout back to the value
+   * the server would use had this session never set it: the timeout
+   * configured on the server, database or role, or none.
+   *
+   * @internal Package-internal — a per-query timeout with no connection
+   * default is undone through it. A driver without it gets
+   * `setQueryTimeout(0)`, which turns any server-side timeout off.
+   */
+  resetQueryTimeout?(): string;
+
+  /**
    * Checks if the driver supports EXPLAIN queries.
    *
    * @returns True if EXPLAIN is supported, otherwise false.

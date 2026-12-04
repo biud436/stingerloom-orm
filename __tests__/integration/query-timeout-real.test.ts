@@ -418,3 +418,79 @@ describe.each(drivers)(
     );
   },
 );
+
+/**
+ * A per-query timeout is undone after the read. With no connection-level
+ * default it used to be set to 0 ("no limit"), which switched off the
+ * timeout the server applies: on PostgreSQL the role's, database's or
+ * connection's `statement_timeout` for the rest of a transaction the read
+ * joined, on MySQL / MariaDB the global value for the pooled connection.
+ * It is now reset to the server's value (`TO DEFAULT` / `= DEFAULT`).
+ *
+ * PostgreSQL takes a session default from the startup packet, which node-pg
+ * fills from PGOPTIONS, so the server-side value here is 7s without touching
+ * a role or database another test shares.
+ */
+describe.each(drivers)(
+  "[Integration] $label: queryTimeout restore keeps the server's timeout",
+  ({ options, type }) => {
+    let conn: TestConnectionResult;
+    let em: EntityManager;
+    let entity: DynamicEntityResult;
+    let lines: string[];
+    const previousPgOptions = process.env.PGOPTIONS;
+
+    beforeAll(async () => {
+      if (type === "postgres") process.env.PGOPTIONS = "-c statement_timeout=7000";
+      conn = await createTestConnection(
+        { ...options, synchronize: true, logging: false, pool: { max: 2 } },
+        () => {
+          entity = createCrudTestEntity("qtimeout_server");
+          return { entities: [entity.EntityClass] };
+        },
+      );
+      em = conn.em;
+      await em.save(entity.EntityClass, { name: "row", age: 1 });
+    }, 30000);
+
+    afterAll(async () => {
+      if (previousPgOptions === undefined) delete process.env.PGOPTIONS;
+      else process.env.PGOPTIONS = previousPgOptions;
+      if (!conn) return;
+      try {
+        await dropTestTable(entity.tableName);
+      } catch {
+        // ignore
+      }
+      await conn.cleanup();
+    }, 15000);
+
+    beforeEach(() => {
+      lines = [];
+      Logger.setOutput((line) => lines.push(line));
+    });
+
+    afterEach(() => Logger.reset());
+
+    const firstRow = (result: any): any =>
+      Array.isArray(result) ? result[0] : (result?.rows ?? result?.results)?.[0];
+
+    it("a timed read inside a transaction leaves the server's timeout in force afterwards", async () => {
+      const after = await em.transaction(async (tem) => {
+        await tem.find(entity.EntityClass, { timeout: TIMEOUT_MS });
+        if (type === "postgres") {
+          return firstRow(await tem.query("SHOW statement_timeout")).statement_timeout;
+        }
+        const version = String(firstRow(await tem.query("SELECT VERSION() AS v")).v);
+        const variable = /mariadb/i.test(version) ? "max_statement_time" : "max_execution_time";
+        const row = firstRow(
+          await tem.query(`SELECT @@SESSION.${variable} AS s, @@GLOBAL.${variable} AS g`),
+        );
+        return Number(row.s) === Number(row.g) ? "global" : `session ${row.s} vs global ${row.g}`;
+      });
+
+      expect(after).toBe(type === "postgres" ? "7s" : "global");
+      expect(lines.filter((line) => line.includes("restore the query timeout"))).toEqual([]);
+    });
+  },
+);

@@ -431,7 +431,9 @@ Stingerloom은 JavaScript `setTimeout`으로 쿼리를 끊지 않습니다. 그�
 | PostgreSQL | `SET LOCAL statement_timeout = '5000ms'` |
 | SQLite | `PRAGMA busy_timeout` (잠금 대기만 제한하며 SQL 문 실행 시간은 제한하지 않음) |
 
-MySQL의 `max_execution_time`은 밀리초 단위이고 SELECT 문에 적용됩니다. MariaDB에는 이 변수가 없고 초 단위의 `max_statement_time`이 같은 역할을 합니다. Stingerloom은 서버 버전 문자열을 보고 알맞은 변수를 고릅니다. 그래서 `type: "mysql"`로 MariaDB 서버에 연결해도 동작합니다. `SET SESSION`의 값은 풀의 연결에 쿼리보다 오래 남습니다. 그래서 쿼리별 오버라이드는 실행 후 연결 수준 기본값으로 되돌립니다. PostgreSQL의 `SET LOCAL`은 읽기를 실행하는 트랜잭션 안에서만 유효하므로 다른 쿼리로 새지 않습니다.
+MySQL의 `max_execution_time`은 밀리초 단위이고 SELECT 문에 적용됩니다. MariaDB에는 이 변수가 없고 초 단위의 `max_statement_time`이 같은 역할을 합니다. Stingerloom은 서버 버전 문자열을 보고 알맞은 변수를 고릅니다. 그래서 `type: "mysql"`로 MariaDB 서버에 연결해도 동작합니다. `SET SESSION`의 값은 풀의 연결에 쿼리보다 오래 남습니다. 그래서 쿼리별 오버라이드는 실행 후 되돌립니다. `queryTimeout` 옵션을 지정했으면 그 값으로 되돌립니다. 지정하지 않았으면 서버에 설정된 값으로 되돌립니다(`SET SESSION … = DEFAULT`). 이렇게 하면 서버가 모든 연결에 거는 타임아웃이 계속 적용됩니다.
+
+PostgreSQL의 `SET LOCAL`은 읽기를 실행하는 트랜잭션이 끝날 때까지 유효합니다. Stingerloom이 그 읽기 하나를 위해 연 트랜잭션이면 되돌릴 필요가 없습니다. 애플리케이션에서 직접 연 트랜잭션 안의 읽기는 MySQL과 같은 방식으로 타임아웃을 되돌립니다(`SET LOCAL statement_timeout TO DEFAULT`). 그러면 롤(role)이나 데이터베이스에 설정한 `statement_timeout`이 그 뒤의 SQL 문에 적용됩니다.
 
 타임아웃이 걸리면 DB가 쿼리를 중단합니다. 그리고 Stingerloom은 타임아웃 값을 담은 `QueryTimeoutError`를 던집니다. 드라이버의 원본 에러는 `cause`에 있습니다.
 

@@ -426,7 +426,9 @@ Stingerloom does not use JavaScript `setTimeout` to kill queries -- that would o
 | PostgreSQL | `SET LOCAL statement_timeout = '5000ms'` |
 | SQLite | `PRAGMA busy_timeout` (bounds lock waits, not statement runtime) |
 
-MySQL's `max_execution_time` is milliseconds and applies to SELECT statements; MariaDB never implemented it — its equivalent is `max_statement_time` in seconds, and Stingerloom picks the right one from the server's version string, so `type: "mysql"` pointed at a MariaDB server works. Since `SET SESSION` outlives the query on a pooled connection, a per-query override is restored to the connection default afterwards. For PostgreSQL, `SET LOCAL` scopes the timeout to the transaction the read runs in, so it never leaks to other queries.
+MySQL's `max_execution_time` is milliseconds and applies to SELECT statements; MariaDB never implemented it — its equivalent is `max_statement_time` in seconds, and Stingerloom picks the right one from the server's version string, so `type: "mysql"` pointed at a MariaDB server works. Since `SET SESSION` outlives the query on a pooled connection, a per-query override is undone afterwards: back to `queryTimeout` when one is set, otherwise to the server's own value (`SET SESSION … = DEFAULT`), so a timeout the server sets for every connection stays in force.
+
+For PostgreSQL, `SET LOCAL` lasts until the transaction the read runs in ends. A read in a transaction of its own needs no restore; one inside a transaction you opened is undone the same way (`SET LOCAL statement_timeout TO DEFAULT`), so a `statement_timeout` set on the role or the database applies to the statements after it.
 
 When the timeout fires, the database aborts the query and Stingerloom throws a `QueryTimeoutError` carrying the timeout value, with the driver's original error as `cause`.
 

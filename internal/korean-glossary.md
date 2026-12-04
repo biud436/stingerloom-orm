@@ -35,6 +35,7 @@
 | error | 에러 | 오류 | |
 | exception | 예외 | | uncaught exception처럼 런타임 용어를 말할 때만 씁니다. 그 밖에는 에러입니다. |
 | warning | 경고 | | |
+| role | 롤 | 역할 | PostgreSQL의 role입니다. 처음 나올 때 원어를 붙입니다. |
 | default value | 기본값 | 디폴트 값, 디폴트 | 컬럼의 기본값과 옵션의 기본값 모두 이 이름을 씁니다. MySQL이 타입마다 정한 컬럼 기본값은 암묵적 기본값입니다. 예를 들어 문자열은 `''`, 숫자는 `0`입니다. |
 | strict SQL mode | strict SQL 모드 | 엄격 모드, strict 모드 | MySQL `sql_mode`의 `STRICT_TRANS_TABLES`, `STRICT_ALL_TABLES`입니다. TypeScript의 `strict` 설정은 strict 모드로 씁니다. |
 | replica | 레플리카 | 복제본 | |
