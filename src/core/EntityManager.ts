@@ -1902,6 +1902,12 @@ export class EntityManager implements BaseEntityManager {
    * The inserted row gets the same generated values as {@link upsert}
    * (UUID keys, `@Version`, timestamps), filled on a copy of `data`.
    *
+   * Only a duplicate key is skipped. `INSERT IGNORE` turns every error into
+   * a warning, so on MySQL/MariaDB a statement that raised any other warning
+   * is refused: a broken foreign key throws `ForeignKeyViolationError`, and
+   * a NULL in a NOT NULL column or an over-long value throws
+   * `ORM_INVALID_QUERY` — the rows PostgreSQL and SQLite reject.
+   *
    * @returns `{ affected }` — 1 if a new row was inserted, 0 if a
    * matching row already existed.
    */

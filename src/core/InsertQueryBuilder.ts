@@ -312,7 +312,11 @@ export class InsertQueryBuilder<T> {
 
   // ── Conflict action ────────────────────────────────────
 
-  /** Skip conflicting rows: `DO NOTHING` (PG/SQLite) / `INSERT IGNORE` (MySQL). */
+  /**
+   * Skip conflicting rows: `DO NOTHING` (PG/SQLite) / `INSERT IGNORE` (MySQL).
+   * On MySQL a statement that raised any warning but a duplicate key is
+   * refused, as `insertIgnore()` refuses it.
+   */
   doNothing(): this {
     this.action = { kind: "nothing" };
     return this;

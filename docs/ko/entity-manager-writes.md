@@ -673,6 +673,17 @@ await em.upsert(Member, { slug: "b", email: "x@example.com", name: "second" }, [
 
 ORM은 이 차이를 그대로 둡니다. 대신 MySQL과 MariaDB에서는 삽입하는 행에 충돌 대상이 아닌 고유 키의 컬럼이 모두 들어 있으면 `upsert()`, `batchUpsert()`, `insertIgnore()`가 경고를 남깁니다. 경고는 엔티티 클래스마다 한 번만 남깁니다. 검사하는 키는 엔티티에 선언한 기본 키와 각 `@UniqueIndex`입니다. 충돌 대상의 컬럼을 모두 포함하는 키는 경고하지 않습니다. 그런 키의 값이 중복되면 충돌 대상의 값도 반드시 함께 중복되기 때문입니다.
 
+### INSERT IGNORE의 에러 처리
+
+MySQL과 MariaDB에는 `DO NOTHING`이 없습니다. 그래서 `insertIgnore()`와 `createInsertBuilder().doNothing()`은 이 두 데이터베이스에서 `INSERT IGNORE`를 보냅니다. 기본 설정의 `attachRelation()`도 마찬가지입니다. `INSERT IGNORE`는 strict SQL 모드에서도 중복 키뿐 아니라 SQL 문의 모든 에러를 경고로 낮춥니다. 그 결과 NOT NULL 컬럼에 NULL을 삽입하면 그 컬럼의 암묵적 기본값이 대신 저장됩니다. 컬럼 길이보다 긴 값은 잘린 채 저장됩니다. 외래 키가 가리키는 행이 없으면 서버는 삽입하려던 행을 건너뜁니다.
+
+ORM은 SQL 문이 남긴 경고를 확인합니다. 그리고 중복 키가 아닌 경고가 하나라도 있으면 쓰기를 거부합니다. 이런 행은 PostgreSQL과 SQLite에서처럼 에러가 됩니다.
+
+- 외래 키가 가리키는 행이 없으면 `ForeignKeyViolationError`(`ORM_FK_VIOLATION`)를 던집니다.
+- 그 밖의 경고가 있으면 `OrmError`(`ORM_INVALID_QUERY`)를 던집니다. 서버가 보고한 `errno`와 `sqlMessage`는 `cause`에 담깁니다.
+
+SQL 문이 경고를 남기지 않으면 쿼리를 더 보내지 않습니다. 경고가 있으면 `SHOW WARNINGS` 쿼리를 하나 보내 경고 내용을 조회합니다. 직접 연 트랜잭션 안에서는 ORM이 롤백하지 않습니다. 롤백할지는 애플리케이션에서 결정합니다. 서버가 값을 바꿔 이미 저장한 행은 그 트랜잭션을 롤백할 때까지 남습니다.
+
 ### MySQL 8.0.19+: 행 별칭으로 읽는 제안 행
 
 이 페이지의 MySQL SQL 예시는 MariaDB와 8.0.19 이전 MySQL이 받는 형태입니다. 충돌 분기는 제안된 값을 `VALUES(col)`로 읽습니다. MySQL 8.0.20에서 이 함수가 deprecated가 됐고 대신 행 별칭을 권장합니다. 그래서 MySQL 8.0.19 이상에서는 같은 upsert가 별칭을 선언하고 그 별칭으로 값을 읽습니다.
@@ -958,7 +969,7 @@ await em.createInsertBuilder(AuditLog)
   .execute();
 ```
 
-MySQL에서는 `INSERT IGNORE`가 됩니다. `INSERT IGNORE`는 중복 키뿐 아니라 그 SQL 문의 모든 에러를 경고로 낮춥니다. 이 점에 주의하세요. `insertIgnore()`가 이미 감수하는 것과 같은 단점입니다.
+MySQL에서는 `INSERT IGNORE`가 됩니다. 중복 키가 아닌 에러가 경고로 낮아져서 통과하는 행은 ORM이 거부합니다. 자세한 내용은 [INSERT IGNORE의 에러 처리](#insert-ignore의-에러-처리)에 있습니다.
 
 ### 갱신 대상 좁히기: doUpdateWhere()
 

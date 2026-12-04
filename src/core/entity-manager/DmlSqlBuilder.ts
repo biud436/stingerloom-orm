@@ -599,9 +599,10 @@ export class DmlSqlBuilder {
     }
 
     if (action.kind === "nothing") {
-      // MySQL has no DO NOTHING; INSERT IGNORE is the equivalent. Note it
+      // MySQL has no DO NOTHING; INSERT IGNORE is the equivalent. It
       // downgrades every error in the statement to a warning, not just the
-      // duplicate-key one — the same tradeoff insertIgnore() already makes.
+      // duplicate-key one, so the executor refuses a statement that raised
+      // any other (refuseDowngradedInsertErrors), as insertIgnore() does.
       return this.insertHead(opts, null, { ignore: true });
     }
 

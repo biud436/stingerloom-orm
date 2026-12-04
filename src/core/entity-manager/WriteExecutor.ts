@@ -81,6 +81,7 @@ import {
   type EntityFields,
 } from "./entity-access";
 import { restoreOnRollback } from "./rollback-restore";
+import { refuseDowngradedInsertErrors } from "./ignoredInsertErrors";
 import { renderDefaultValue } from "../../dialects/columnDefault";
 
 /**
@@ -2850,6 +2851,7 @@ export class WriteExecutor {
     return this.ctx.executeInTransaction(async (session) => {
       const statement = this.builderInsertStatement(entity, metadata, spec, combined);
       const queryResult = await this.runTracked(entity, session, statement);
+      await this.refuseDowngradedBuilderErrors(spec, session, queryResult);
       return { affected: this.affectedCount(queryResult, spec.items.length) };
     });
   }
@@ -2937,6 +2939,7 @@ export class WriteExecutor {
       // UUID keys) are part of the key.
       const key = this.builderReadBackKey(entity, metadata, readBack, spec.items[0]);
       const queryResult = await this.runTracked(entity, session, statement);
+      await this.refuseDowngradedBuilderErrors(spec, session, queryResult);
 
       if (spec.action.kind === "nothing" && this.affectedCount(queryResult) === 0) {
         return [];
@@ -3143,6 +3146,20 @@ export class WriteExecutor {
       Date.now() - start,
     );
     return queryResult;
+  }
+
+  /**
+   * A builder `doNothing()` is `INSERT IGNORE` on the MySQL family, which
+   * downgrades more than the duplicate key — see
+   * {@link refuseDowngradedInsertErrors}.
+   */
+  private async refuseDowngradedBuilderErrors<T>(
+    spec: InsertBuilderSpec<T>,
+    session: TransactionSessionManager,
+    queryResult: DriverExecResult,
+  ): Promise<void> {
+    if (spec.action.kind !== "nothing" || !this.ctx.isMySqlFamily()) return;
+    await refuseDowngradedInsertErrors(session, queryResult, "InsertQueryBuilder.doNothing()");
   }
 
   async insertMany<T>(
@@ -5180,6 +5197,9 @@ export class WriteExecutor {
       );
 
       const queryResult = (await session.query(insertSql)) as DriverExecResult;
+      if (this.ctx.isMySqlFamily()) {
+        await refuseDowngradedInsertErrors(session, queryResult, "insertIgnore()");
+      }
       return { affected: this.affectedCount(queryResult) };
     });
   }
