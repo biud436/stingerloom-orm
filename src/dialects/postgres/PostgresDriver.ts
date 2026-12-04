@@ -835,6 +835,14 @@ export class PostgresDriver implements ISqlDriver {
     return `SET LOCAL statement_timeout = '${Math.max(0, Math.floor(ms))}ms'`;
   }
 
+  /**
+   * `DEFAULT` is the value the session would have without any SET: the
+   * `statement_timeout` of the role, the database or postgresql.conf.
+   */
+  resetQueryTimeout(): string {
+    return "SET LOCAL statement_timeout TO DEFAULT";
+  }
+
   supportsExplain(): boolean {
     return true;
   }

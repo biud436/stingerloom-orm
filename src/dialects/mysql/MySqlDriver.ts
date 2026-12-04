@@ -446,6 +446,16 @@ export class MySqlDriver implements ISqlDriver {
     return `SET SESSION max_execution_time = ${clamped}`;
   }
 
+  /**
+   * `SET SESSION … = DEFAULT` takes the global value back, so a timeout the
+   * server sets for every connection stays in force on a pooled one.
+   */
+  resetQueryTimeout(): string {
+    return this.mariaDb
+      ? "SET SESSION max_statement_time = DEFAULT"
+      : "SET SESSION max_execution_time = DEFAULT";
+  }
+
   supportsExplain(): boolean {
     return true;
   }

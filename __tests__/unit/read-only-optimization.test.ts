@@ -118,6 +118,10 @@ function createTestEntityManager(opts?: {
       isMySql
         ? `SET SESSION max_execution_time = ${ms}`
         : `SET LOCAL statement_timeout = '${ms}'`,
+    resetQueryTimeout: () =>
+      isMySql
+        ? "SET SESSION max_execution_time = DEFAULT"
+        : "SET LOCAL statement_timeout TO DEFAULT",
   };
 
   jest.spyOn((em as any).resolver, "resolveEntityMetadata").mockImplementation(
@@ -536,7 +540,7 @@ describe("Read-only Query Optimization (Issue #78)", () => {
           results: [{ id: 1, name: "Alice" }],
           fields: [],
         })
-        .mockResolvedValueOnce(undefined); // restore: SET SESSION max_execution_time = 0
+        .mockResolvedValueOnce(undefined); // restore: SET SESSION max_execution_time = DEFAULT
 
       await em.find(User, { timeout: 3000 });
 
@@ -546,8 +550,41 @@ describe("Read-only Query Optimization (Issue #78)", () => {
 
       // Exactly one SET before the main query (the old code issued it twice:
       // once in executeReadOnly, once inline in findInternal), and — because
-      // SET SESSION outlives the query on a pooled connection — a restore to
-      // the connection default (none configured → 0) afterwards.
+      // SET SESSION outlives the query on a pooled connection — a restore
+      // afterwards. No connection default is configured, so it goes back to
+      // the server's value: 0 would switch off a global max_execution_time.
+      const timeoutCalls = mockQuery.mock.calls
+        .map((c) => String(c[0]))
+        .filter((q) => q.includes("max_execution_time"));
+      expect(timeoutCalls).toEqual([
+        "SET SESSION max_execution_time = 3000",
+        "SET SESSION max_execution_time = DEFAULT",
+      ]);
+    });
+
+    it("20a. MySQL + timeout restores the connection default when one is configured", async () => {
+      const em = createTestEntityManager({ isMySql: true });
+      (em as any).defaultQueryTimeout = 10000;
+      mockQuery.mockResolvedValue({ results: [{ id: 1, name: "Alice" }], fields: [] });
+
+      await em.find(User, { timeout: 3000 });
+
+      const timeoutCalls = mockQuery.mock.calls
+        .map((c) => String(c[0]))
+        .filter((q) => q.includes("max_execution_time"));
+      expect(timeoutCalls).toEqual([
+        "SET SESSION max_execution_time = 3000",
+        "SET SESSION max_execution_time = 10000",
+      ]);
+    });
+
+    it("20b. a driver without resetQueryTimeout() is restored to 0", async () => {
+      const em = createTestEntityManager({ isMySql: true });
+      delete (em as any).driver.resetQueryTimeout;
+      mockQuery.mockResolvedValue({ results: [{ id: 1, name: "Alice" }], fields: [] });
+
+      await em.find(User, { timeout: 3000 });
+
       const timeoutCalls = mockQuery.mock.calls
         .map((c) => String(c[0]))
         .filter((q) => q.includes("max_execution_time"));
@@ -562,7 +599,7 @@ describe("Read-only Query Optimization (Issue #78)", () => {
       mockQuery.mockImplementation(async (q: any) => {
         const text = String(q?.text ?? q);
         if (text.includes("statement_timeout")) {
-          if (failRestore && text.includes("= '0'")) throw failRestore;
+          if (failRestore && text.includes("TO DEFAULT")) throw failRestore;
           return undefined;
         }
         if (failSelect) throw failSelect;
@@ -622,10 +659,11 @@ describe("Read-only Query Optimization (Issue #78)", () => {
       });
 
       // The caller's later statements run in the same transaction, so the
-      // SET LOCAL must not stay in force for them.
+      // SET LOCAL must not stay in force for them. With no connection default
+      // it goes back to the role / database / server value, not to 0.
       expect(timeoutStatements()).toEqual([
         "SET LOCAL statement_timeout = '5000'",
-        "SET LOCAL statement_timeout = '0'",
+        "SET LOCAL statement_timeout TO DEFAULT",
       ]);
     });
 
@@ -649,7 +687,7 @@ describe("Read-only Query Optimization (Issue #78)", () => {
 
       expect(timeoutStatements()).toEqual([
         "SET LOCAL statement_timeout = '300'",
-        "SET LOCAL statement_timeout = '0'",
+        "SET LOCAL statement_timeout TO DEFAULT",
       ]);
       expect(lines.filter((l) => l.includes("restore the query timeout"))).toEqual([]);
     });

@@ -107,6 +107,16 @@ describe("Driver setQueryTimeout()", () => {
       );
     });
 
+    it("resets max_statement_time to the server's value", () => {
+      const driver = new MySqlDriver({} as any, "mariadb");
+      expect(driver.resetQueryTimeout()).toBe("SET SESSION max_statement_time = DEFAULT");
+    });
+
+    it("resets max_execution_time to the server's value on MySQL", () => {
+      const driver = new MySqlDriver({} as any, "mysql");
+      expect(driver.resetQueryTimeout()).toBe("SET SESSION max_execution_time = DEFAULT");
+    });
+
     it("a genuine MySQL version string keeps max_execution_time", () => {
       const driver = new MySqlDriver(
         {} as any,
@@ -148,6 +158,10 @@ describe("Driver setQueryTimeout()", () => {
       expect(driver.setQueryTimeout(-50)).toBe(
         "SET LOCAL statement_timeout = '0ms'",
       );
+    });
+
+    it("resets statement_timeout to the role / database / server value", () => {
+      expect(driver.resetQueryTimeout()).toBe("SET LOCAL statement_timeout TO DEFAULT");
     });
   });
 

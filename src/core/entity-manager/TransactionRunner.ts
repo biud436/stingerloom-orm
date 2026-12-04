@@ -153,9 +153,11 @@ export class TransactionRunner {
    * - **Restoring the session.** MySQL/MariaDB use `SET SESSION`, which
    *   outlives the query and rides the pooled connection into whatever runs
    *   next. A per-query override is undone afterwards, back to the
-   *   connection-level default (or "no limit" when there is none). So is a
-   *   PostgreSQL `SET LOCAL` in a transaction the read joined, since the
-   *   caller's later statements run in it. SQLite is left alone: its
+   *   connection-level default, or with none to the server's own value
+   *   (`= DEFAULT`) — restoring 0 would switch off a timeout the server,
+   *   database or role sets. So is a PostgreSQL `SET LOCAL` in a
+   *   transaction the read joined, since the caller's later statements run
+   *   in it. SQLite is left alone: its
    *   `PRAGMA busy_timeout` is a lock wait, not a statement timeout, and
    *   zeroing it would drop better-sqlite3's default lock wait.
    * - **What the caller catches.** Drivers report the cancellation with their
@@ -189,7 +191,11 @@ export class TransactionRunner {
       const fallback = this.ctx.getDefaultQueryTimeout() ?? 0;
       if (fallback !== timeout && !endsWithRead && !this.ctx.isSqlite()) {
         try {
-          await session.query(driver.setQueryTimeout(fallback));
+          await session.query(
+            fallback > 0
+              ? driver.setQueryTimeout(fallback)
+              : (driver.resetQueryTimeout?.() ?? driver.setQueryTimeout(0)),
+          );
         } catch (restoreError) {
           // A failed read leaves a PostgreSQL transaction refusing everything
           // but a rollback, and the rollback discards the SET LOCAL too.
