@@ -594,6 +594,27 @@ export class RelationMetadataResolver {
   }
 
   /**
+   * Each `@ManyToOne` and owning `@OneToOne` of `entity`, by relation
+   * property name, mapped to the join column it writes on the entity's table
+   * (`device` → `device_id`).
+   *
+   * Kept apart from {@link collectFkPropertyMappings}: a relation name in a
+   * `where` or `select` means the related row, not its key, so only the
+   * places that name key columns — index declarations and conflict targets —
+   * take it as the join column.
+   */
+  collectRelationJoinColumns<T>(entity: ClazzType<T>): Map<string, string> {
+    const map = new Map<string, string>();
+    for (const rel of this.resolveManyToOneMetadata(entity)) {
+      if (rel.joinColumn) map.set(rel.columnName, rel.joinColumn);
+    }
+    for (const rel of this.resolveOneToOneMetadata(entity)) {
+      if (rel.joinColumn) map.set(rel.propertyKey, rel.joinColumn);
+    }
+    return map;
+  }
+
+  /**
    * Finalizes the joinTable information for a ManyToMany relation.
    * For the owning side (joinTable present), returns it as-is; for the inverse side (mappedBy),
    * fetches joinTable from the owning side.

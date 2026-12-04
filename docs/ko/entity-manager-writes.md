@@ -656,7 +656,7 @@ ON DUPLICATE KEY UPDATE `name` = VALUES(`name`), `lastLoginAt` = VALUES(`lastLog
 세 번째 인자로 넘기는 충돌 컬럼은 기본 키이거나 고유 제약 조건이 걸려 있어야 합니다. 그렇지 않으면 데이터베이스가 쿼리를 거부합니다. PostgreSQL에서는 `there is no unique or exclusion constraint matching the ON CONFLICT specification` 에러가 납니다.
 :::
 
-엔티티의 속성 키도 컬럼도 아닌 이름은 쿼리를 보내기 전에 `InvalidQueryError`(`ORM_INVALID_QUERY`)로 거부합니다. 에러 메시지에는 가장 가까운 컬럼이 나옵니다. 예전에는 적은 이름이 그대로 데이터베이스까지 전달됐습니다. 그래서 `SnakeNamingStrategy`에서 속성 이름 `userEmail`을 쓰면 드라이버의 알 수 없는 컬럼 에러로 실패했습니다. MySQL은 SQL 문에 충돌 대상을 적지 않으므로 오타가 있어도 그냥 넘어갔습니다.
+충돌 대상에 `@ManyToOne`이나 소유 측 `@OneToOne` 관계를 적을 때는 외래 키 섀도 속성 이름(`deviceId`)을 써도 되고 관계 속성 이름(`device`)을 써도 됩니다. 두 이름 모두 [`@UniqueIndex`](./entities#복합-고유-인덱스-uniqueindex)에서처럼 조인 컬럼을 가리킵니다. 엔티티의 속성 키도 컬럼도 아닌 이름은 쿼리를 보내기 전에 `InvalidQueryError`(`ORM_INVALID_QUERY`)로 거부합니다. 에러 메시지에는 가장 가까운 컬럼이 나옵니다. 예전에는 적은 이름이 그대로 데이터베이스까지 전달됐습니다. 그래서 `SnakeNamingStrategy`에서 속성 이름 `userEmail`을 쓰면 드라이버의 알 수 없는 컬럼 에러로 실패했습니다. MySQL은 SQL 문에 충돌 대상을 적지 않으므로 오타가 있어도 그냥 넘어갔습니다.
 
 ### MySQL과 MariaDB의 고유 키 검사
 

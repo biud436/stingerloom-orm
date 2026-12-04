@@ -82,6 +82,7 @@ import {
 } from "./entity-access";
 import { restoreOnRollback } from "./rollback-restore";
 import { refuseDowngradedInsertErrors } from "./ignoredInsertErrors";
+import { withRelationJoinColumns } from "../PropertyColumnMap";
 import { renderDefaultValue } from "../../dialects/columnDefault";
 
 /**
@@ -2697,11 +2698,12 @@ export class WriteExecutor {
   /** The DB column a property maps to, falling back to the property name. */
   /**
    * The DB columns a conflict target names. An entry is a property key — a
-   * `@Column` property or a `@ManyToOne` / `@OneToOne` FK shadow property,
-   * mapped through the NamingStrategy as the payload's keys are — or the DB
-   * column itself. A name that is neither throws `InvalidQueryError` with
-   * the closest column; it used to reach the database verbatim, or on MySQL,
-   * whose statement names no target, to be ignored.
+   * `@Column` property, a `@ManyToOne` / `@OneToOne` FK shadow property or
+   * the relation property itself, mapped through the NamingStrategy as the
+   * payload's keys are — or the DB column itself. A name that is neither
+   * throws `InvalidQueryError` with the closest column; it used to reach the
+   * database verbatim, or on MySQL, whose statement names no target, to be
+   * ignored.
    */
   private conflictColumnNames<T>(
     entity: ClazzType<T>,
@@ -2709,7 +2711,7 @@ export class WriteExecutor {
     names: readonly string[],
     clause: IdentifierClause,
   ): string[] {
-    const propertyToColumn = this.ctx.buildPropertyToColumnMap(metadata);
+    const propertyToColumn = this.keyColumnMap(entity, metadata);
     const scope = buildColumnNameScope({
       entityName: entity.name,
       columns: metadata.columns,
@@ -2720,6 +2722,22 @@ export class WriteExecutor {
       assertKnownColumn(name, clause, scope);
       return propertyToColumn.get(name) ?? name;
     });
+  }
+
+  /**
+   * The names a conflict target or a `@UniqueIndex` may use for a column:
+   * the property map, plus each `@ManyToOne` / owning `@OneToOne` relation
+   * name for its join column.
+   */
+  private keyColumnMap<T>(
+    entity: ClazzType<T>,
+    metadata: EntityScannerMetadata,
+  ): Map<string, string> {
+    return withRelationJoinColumns(
+      this.ctx.buildPropertyToColumnMap(metadata),
+      entity,
+      this.resolver,
+    );
   }
 
   private columnNameForProperty(
@@ -4951,7 +4969,7 @@ export class WriteExecutor {
     const keys = declaredUniqueKeys(
       entity,
       metadata.columns,
-      this.ctx.buildPropertyToColumnMap(metadata),
+      this.keyColumnMap(entity, metadata),
       this.resolver.resolveOneToOneMetadata(entity),
     );
     const key = uniqueKeyOutsideTarget(keys, plan.conflictNames, written);
