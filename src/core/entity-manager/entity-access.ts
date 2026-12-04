@@ -65,6 +65,8 @@ export type DriverRow = Record<string, unknown>;
 export interface DriverOkPacket {
   insertId?: number;
   affectedRows?: number;
+  /** How many warnings the statement raised (mysql2's name for the count). */
+  warningStatus?: number;
 }
 
 /** The `better-sqlite3` `RunResult` fields the write paths read. */

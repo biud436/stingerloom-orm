@@ -673,6 +673,17 @@ await em.upsert(Member, { slug: "b", email: "x@example.com", name: "second" }, [
 
 The ORM keeps each database's behaviour. On MySQL and MariaDB, `upsert()`, `batchUpsert()` and `insertIgnore()` log a warning once per entity class when the row writes a unique key the conflict target does not cover. The keys checked are the ones the entity declares: the primary key and each `@UniqueIndex`. A key that contains the whole conflict target is not reported, because it can only collide where the target does.
 
+### INSERT IGNORE skips only a duplicate key
+
+MySQL and MariaDB have no `DO NOTHING`, so `insertIgnore()`, `createInsertBuilder().doNothing()` and `attachRelation()` (with `ignoreExisting`, the default) send `INSERT IGNORE` there. `INSERT IGNORE` turns every error in the statement into a warning, not only the duplicate key, in strict SQL mode too. A NULL in a NOT NULL column is stored as the column's implicit default, an over-long value is cut, and a row whose foreign key points nowhere is dropped.
+
+The ORM reads the statement's warnings and refuses the write when one is anything but a duplicate key, so these rows fail as they do on PostgreSQL and SQLite:
+
+- A foreign key that points nowhere throws `ForeignKeyViolationError` (`ORM_FK_VIOLATION`).
+- Any other warning throws an `OrmError` with code `ORM_INVALID_QUERY`, with the server's `errno` and `sqlMessage` on `cause`.
+
+A statement without warnings sends nothing more; one with warnings is followed by a `SHOW WARNINGS`. Inside a transaction you opened, the rollback is yours: a row the server already stored with an altered value stays until that transaction rolls back.
+
 ### MySQL 8.0.19+: the proposed row through a row alias
 
 The MySQL SQL on this page is what MariaDB and MySQL before 8.0.19 receive: the conflict branch reads each proposed value with `VALUES(col)`. MySQL 8.0.20 deprecated that function in favour of a row alias, so on MySQL 8.0.19 and later the same upsert declares one and reads through it:
@@ -958,7 +969,7 @@ await em.createInsertBuilder(AuditLog)
   .execute();
 ```
 
-On MySQL this becomes `INSERT IGNORE`, which downgrades **every** error in the statement to a warning, not just the duplicate key. That is the same tradeoff `insertIgnore()` already makes.
+On MySQL this becomes `INSERT IGNORE`. A row that would go through only because an error other than the duplicate key became a warning is refused, as [INSERT IGNORE skips only a duplicate key](#insert-ignore-skips-only-a-duplicate-key) describes.
 
 ### Filtering the update -- doUpdateWhere()
 

@@ -9,6 +9,7 @@ import { EntityNotFoundError } from "../../errors/EntityNotFoundError";
 import { TransactionSessionManager } from "../../dialects/TransactionSessionManager";
 import { bindParam, resultRows } from "./entity-access";
 import { callSiteOr } from "./call-site";
+import { refuseDowngradedInsertErrors } from "./ignoredInsertErrors";
 
 /**
  * Executes @ManyToMany relationship management (join-table attach/detach) for
@@ -94,6 +95,9 @@ export class RelationExecutor {
         )
       : sql`INSERT INTO ${raw(tableName)} (${raw(ownerCol)}, ${raw(relatedCol)}) VALUES (${ownerId as any}, ${relatedId as any})`;
     const queryResult: any = await session.query(insertSql);
+    if (ignoreExisting && this.ctx.isMySqlFamily()) {
+      await refuseDowngradedInsertErrors(session, queryResult, site);
+    }
     const affected = this.ctx.isMySqlFamily()
       ? (queryResult?.results?.affectedRows ?? 0)
       : (queryResult?.rowCount ?? 0);
