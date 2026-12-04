@@ -16,7 +16,11 @@ export type RelationColumnOption = {
   type?: ColumnType;
   /** Nullable flag. Defaults to true. */
   nullable?: boolean;
-  /** Referenced column on the target table. Defaults to the target PK. */
+  /**
+   * Referenced column on the target table. Defaults to the target PK.
+   * `@ManyToOne` only: `register()` rejects a `@OneToOne` naming any column
+   * but the target's primary key, which a one-to-one always references.
+   */
   referencedColumn?: string;
 };
 

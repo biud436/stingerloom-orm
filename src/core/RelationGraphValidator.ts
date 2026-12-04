@@ -10,6 +10,7 @@ import type { RelationMetadataResolver } from "./RelationMetadataResolver";
 import { isInEntityScope } from "./entity-manager/entity-scope";
 import { ENTITY_TOKEN } from "../decorators/Entity";
 import type { ManyToManyMetadata } from "../decorators/ManyToMany";
+import { RELATION_COLUMN_TOKEN, type RelationColumnMetadata } from "../decorators/RelationColumn";
 
 type RelationKind = "ManyToOne" | "OneToMany" | "ManyToMany" | "OneToOne";
 
@@ -30,6 +31,9 @@ type RelationKind = "ManyToOne" | "OneToMany" | "ManyToMany" | "OneToOne";
  * - a `@ManyToOne` `references` / `referencedColumn` names a column of the
  *   target — otherwise the constraint names a column that does not exist
  *   and the writers and loaders fall back to the primary key;
+ * - a `@OneToOne` names no `referencedColumn` other than the target's
+ *   primary key — every path references that key, so another column would
+ *   be ignored;
  * - with `createsForeignKeys` (synchronize builds the schema), a relation's
  *   foreign key constraint points at a single column — a composite primary
  *   key needs `referencedColumn`, or the constraint references part of the
@@ -114,13 +118,16 @@ function checkEntity(
     if (target && !rel.joinColumn && rel.inverseSide) {
       checkInverseSide(at, rel.inverseSide, target, resolver, problems);
     }
+    const referenced = relationColumnReference(rel.target ?? entity, rel.propertyKey);
+    if (target && referenced !== undefined) {
+      checkOneToOneReference(at, referenced, target, resolver, problems);
+    }
     if (
       target &&
       rel.joinColumn &&
-      !(rel as { references?: string }).references &&
       declaresForeignKey(rel as { option?: { createForeignKeyConstraints?: boolean } })
     ) {
-      checkSingleColumnKey(at, target, resolver, problems, true);
+      checkSingleColumnKey(at, target, resolver, problems, false);
     }
   }
 
@@ -358,6 +365,49 @@ function checkReferencedColumn(
   problems.add(
     `${at} references "${references}", which is not a column of ${target.name}.` +
       (suggestion ? ` Did you mean "${suggestion}"?` : ` Its columns: ${names.join(", ")}.`),
+  );
+}
+
+/** The `referencedColumn` a `@RelationColumn` on `propertyKey` names, if any. */
+function relationColumnReference(
+  declaring: ClazzType<any>,
+  propertyKey: string,
+): string | undefined {
+  const relationColumns: RelationColumnMetadata[] =
+    Reflect.getMetadata(RELATION_COLUMN_TOKEN, declaring) ??
+    Reflect.getMetadata(RELATION_COLUMN_TOKEN, declaring.prototype) ??
+    [];
+  return relationColumns.find((rc) => rc.propertyKey === propertyKey)?.referencedColumn;
+}
+
+/**
+ * A `@OneToOne` references the primary key of its target: the schema, the
+ * writers and the loaders all pair its join column with that key. A
+ * `@RelationColumn({ referencedColumn })` naming any other column used to be
+ * ignored on every path — the constraint, the key `save()` wrote and the
+ * row the loaders found all used the primary key — so it is refused here.
+ * Naming the target's own single-column primary key changes nothing and is
+ * accepted.
+ */
+function checkOneToOneReference(
+  at: string,
+  referenced: string,
+  target: ClazzType<any>,
+  resolver: RelationMetadataResolver,
+  problems: Set<string>,
+): void {
+  const columns = resolver.resolveEntityMetadata(target)?.columns ?? [];
+  const keyColumns = columns.filter((c) => c.options?.primary);
+  if (
+    keyColumns.length === 1 &&
+    (keyColumns[0].name === referenced || keyColumns[0].propertyKey === referenced)
+  ) {
+    return;
+  }
+  problems.add(
+    `${at} names @RelationColumn({ referencedColumn: "${referenced}" }), which @OneToOne does not support: ` +
+      `the relation always references the primary key of ${target.name}. ` +
+      `Remove referencedColumn, or declare the relation as @ManyToOne with referencedColumn and add a @UniqueIndex over its join column.`,
   );
 }
 

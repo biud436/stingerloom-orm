@@ -241,7 +241,7 @@ author!: User;
 | `name` | `string` | `{propertyName}Id` | DB의 외래 키 컬럼 이름 |
 | `type` | `ColumnType` | 대상 기본 키 타입 | 외래 키 컬럼 타입(예: `"int"`, `"bigint"`, `"uuid"`) |
 | `nullable` | `boolean` | `true` | 외래 키 컬럼의 NULL 허용 여부 |
-| `referencedColumn` | `string` | 대상 기본 키 | 대상 엔티티에서 참조할 컬럼 |
+| `referencedColumn` | `string` | 대상 기본 키 | 대상 엔티티에서 참조할 컬럼(`@ManyToOne` 전용) |
 
 @Column과 병행 사용: `post.authorId = 5`처럼 외래 키 값에 직접 접근해야 하면 `@Column`과 `@RelationColumn`을 같은 이름으로 선언합니다. DDL에는 컬럼이 중복으로 생기지 않습니다.
 
@@ -327,9 +327,12 @@ owner!: Owner;
 
 참조 대상 컬럼은 고유해야 합니다. 데이터베이스가 제약 조건에 고유성을 요구하기 때문입니다. 또 to-one 관계는 한 행으로 정해져야 하기 때문입니다. `@OneToMany` 쪽을 cascade로 저장할 때는 저장하는 부모 객체에 참조 컬럼 값이 들어 있어야 합니다.
 
+`referencedColumn`은 `@ManyToOne`에 적용됩니다. `@OneToOne`은 항상 대상의 기본 키를 참조합니다. 그래서 `@OneToOne`의 `referencedColumn`이 기본 키가 아닌 컬럼을 가리키면 `register()`가 그 관계를 `SCHEMA_ERROR`로 거부합니다. 이전 버전은 모든 경로에서 이 옵션을 무시했습니다. 기본 키가 아닌 컬럼으로 One-to-One 관계를 맺으려면 `referencedColumn`을 지정한 `@ManyToOne`을 선언합니다. 그리고 `@UniqueIndex`로 그 조인 컬럼에 고유 인덱스를 생성합니다.
+
 > 복합 기본 키: 복합 기본 키는 둘 이상의 속성에 `@PrimaryColumn()`을 붙인 키입니다. 그런데 외래 키 컬럼은 컬럼 하나만 참조합니다. 그래서 대상 엔티티에 복합 기본 키가 있고 `synchronize`가 스키마를 만드는 경우에는 아래 규칙을 따라야 합니다.
 >
-> - `@ManyToOne`과 소유 측 `@OneToOne`은 `referencedColumn`으로 대상의 고유 컬럼을 지정하거나 `createForeignKeyConstraints: false`를 설정해야 합니다.
+> - `@ManyToOne`은 `referencedColumn`으로 대상의 고유 컬럼을 지정하거나 `createForeignKeyConstraints: false`를 설정해야 합니다.
+> - 소유 측 `@OneToOne`은 `createForeignKeyConstraints: false`를 설정해야 합니다.
 > - `@ManyToMany`는 그 엔티티를 어느 쪽에도 쓰지 못합니다.
 >
 > 이런 관계가 있으면 `register()`가 `SCHEMA_ERROR`로 거부합니다. 에러에는 관계 이름과 키 컬럼 이름이 담깁니다. `migrate:generate`도 마이그레이션 파일을 쓰기 전에 같은 방식으로 거부합니다.
