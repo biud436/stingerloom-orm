@@ -57,6 +57,10 @@ await em.register({
 });
 ```
 
+MariaDB 서버에는 `type: "mariadb"`를 지정합니다. `type: "mysql"`이면 서버가 MariaDB여도 ORM은 MySQL을 기준으로 동작합니다. 그래서 `uuid` 컬럼은 `CHAR(36)`으로 생성됩니다. 그리고 MySQL에는 `INSERT ... RETURNING`이 없으므로 `insertManyAndReturn()`은 `ORM_UNSUPPORTED_DATABASE`를 던집니다.
+
+ORM은 연결할 때 서버 버전으로 MariaDB인지 확인합니다. MariaDB이면 이 내용을 경고 로그로 남깁니다. 이 경고는 서버 버전마다 한 번만 남습니다. ORM이 `type`을 자동으로 바꾸지는 않습니다. `type`을 `"mariadb"`로 바꾸면 기존 스키마가 바뀌기 때문입니다. `synchronize`는 `MODIFY COLUMN`으로 `uuid` 컬럼을 `CHAR(36)`에서 MariaDB의 `UUID` 타입으로 변경합니다.
+
 ### SQLite
 
 ```typescript

@@ -59,6 +59,8 @@ await em.register({
 });
 ```
 
+Use `type: "mariadb"` for a MariaDB server. With `type: "mysql"`, the ORM uses MySQL's feature set even when the server is MariaDB: `uuid` columns are created as `CHAR(36)`, and `insertManyAndReturn()` throws `ORM_UNSUPPORTED_DATABASE` because MySQL has no `INSERT ... RETURNING`. When the server's version says MariaDB, the connection logs a warning about this once per server version. The ORM does not switch the type for you: on an existing schema, `synchronize` with `type: "mariadb"` changes `uuid` columns from `CHAR(36)` to MariaDB's `UUID` type with `MODIFY COLUMN`.
+
 ### SQLite
 
 ```typescript
