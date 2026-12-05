@@ -112,6 +112,16 @@ export class MySqlConnector extends IConnector {
             (message) => this.logger.warn(message),
             "MySQL",
           );
+
+      const serverVersion = this._dbVersion.raw;
+      if (
+        options.type === "mysql" &&
+        DbVersion.isMariaDb(serverVersion) &&
+        !warnedMariaDbAsMySql.has(serverVersion)
+      ) {
+        warnedMariaDbAsMySql.add(serverVersion);
+        this.logger.warn(mariaDbDeclaredAsMySqlWarning(serverVersion));
+      }
     } catch (e: unknown) {
       if (e instanceof OrmError) throw e;
       throw new OrmError(
@@ -425,4 +435,29 @@ export class MySqlConnector extends IConnector {
       });
     });
   }
+}
+
+/**
+ * Server versions already warned about: every connection to the same server
+ * (named connections, per-tenant databases, the migration CLI) would repeat
+ * the same warning.
+ */
+const warnedMariaDbAsMySql = new Set<string>();
+
+/**
+ * The warning a connection with `type: "mysql"` logs, once per server
+ * version, when the server turns out to be MariaDB. The driver then resolves its features from the MySQL
+ * table, which leaves the MariaDB-only ones off. Switching the type is not
+ * done for the user: on an existing schema, `synchronize` would then change
+ * `uuid` columns.
+ *
+ * @internal Package-internal — not a public API.
+ */
+export function mariaDbDeclaredAsMySqlWarning(serverVersion: string): string {
+  return (
+    `The server is MariaDB (${serverVersion}) but the connection declares type: "mysql", ` +
+    `so the ORM uses MySQL's feature set: uuid columns are CHAR(36) and insertManyAndReturn() is unsupported. ` +
+    `Set type: "mariadb" to use MariaDB's features. ` +
+    `On an existing schema, synchronize then changes uuid columns to MariaDB's UUID type.`
+  );
 }
