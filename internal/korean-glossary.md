@@ -131,6 +131,8 @@
 | event | 이벤트 | | |
 | listener | 리스너 | 청취자 | |
 | global listener | 전역 리스너 | global listener | |
+| importer | 임포터 | 가져오기 도구 | 다른 형식의 스키마에서 엔티티 파일을 생성하던 도구입니다. 4.0에서 제거한 Prisma 스키마 임포터를 가리킬 때 씁니다. |
+| introspection | 인트로스펙션 | 내부 검사 | 데이터베이스에서 스키마 정보를 조회하는 일입니다. `stingerloom introspect`는 그 결과로 엔티티 파일을 생성합니다. 동사는 "인트로스펙션합니다"로 씁니다. |
 | created at | 생성 일시 | 생성 시각, 처음 넣은 시각 | |
 | updated at | 수정 일시 | 수정 시각, 갱신 시각 | |
 | deleted at | 삭제 일시 | 삭제 시각 | |

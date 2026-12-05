@@ -4,7 +4,7 @@
 
 A TypeScript ORM that supports PostgreSQL, MySQL, and SQLite. It supports multi-tenancy through a **layered metadata system** modeled on Docker OverlayFS.
 
-- **Package:** `@stingerloom/orm` (v3.0.0)
+- **Package:** `@stingerloom/orm` (v4.0.0)
 - **Package manager:** pnpm
 - **npm:** https://www.npmjs.com/package/@stingerloom/orm
 - **Entry points:** `dist/index.js` (CJS) / `dist/esm/index.js` (ESM) / `dist/index.d.ts`
@@ -53,8 +53,8 @@ A TypeScript ORM that supports PostgreSQL, MySQL, and SQLite. It supports multi-
 │   ├── utils/                  # Logger, ReflectManager, uuid-v7, camelToSnakeCase, etc.
 │   └── errors/                 # OrmError, OrmErrorCode + 16 custom error classes
 ├── __tests__/
-│   ├── unit/                   # 359 unit test files (6,866 tests)
-│   └── integration/            # 311 integration test files (197 in sqlite/; requires INTEGRATION_TEST=true)
+│   ├── unit/                   # 375 unit test files (7,115 tests)
+│   └── integration/            # 340 integration test files (216 in sqlite/; requires INTEGRATION_TEST=true)
 ├── examples/
 │   ├── nestjs-cats/            # Basic NestJS example (CRUD, EntitySubscriber, cursor pagination)
 │   ├── nestjs-blog/            # NestJS blog example (M2M, soft delete, upsert, 57 e2e tests)
@@ -64,8 +64,8 @@ A TypeScript ORM that supports PostgreSQL, MySQL, and SQLite. It supports multi-
 │   ├── nestjs-todo-sqlite/     # NestJS SQLite example
 │   └── vanilla-todo-sqlite/    # Non-NestJS code-first script example (defineEntity, SQLite in-memory)
 ├── mcp/                        # MCP server (direct MySQL/PostgreSQL access)
-├── docs/                       # English docs (52 files)
-│   └── ko/                     # Korean docs (52 files)
+├── docs/                       # English docs (53 files)
+│   └── ko/                     # Korean docs (53 files)
 ├── .claude/agents/             # Specialist agent definitions (5)
 ├── dist/                       # Build output (gitignored)
 ├── package.json
@@ -242,14 +242,14 @@ pnpm start          # start the NestJS server
 ## Test Layout
 
 ### Unit Tests (`__tests__/unit/`)
-359 files, 6,866 tests (as of 2026-11-13, 0 failures)
+375 files, 7,115 tests (as of 2026-12-05, 0 failures)
 
 ### Integration Tests (`__tests__/integration/`)
-311 files (as of 2026-11-13, requires `INTEGRATION_TEST=true`)
+340 files (as of 2026-12-05, requires `INTEGRATION_TEST=true`)
 - MySQL/PostgreSQL dual-driver: `crud-basic`, `relations-one-to-many`, `soft-delete`, `aggregate`, `batch-operations`, `lifecycle-hooks`, `one-to-one`, `many-to-many`, `schema-generator`, `entity-subscriber`, `upsert`, `complex-queries`
 - PostgreSQL only: `postgres-driver.test.ts`, `postgres-driver-ddl.test.ts`, `multi-tenancy-postgres.test.ts`
 - MySQL only: `mysql-driver-ddl.test.ts`
-- SQLite (in-memory): 197 files in `sqlite/`, 1,959 tests (crud, relations, DDL, transactions, soft-delete, batch, hooks, queries, etc.)
+- SQLite (in-memory): 216 files in `sqlite/`, 2,139 tests (crud, relations, DDL, transactions, soft-delete, batch, hooks, queries, etc.)
 - `snake-naming-strategy.test.ts` — NamingStrategy integration tests
 
 ### e2e Tests (`examples/`)
@@ -331,7 +331,7 @@ pnpm start          # start the NestJS server
 - distinct, DISTINCT ON (PostgreSQL)
 - validate() / validateArray() result validation hooks
 - Dual CJS/ESM build
-- English docs (52 pages) + Korean docs (52 pages)
+- English docs (53 pages) + Korean docs (53 pages)
 - SQL injection audit completed for all drivers
 - WriteBuffer first-level cache (a PK findOne skips the database on an Identity Map hit)
 - 14 SelectQueryBuilder productivity methods (when, pipe, whereHas, whereInSubquery, applyScope, etc.)
@@ -349,9 +349,13 @@ pnpm start          # start the NestJS server
 - find() result type inference (`FindResult` — select and relation select narrow the return type)
 - defineRow() / em.query(shape) typed reads of unmapped tables
 - createInsertBuilder (INSERT … SELECT, executeAndReturn) + query result cache
+- Connection failure reporting (`onConnectionError`, `retry.onRetry`, `ORM_CONNECTION_LOST` / `ORM_TRANSACTION_OUTCOME_UNKNOWN`)
+- Typed constraint violations (`UniqueConstraintViolationError`, `ForeignKeyViolationError`)
+- `type: "decimal"` with `decimalMode`
+- MigrationRunner / MigrationCli `"error"` listeners
 
-### Current Stability (main during v3.0.0 prep, as of 2026-11-01)
-- **Tests:** 0 failures — 6,866 unit + 1,959 SQLite integration (2026-11-13) + 777 on real PostgreSQL / 629 on real MariaDB (verified 2026-10-03; MySQL runs against the remote MariaDB at 192.168.35.227:3306) + 19 stress + temporal TZ matrix 88×4 zones
+### Current Stability (main during v4.0.0 prep, as of 2026-12-05)
+- **Tests:** 0 failures — 7,115 unit + 2,139 SQLite integration (2026-12-05) + 777 on real PostgreSQL / 629 on real MariaDB (verified 2026-10-03; MySQL runs against the remote MariaDB at 192.168.35.227:3306) + 19 stress + temporal TZ matrix 88×4 zones
 - **Examples:** 7 projects (nestjs-cats, nestjs-blog, nestjs-linear-clone, nestjs-multitenant, nestjs-todo, nestjs-todo-sqlite, vanilla-todo-sqlite) — every NestJS example is on NestJS 11, type check passes 7/7 (verified 2026-11-01; prisma-import-demo removed 2026-11-08)
 - **Security:** SQL injection vulnerabilities fixed, all drivers audited
 - **Isolation:** cross-tenant metadata leaks blocked, AsyncLocalStorage concurrency safety in place
