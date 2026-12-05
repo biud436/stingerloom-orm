@@ -24,10 +24,18 @@ export enum OrmErrorCode {
    * @deprecated The ORM never reports this code: it belongs to the deprecated
    * {@link TransactionError}, which nothing throws. A rollback that fails is
    * {@link OrmErrorCode.TRANSACTION_ROLLBACK_FAILED}; a COMMIT that fails
-   * rejects with its own error.
+   * rejects with its own error, or with
+   * {@link OrmErrorCode.TRANSACTION_OUTCOME_UNKNOWN} when the connection is
+   * lost while it runs.
    */
   TRANSACTION_FAILED = "ORM_TRANSACTION_FAILED",
   TRANSACTION_ROLLBACK_FAILED = "ORM_TRANSACTION_ROLLBACK_FAILED",
+  /**
+   * The connection was lost after COMMIT was sent and before its reply
+   * arrived. The server may or may not have committed the transaction; the
+   * driver error is `cause`.
+   */
+  TRANSACTION_OUTCOME_UNKNOWN = "ORM_TRANSACTION_OUTCOME_UNKNOWN",
 
   // Locking
   ADVISORY_LOCK_FAILED = "ORM_ADVISORY_LOCK_FAILED",

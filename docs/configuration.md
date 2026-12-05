@@ -319,7 +319,7 @@ await em.register({
 
 The error is an `OrmError` with code `ORM_CONNECTION_LOST`; `cause` is the driver error. Each lost connection is reported once. Without the option, the ORM logs the error as a warning.
 
-There is nothing to repair in the callback. The pool has already discarded the connection and opens a new one for the next query. A transaction that was using the connection fails with `ORM_CONNECTION_LOST`, thrown to its caller. Nothing it wrote was committed, so it can run again. The replica pools of the connection report to the same callback. Every other connection, a named one or a per-tenant database, takes the option in its own options.
+There is nothing to repair in the callback. The pool has already discarded the connection and opens a new one for the next query. A transaction that was using the connection fails with `ORM_CONNECTION_LOST`, thrown to its caller. Nothing it wrote was committed, so it can run again. A transaction whose connection is lost while its COMMIT runs fails with `ORM_TRANSACTION_OUTCOME_UNKNOWN` instead, because it may have committed ([Errors](./api-reference.md#errors)). The replica pools of the connection report to the same callback. Every other connection, a named one or a per-tenant database, takes the option in its own options.
 
 What does not come here: an error of a statement is thrown to the caller of that statement, and a connection that `register()` or a query cannot open is thrown as `ORM_CONNECTION_FAILED`.
 

@@ -1207,7 +1207,7 @@ try {
 }
 ```
 
-`cause`에는 `ORM_CONNECTION_FAILED`, `ORM_SCHEMA_SYNC_FAILED`, `ORM_QUERY_TIMEOUT`, `ORM_UNIQUE_VIOLATION`, `ORM_FK_VIOLATION` 뒤의 드라이버 에러가 담깁니다. `ORM_TRANSACTION_ROLLBACK_FAILED`와 트랜잭션이 던진 `ORM_CONNECTION_LOST`의 `cause`에는 트랜잭션을 실패시킨 에러가 담깁니다. 그래서 `cause`에 담긴 에러의 필드도 그대로 남아 있습니다. `(e.cause as { code?: string }).code`는 `"ECONNREFUSED"`, `"28P01"` 같은 PostgreSQL SQLSTATE, `"ER_BAD_DB_ERROR"` 같은 MySQL 코드 가운데 하나입니다. 어떤 실패가 `register()`를 실패시키는지는 [실패한 시도로 치는 경우](./configuration.md#실패한-시도로-치는-경우)에 있습니다.
+`cause`에는 `ORM_CONNECTION_FAILED`, `ORM_SCHEMA_SYNC_FAILED`, `ORM_QUERY_TIMEOUT`, `ORM_UNIQUE_VIOLATION`, `ORM_FK_VIOLATION`, `ORM_TRANSACTION_OUTCOME_UNKNOWN` 뒤의 드라이버 에러가 담깁니다. `ORM_TRANSACTION_ROLLBACK_FAILED`와 트랜잭션이 던진 `ORM_CONNECTION_LOST`의 `cause`에는 트랜잭션을 실패시킨 에러가 담깁니다. 그래서 `cause`에 담긴 에러의 필드도 그대로 남아 있습니다. `(e.cause as { code?: string }).code`는 `"ECONNREFUSED"`, `"28P01"` 같은 PostgreSQL SQLSTATE, `"ER_BAD_DB_ERROR"` 같은 MySQL 코드 가운데 하나입니다. 어떤 실패가 `register()`를 실패시키는지는 [실패한 시도로 치는 경우](./configuration.md#실패한-시도로-치는-경우)에 있습니다.
 
 | Error | 코드 | 던지는 경우 |
 |-------|------|-------------|
@@ -1234,6 +1234,10 @@ try {
 `ORM_CONNECTION_LOST`를 받는 경로는 두 가지입니다. 하나는 트랜잭션이 쓰던 연결을 서버가 닫은 경우입니다. 그 트랜잭션은 이 에러를 던집니다. 이때 `ROLLBACK`은 실패합니다. 하지만 서버가 이미 트랜잭션을 끝냈으므로 그 트랜잭션의 변경 사항은 커밋(commit)되지 않았습니다. 그래서 트랜잭션을 다시 실행하면 됩니다.
 
 다른 하나는 실행 중인 SQL 문이 없는 풀 연결을 서버가 닫은 경우입니다. 이때는 이 에러를 받을 호출자가 없습니다. 그래서 이 `OrmError`는 [`onConnectionError`](./configuration.md#시작-이후-끊긴-연결) 옵션으로 전달합니다. 옵션을 설정하지 않았으면 경고 로그로 남깁니다. 드라이버 에러는 `cause`에 담습니다.
+
+`ORM_TRANSACTION_OUTCOME_UNKNOWN`은 COMMIT을 보낸 뒤 응답을 받기 전에 연결이 끊겼다는 뜻입니다. 서버가 그 트랜잭션을 커밋했는지는 클라이언트가 알 수 없습니다. 그래서 트랜잭션을 다시 실행하면 변경 사항이 두 번 반영될 수 있습니다. 다시 실행하기 전에 변경 사항이 데이터베이스에 있는지 확인하세요. 여러 번 실행해도 변경 사항이 한 번만 반영되는 멱등(idempotent) 트랜잭션은 확인하지 않아도 됩니다. upsert로 쓰는 트랜잭션이나 같은 행을 두 번 삽입하면 고유 키 위반으로 실패하는 트랜잭션이 그런 경우입니다. 드라이버 에러는 `cause`에 담습니다.
+
+연결이 이미 끊겨서 드라이버가 COMMIT을 보내지 못한 경우는 다릅니다. 이때 트랜잭션은 커밋되지 않았습니다. 그래서 COMMIT 전에 연결이 끊긴 트랜잭션처럼 `ORM_CONNECTION_LOST`로 실패합니다.
 
 ### 제약 조건 위반
 
@@ -1294,6 +1298,7 @@ enum OrmErrorCode {
   // Transaction
   TRANSACTION_FAILED = "ORM_TRANSACTION_FAILED", // deprecated: 어디에서도 보고하지 않음
   TRANSACTION_ROLLBACK_FAILED = "ORM_TRANSACTION_ROLLBACK_FAILED",
+  TRANSACTION_OUTCOME_UNKNOWN = "ORM_TRANSACTION_OUTCOME_UNKNOWN",
   INVALID_SAVEPOINT_NAME = "ORM_INVALID_SAVEPOINT_NAME",
   // Locking
   ADVISORY_LOCK_FAILED = "ORM_ADVISORY_LOCK_FAILED",

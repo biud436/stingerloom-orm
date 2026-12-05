@@ -53,6 +53,55 @@ export function isConnectionLostError(error: unknown): boolean {
 }
 
 /**
+ * Whether `error` is a driver refusing to send a statement because its
+ * connection is already gone. The statement never reached the server.
+ *
+ * - pg: "Client has encountered a connection error and is not queryable",
+ *   "Client was closed and is not queryable"
+ * - mysql2: "Can't add new command when connection is in closed state"
+ */
+function isUnsentOnClosedConnection(error: unknown): boolean {
+  const message = (error as { message?: unknown } | null)?.message;
+  return (
+    typeof message === "string" &&
+    /is not queryable$|^Can't add new command when connection is in closed state/.test(message)
+  );
+}
+
+/**
+ * The error a COMMIT that failed rejects with.
+ *
+ * A COMMIT on a connection that was already gone was never sent. The server
+ * ends a transaction whose connection closes, so nothing it wrote was
+ * committed: that is `ORM_CONNECTION_LOST`, as for a lost connection before
+ * COMMIT. A COMMIT whose connection is lost after it was sent may or may not
+ * have committed before the server lost the connection, and the client
+ * cannot tell: that is `ORM_TRANSACTION_OUTCOME_UNKNOWN`. Running the
+ * transaction again could then write its changes twice. Any other error, a
+ * deferred constraint or a serialization failure, is returned as it is.
+ *
+ * @internal Package-internal — not a public API.
+ */
+export function commitFailure(commitError: unknown): unknown {
+  if (!isConnectionLostError(commitError)) return commitError;
+  const detail = commitError instanceof Error ? commitError.message : String(commitError);
+  if (isUnsentOnClosedConnection(commitError)) {
+    return new OrmError(
+      OrmErrorCode.CONNECTION_LOST,
+      `The transaction's connection was lost before COMMIT, so the transaction ended without committing: ${detail}`,
+      "Nothing the transaction wrote was committed. The pool opens a new connection for the next transaction",
+      { cause: commitError },
+    );
+  }
+  return new OrmError(
+    OrmErrorCode.TRANSACTION_OUTCOME_UNKNOWN,
+    `The connection was lost while COMMIT was running, so whether the transaction committed is unknown: ${detail}`,
+    "Check whether the transaction's changes are in the database before running it again",
+    { cause: commitError },
+  );
+}
+
+/**
  * The error a transaction fails with when its ROLLBACK fails too. The error
  * that failed the transaction is the `cause`, and the ROLLBACK's error is
  * `rollbackError`.

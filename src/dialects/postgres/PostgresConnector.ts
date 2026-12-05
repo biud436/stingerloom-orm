@@ -17,6 +17,7 @@ import { OrmErrorCode } from "../../errors/OrmErrorCode";
 import { DbVersion, detectDbVersion } from "../DbVersion";
 import { isValidPgIdentifier } from "./pgIdentifier";
 import { toConstraintViolation } from "../constraintViolation";
+import { commitFailure } from "../rollbackFailure";
 import { createConnectionErrorReporter } from "../connectionErrorReporter";
 
 /**
@@ -479,8 +480,9 @@ export class PostgresConnector extends IConnector {
         // Recovery ROLLBACK also failed — destructively release exactly once
         client.release(true);
       }
-      // A deferred constraint is checked at COMMIT.
-      throw toConstraintViolation(commitError);
+      // A deferred constraint is checked at COMMIT. A lost connection
+      // leaves the outcome unknown unless COMMIT was never sent.
+      throw toConstraintViolation(commitFailure(commitError));
     }
   }
 }
