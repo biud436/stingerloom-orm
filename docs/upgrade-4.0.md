@@ -1,0 +1,160 @@
+# Upgrading to 4.0
+
+4.0 reports failures as typed `OrmError`s instead of the driver's own errors, refuses relation declarations the schema cannot build, and closes paths that lost data in `save()` round trips and the write buffer. It also removes the Prisma schema importer. Most applications upgrade by changing the version number, then checking two places: error handlers that read driver error codes, and the first `synchronize` against an existing database.
+
+```bash
+pnpm add @stingerloom/orm@4
+```
+
+## Start here
+
+Three checks find nearly everything this page describes.
+
+1. Run the type checker and your test suite, with logging enabled. A declaration that 4.0 refuses fails `register()` with the reason, and the rest shows up as an exception or a warning.
+
+   ```bash
+   npx tsc --noEmit
+   ```
+
+2. Search your error handling for driver error codes and the codes 4.0 merged: `"23505"`, `"23503"`, `1062`, `1452`, `"ER_DUP_ENTRY"`, `"SQLITE_CONSTRAINT`, `"ORM_QUERY_ERROR"`, `"ORM_VALIDATION_ERROR"`, `instanceof Exception`. [Errors](#errors) says what each one becomes.
+
+3. Before the first boot with `synchronize` against an existing database, see what it would change:
+
+   ```typescript
+   await em.register({ /* ... */, synchronize: "dry-run" });
+   ```
+
+   It logs the DDL without running it. Expect changes for `double` columns, the join column of each owning `@OneToOne`, and MySQL / MariaDB `ENUM` value lists ([Schema changes](#schema-changes-the-first-synchronize-applies)).
+
+## The Prisma schema importer is removed
+
+The `@stingerloom/orm/prisma-import` subpath, the `stingerloom-prisma-import` CLI, the importer's classes and types that the package root re-exported, `OrmErrorCode.PRISMA_PARSE_ERROR` and the optional peer dependency `@mrleebo/prisma-ast` are gone.
+
+To generate entities from a Prisma schema, apply the schema to a database and read it back:
+
+```bash
+npx prisma db push
+npx stingerloom introspect
+```
+
+Entity files the importer already wrote keep working: they import only decorators and types the package still exports.
+
+## Errors
+
+### Constraint violations are `OrmError`s
+
+A duplicate key fails with `UniqueConstraintViolationError` (`ORM_UNIQUE_VIOLATION`) and a broken foreign key with `ForeignKeyViolationError` (`ORM_FK_VIOLATION`), on every database and from every write path, raw `em.query()` and a deferred constraint checked at COMMIT included. The driver's error is `cause`, so a handler that read the driver's code reads it one level down:
+
+```typescript
+// 3.x
+if (e.code === "23505" || e.errno === 1062) { /* duplicate */ }
+
+// 4.0
+if (e instanceof UniqueConstraintViolationError) { /* duplicate */ }
+// or, to keep the driver's code:
+if ((e.cause as { code?: string })?.code === "23505") { /* duplicate */ }
+```
+
+Both errors also carry `constraint`, `table` and, for a unique key, `columns`, where the database reports them. NOT NULL and CHECK violations still arrive as the driver's errors.
+
+### Connection errors are `OrmError`s
+
+`DatabaseConnectionFailedError` and `NotSupportedDatabaseTypeError` extended `Exception`, so `e instanceof OrmError` was false and they had no `code`. They are `OrmError`s now, with `ORM_CONNECTION_FAILED` / `ORM_UNSUPPORTED_DATABASE`, and `e instanceof Exception` is false for both. A query run before `register()` throws `DatabaseNotConnectedError` (`ORM_NOT_CONNECTED`) instead of a wrapped connection failure.
+
+`register()` also opens one connection now. Against a server that is down, a wrong password or a database that does not exist, it throws `ORM_CONNECTION_FAILED` with the driver's error as `cause`, and `retry` retries it. In 3.x it succeeded, and the first query failed instead.
+
+### One code per error concept
+
+| 3.x code | 4.0 code | Thrown for |
+| --- | --- | --- |
+| `ORM_QUERY_ERROR` | `ORM_INVALID_QUERY` | An `em.query(shape)` result without a declared column, a failed `getRawMany()` coercion, an invalid ORDER BY direction, a write whose rows cannot be read back |
+| `ORM_VALIDATION_ERROR` | `ORM_SCHEMA_ERROR` | A `@ComputedColumn` builder the ORM cannot render, an invalid `@FullTextIndex` language, a null byte in an enum value or another DDL literal |
+| `ORM_VALIDATION_FAILED` | `ORM_INVALID_CONFIG` | A `replication` option without `master` or `slaves` |
+
+`ORM_VALIDATION_FAILED` now comes only from `ValidationError`. `OrmErrorCode.QUERY_ERROR` and `OrmErrorCode.VALIDATION_ERROR` remain as deprecated aliases with the canonical values, so a comparison against the enum member keeps matching; a comparison against the old string does not.
+
+About sixty places in the expression helpers, the write buffer and other public helpers threw a bare `Error`. Each one now throws an `OrmError` with a code.
+
+### A lost connection in a transaction
+
+| What happened | 3.x | 4.0 |
+| --- | --- | --- |
+| The server closed the connection while the transaction ran | `ORM_TRANSACTION_ROLLBACK_FAILED` ("Transaction failed and rollback also failed") | `ORM_CONNECTION_LOST`. Nothing was committed; run the transaction again |
+| The connection was already gone when COMMIT was due | The driver's error | `ORM_CONNECTION_LOST`, as above |
+| The connection was lost after COMMIT was sent, before its reply | The driver's error | `ORM_TRANSACTION_OUTCOME_UNKNOWN`. The server may have committed; check before running the transaction again |
+
+In both new cases the error that failed the transaction is `cause`. A `@Transactional` method whose ROLLBACK fails reports the same codes instead of throwing the ROLLBACK's error. See [Errors](./api-reference.md#errors) and [troubleshooting](./troubleshooting.md#a-transaction-failed-with-orm-transaction-outcome-unknown).
+
+## Schema changes the first synchronize applies
+
+### `double` is a floating-point column
+
+`type: "double"` created `DECIMAL(10, 2)` on MySQL / MariaDB and `NUMERIC(10, 2)` on PostgreSQL, so it rounded to two decimal places there and read back as a string, while SQLite stored `REAL`. It is now `DOUBLE` / `DOUBLE PRECISION` / `REAL` everywhere and reads as a `number`.
+
+An existing column declared `double` now differs from the entity. `synchronize: true` converts it, and the conversion counts as a narrowing change, so `failOnDestructiveChange: true` refuses it. To keep an exact column, declare what it already is:
+
+```typescript
+@Column({ type: "decimal", precision: 10, scale: 2 })
+price!: number;
+```
+
+`precision` / `scale` on a `double` column now fail at `register()` and in `migrate:generate` with `ORM_INVALID_CONFIG`.
+
+### The owning side of a `@OneToOne` gets a unique index
+
+The join column of an owning `@OneToOne` was a plain foreign key, so two owners could point at one row, and the inverse side held whichever row was read last. `synchronize` and a generated migration now create `uq_<table>_<column>` on it, and a second owner fails with `ORM_UNIQUE_VIOLATION`. NULL join columns do not count.
+
+`synchronize` adds the index to existing tables too. Where rows already share a related row it cannot: it logs the error under `continueOnError` (the default), or stops the boot without it. Clean the duplicates up first, or declare `unique: false` on the `@OneToOne` to leave the index out:
+
+```typescript
+@OneToOne(() => Profile, { unique: false })
+```
+
+### MySQL / MariaDB `ENUM` value lists are synchronized
+
+The schema diff compared only the type name, so values added to, removed from or reordered in `enumValues` never reached the column. `synchronize: true` now applies the new list with `MODIFY COLUMN`, `"safe"` skips it like other ALTERs, and a removed value counts as a narrowing change for `failOnDestructiveChange`. `migrate:generate` writes the same change.
+
+## Things that now throw
+
+Each of these was previously a silent wrong answer, or a failure far from its cause.
+
+| What you write | 3.x | 4.0 |
+| --- | --- | --- |
+| `WriteBuffer.flush()` with a `@ManyToOne` / owning `@OneToOne` set to a new instance that is neither persisted in the buffer nor saved | Wrote the foreign key as NULL | `InvalidQueryError`, rolled back, queue kept. Persist the related instance and flush again |
+| `@RelationColumn({ referencedColumn })` on a `@OneToOne`, naming a column other than the target's primary key | Ignored: every path used the primary key | `ORM_SCHEMA_ERROR` at `register()`. Use a `@ManyToOne` with `referencedColumn` and a `@UniqueIndex` on its join column |
+| `references` / `referencedColumn` on a `@ManyToOne` naming no column of the target | Written into the constraint as it was | `ORM_SCHEMA_ERROR` at `register()`. A property name resolves to its column |
+| A `@ManyToOne` / owning `@OneToOne` to an entity with a composite primary key, without `referencedColumn` | A foreign key to the first key column, then `foreign key mismatch` on every write | `ORM_SCHEMA_ERROR` at `register()` |
+| Two `@ManyToMany` relations naming one `joinTable.name` with different columns | The second used the first one's table | `ORM_SCHEMA_ERROR` at `register()` naming both |
+| `@Entity({ name })` on a child of a `SINGLE_TABLE` root, with a name other than the root's table | Every read and write failed with "no such table" | `ORM_SCHEMA_ERROR` at declaration |
+| `createQueryBuilder().where(5)`, `.where(new Date())`, `.where(undefined)`, a string given to `createUpdateBuilder().where()` | Read every row, no row, or updated nothing | `InvalidQueryError` naming the call |
+| An unknown name in the conflict columns of `upsert()`, `insertIgnore()`, `batchUpsert()`, `createInsertBuilder().onConflict()` | The driver's unknown-column error, or nothing on MySQL | `InvalidQueryError` with the closest name. Property keys and FK shadow properties map to their columns |
+| `SelectQueryBuilder.hint()` with text containing `*/` | Ended the comment, and the rest ran as SQL | `InvalidQueryError` |
+| `insertIgnore()`, `createInsertBuilder().doNothing()` or `attachRelation()` on MySQL / MariaDB with a row the server would change or drop (a NULL in a NOT NULL column, a value that is too long, a broken foreign key) | Stored the changed value, or dropped the row and reported `affected: 0` | `ForeignKeyViolationError` for a foreign key; `ORM_INVALID_QUERY` with the server's `errno` and `sqlMessage` on `cause` otherwise. A duplicate key is still skipped |
+| `REQUIRES_NEW` inside a transaction on SQLite | Rolled the outer transaction back and committed the rest of its work statement by statement | `ORM_UNSUPPORTED_OPERATION` before BEGIN; the outer transaction is unchanged |
+
+## Things that return different results
+
+### A to-one relation a read did not load is left off
+
+A read with `relations` set every other `@ManyToOne` / owning `@OneToOne` of the entities it joined to `null`, which claimed there was no related row. Saving the entity as read then cleared its foreign key: `find(Comment, { relations: ["post"] })`, an edit and a `save()` wrote `author_id = NULL`. Such a relation is now left off the entity (`undefined`), as reads without `relations` already did. A relation the read loaded and found no row for is still `null`.
+
+Code that tested an unloaded relation with `=== null` needs `== null`, or should load the relation.
+
+### Transactions on SQLite take turns
+
+SQLite has one connection. Overlapping transactions on it used to interleave, so two concurrent `save()` calls could each report a failure while part of their rows stayed in the table. A transaction the ORM opens now waits until the open one ends, and reads and writes outside it wait the same way. Waiting work fails with `ORM_CONNECTION_FAILED` after `pool.acquireTimeoutMs` (30 seconds by default).
+
+A transaction that awaits work running outside it, such as a promise another request created, holds the connection that work waits for, so both wait until the timeout. Do that work inside the callback or after the transaction ([Transactions on SQLite](./transactions.md#transactions-on-sqlite)).
+
+### Smaller differences
+
+- `explain()` plans the statement `find()` runs, joins and inheritance included, instead of a statement of its own.
+- `batchUpsert()` rows that state different columns are written as `upsert()` writes them, so a column a row leaves out is no longer overwritten with NULL.
+- A row of a multi-row INSERT that leaves out a column other rows set gets the column's default, not NULL.
+- `save()` with an assigned or composite key updates an existing row and inserts a new one, instead of choosing by how the key is generated.
+- `@UniqueIndex`, `@Index` and conflict targets accept a relation's property name and use its join column.
+- On MySQL / MariaDB, `upsert()`, `batchUpsert()` and `insertIgnore()` log a warning once per entity when another unique key can decide the conflict.
+- The write buffer writes the foreign key of a `@ManyToOne` / owning `@OneToOne`, runs the entity's lifecycle hooks on flush, and checks the tenant of both rows before it links a `@ManyToMany` collection.
+- A `type: "mysql"` connection to a MariaDB server logs a warning once per server version. It keeps MySQL's feature set; declare `type: "mariadb"` for MariaDB ([MySQL / MariaDB](./configuration.md#mysql-mariadb)).
+
+The [changelog](https://github.com/biud436/stingerloom-orm/blob/main/CHANGELOG.md) has the full list, with the reason for each change.

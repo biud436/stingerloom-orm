@@ -8,6 +8,10 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
 
 ## [Unreleased]
 
+## [4.0.0] — 2026-12-05
+
+A major release. Failures that reached the caller as the driver's own errors are typed `OrmError`s, relation declarations the schema cannot build are refused at `register()`, and paths that lost data in `save()` round trips and the write buffer are closed. The breaking changes are listed in the [4.0 upgrade guide](https://biud436.github.io/stingerloom-orm/upgrade-4.0). The short version: the Prisma schema importer is removed, unique and foreign key violations are `UniqueConstraintViolationError` / `ForeignKeyViolationError`, connection errors are `OrmError`s and `register()` fails when it cannot connect, each error concept has one code, a lost connection in a transaction reports `ORM_CONNECTION_LOST` or `ORM_TRANSACTION_OUTCOME_UNKNOWN`, `double` is a floating-point column, the owning side of a `@OneToOne` gets a unique index, and MySQL / MariaDB `insertIgnore()` skips only a duplicate key.
+
 ### Removed
 
 - **BREAKING: the Prisma schema importer is removed.** Gone with it:

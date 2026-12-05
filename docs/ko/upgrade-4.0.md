@@ -1,0 +1,173 @@
+# 4.0 업그레이드
+
+4.0에서 바뀐 것은 크게 세 가지입니다. 첫째, 드라이버 에러를 그대로 던지던 곳에서 이제 코드가 있는 `OrmError`를 던집니다. 둘째, 스키마로 만들 수 없는 관계 선언은 `register()`에서 거부합니다. 셋째, 조회한 엔티티를 그대로 `save()`할 때와 쓰기 버퍼에서 데이터가 사라지던 경로를 막았습니다. 그리고 Prisma 스키마 임포터(importer)를 제거했습니다.
+
+대부분의 애플리케이션은 버전을 올린 뒤 두 곳만 확인하면 됩니다. 하나는 드라이버 에러 코드를 읽는 에러 처리 코드입니다. 다른 하나는 기존 데이터베이스에서 처음 실행하는 `synchronize`입니다.
+
+```bash
+pnpm add @stingerloom/orm@4
+```
+
+## 업그레이드 전 점검
+
+아래 세 가지를 확인하면 손볼 곳이 거의 다 나옵니다.
+
+1. 타입 검사를 실행합니다. 그리고 로깅을 켜고 테스트를 실행합니다. 4.0이 거부하는 선언이 있으면 `register()`가 그 이유를 담은 에러로 실패합니다. 나머지는 실행 중의 에러나 경고로 나타납니다.
+
+   ```bash
+   npx tsc --noEmit
+   ```
+
+2. 에러 처리 코드에서 드라이버 에러 코드와 4.0에서 합친 코드를 찾습니다. 찾을 문자열은 `"23505"`, `"23503"`, `1062`, `1452`, `"ER_DUP_ENTRY"`, `"SQLITE_CONSTRAINT`, `"ORM_QUERY_ERROR"`, `"ORM_VALIDATION_ERROR"`, `instanceof Exception`입니다. 각각 무엇으로 바뀌는지는 [에러](#에러)에 있습니다.
+
+3. 기존 데이터베이스에 `synchronize`로 처음 부팅하기 전에 바뀔 내용을 확인합니다.
+
+   ```typescript
+   await em.register({ /* ... */, synchronize: "dry-run" });
+   ```
+
+   `"dry-run"`은 DDL을 실행하지 않고 로그로만 남깁니다. `double` 컬럼, 소유 측 `@OneToOne`의 조인 컬럼, MySQL과 MariaDB의 `ENUM` 값 목록에서 변경이 나올 수 있습니다. 자세한 내용은 [첫 synchronize가 적용하는 스키마 변경](#첫-synchronize가-적용하는-스키마-변경)에 있습니다.
+
+## Prisma 스키마 임포터 제거
+
+다음이 모두 사라졌습니다.
+
+- `@stingerloom/orm/prisma-import` 서브패스와 `stingerloom-prisma-import` CLI
+- 패키지 루트가 다시 내보내던 임포터의 클래스와 타입
+- `OrmErrorCode.PRISMA_PARSE_ERROR`
+- 선택적 peer 의존성 `@mrleebo/prisma-ast`
+
+Prisma 스키마에서 엔티티를 생성하려면 스키마를 데이터베이스에 적용한 뒤 그 데이터베이스를 인트로스펙션합니다.
+
+```bash
+npx prisma db push
+npx stingerloom introspect
+```
+
+임포터가 이미 생성한 엔티티 파일은 그대로 동작합니다. 그 파일은 패키지가 계속 내보내는 데코레이터와 타입만 가져다 쓰기 때문입니다.
+
+## 에러
+
+### `OrmError`가 된 제약 조건 위반
+
+중복 키는 `UniqueConstraintViolationError`로 실패합니다. 코드는 `ORM_UNIQUE_VIOLATION`입니다. 외래 키 위반은 `ForeignKeyViolationError`로 실패하고 코드는 `ORM_FK_VIOLATION`입니다. 모든 데이터베이스와 모든 쓰기 경로에서 같습니다. raw `em.query()`와 COMMIT 시점에 검사하는 지연(deferred) 제약 조건도 마찬가지입니다.
+
+드라이버 에러는 `cause`에 들어 있습니다. 그래서 드라이버 코드를 확인하던 코드는 `e.cause`에서 같은 값을 찾으면 됩니다.
+
+```typescript
+// 3.x
+if (e.code === "23505" || e.errno === 1062) { /* 중복 */ }
+
+// 4.0
+if (e instanceof UniqueConstraintViolationError) { /* 중복 */ }
+// 드라이버 코드를 계속 쓰려면
+if ((e.cause as { code?: string })?.code === "23505") { /* 중복 */ }
+```
+
+두 에러에는 데이터베이스가 알려 주는 `constraint`와 `table`도 담깁니다. 고유 키 위반에는 `columns`도 담깁니다. NOT NULL 위반과 CHECK 위반은 예전처럼 드라이버 에러로 전달됩니다.
+
+### `OrmError`가 된 연결 에러
+
+`DatabaseConnectionFailedError`와 `NotSupportedDatabaseTypeError`는 `Exception`을 상속했습니다. 그래서 `e instanceof OrmError`가 false였고 `code`도 없었습니다. 이제 두 클래스는 `OrmError`이고 코드는 각각 `ORM_CONNECTION_FAILED`와 `ORM_UNSUPPORTED_DATABASE`입니다. 반면 `e instanceof Exception`은 false입니다.
+
+`register()` 전에 실행한 쿼리의 에러도 바뀌었습니다. 예전에는 `DatabaseNotConnectedError`를 `DatabaseConnectionFailedError`로 감싸서 던졌습니다. 이제는 감싸지 않고 그대로 던집니다. 코드는 `ORM_NOT_CONNECTED`입니다.
+
+`register()`는 이제 연결 하나를 직접 엽니다. 서버가 꺼져 있거나 비밀번호가 틀렸거나 데이터베이스가 없으면 `ORM_CONNECTION_FAILED`를 던집니다. `retry`를 설정했으면 먼저 재시도합니다. 에러의 `cause`에는 드라이버 에러가 들어 있습니다. 3.x에서는 `register()`가 성공했고 첫 쿼리가 대신 실패했습니다.
+
+### 에러 코드 통합
+
+같은 종류의 에러가 코드 두 개로 나뉘어 있던 것을 하나로 합쳤습니다.
+
+| 3.x 코드 | 4.0 코드 | 해당하는 에러 |
+| --- | --- | --- |
+| `ORM_QUERY_ERROR` | `ORM_INVALID_QUERY` | 선언한 컬럼이 없는 `em.query(shape)` 결과, 실패한 `getRawMany()` 변환, 잘못된 ORDER BY 방향, 다시 조회할 수 없는 쓰기 결과 |
+| `ORM_VALIDATION_ERROR` | `ORM_SCHEMA_ERROR` | ORM이 렌더링하지 못하는 `@ComputedColumn` 빌더, 잘못된 `@FullTextIndex` 언어, enum 값이나 다른 DDL 리터럴의 null 바이트 |
+| `ORM_VALIDATION_FAILED` | `ORM_INVALID_CONFIG` | `master`나 `slaves`가 없는 `replication` 옵션 |
+
+이제 `ORM_VALIDATION_FAILED`는 `ValidationError`에서만 나옵니다. `OrmErrorCode.QUERY_ERROR`와 `OrmErrorCode.VALIDATION_ERROR`는 deprecated 별칭으로 남아 있고 값은 새 코드와 같습니다. 그래서 enum 멤버와 비교하는 코드는 계속 동작합니다. 하지만 옛 문자열과 비교하는 코드는 동작하지 않습니다.
+
+표현식 헬퍼, 쓰기 버퍼, 그 밖의 공개 헬퍼에서 코드가 없는 일반 `Error`를 던지던 곳이 60곳쯤 있었습니다. 이제 모두 코드가 있는 `OrmError`를 던집니다.
+
+### 트랜잭션 중 연결 유실
+
+| 상황 | 3.x | 4.0 |
+| --- | --- | --- |
+| 트랜잭션 실행 중에 서버가 연결을 닫음 | `ORM_TRANSACTION_ROLLBACK_FAILED` | `ORM_CONNECTION_LOST`. 커밋된 것이 없으므로 다시 실행하면 됩니다 |
+| COMMIT을 보낼 때 이미 연결이 끊겨 있음 | 드라이버 에러 | `ORM_CONNECTION_LOST`. 위와 같습니다 |
+| COMMIT을 보낸 뒤 응답을 받기 전에 연결이 끊김 | 드라이버 에러 | `ORM_TRANSACTION_OUTCOME_UNKNOWN`. 서버가 커밋했을 수도 있으므로 확인한 뒤 다시 실행합니다 |
+
+두 코드 모두 `cause`에는 트랜잭션을 실패시킨 에러가 들어 있습니다. `@Transactional` 메서드도 ROLLBACK이 실패하면 같은 코드로 보고합니다. 예전에는 ROLLBACK의 에러를 대신 던졌습니다. 자세한 내용은 [에러](./api-reference.md#에러)와 [문제 해결](./troubleshooting.md#orm-transaction-outcome-unknown으로-실패한-트랜잭션)에 있습니다.
+
+## 첫 synchronize가 적용하는 스키마 변경
+
+### 부동소수점 컬럼이 된 `double`
+
+`type: "double"`는 MySQL과 MariaDB에서 `DECIMAL(10, 2)`를 생성했습니다. PostgreSQL에서는 `NUMERIC(10, 2)`를 생성했습니다. 그래서 MySQL, MariaDB, PostgreSQL에서는 값이 소수점 둘째 자리로 반올림됐고 문자열로 조회됐습니다. 반면 SQLite는 `REAL`로 저장했습니다. 이제 `double`는 모든 데이터베이스에서 부동소수점 컬럼입니다. MySQL과 MariaDB는 `DOUBLE`, PostgreSQL은 `DOUBLE PRECISION`, SQLite는 `REAL`을 생성하고 값은 `number`로 조회됩니다.
+
+그래서 `double`로 선언한 기존 컬럼은 엔티티와 다른 것으로 판정됩니다. `synchronize: true`는 이 컬럼을 변환합니다. 이 변환은 좁히는 ALTER로 취급하므로 `failOnDestructiveChange: true`이면 거부합니다. 정확한 값을 저장하는 지금의 컬럼을 유지하려면 현재 모양대로 선언합니다.
+
+```typescript
+@Column({ type: "decimal", precision: 10, scale: 2 })
+price!: number;
+```
+
+`double` 컬럼에 `precision`이나 `scale`을 지정하면 `register()`와 `migrate:generate`가 `ORM_INVALID_CONFIG`로 실패합니다.
+
+### 고유 인덱스가 생기는 소유 측 `@OneToOne`
+
+소유 측 `@OneToOne`의 조인 컬럼은 평범한 외래 키였습니다. 그래서 소유 측의 두 행이 같은 행을 가리킬 수 있었습니다. 이때 역방향 측에는 마지막에 조회한 행이 들어갔습니다. 이제 `synchronize`와 생성한 마이그레이션은 이 컬럼에 `uq_<table>_<column>` 인덱스를 생성합니다. 같은 행을 가리키는 두 번째 행을 저장하면 `ORM_UNIQUE_VIOLATION`으로 실패합니다. NULL인 조인 컬럼은 중복으로 세지 않습니다.
+
+`synchronize`는 기존 테이블에도 인덱스를 추가합니다. 하지만 이미 여러 행이 같은 관련 행을 가리키고 있으면 인덱스를 생성할 수 없습니다. 이 경우 기본값인 `continueOnError`에서는 에러를 로그로 남깁니다. `continueOnError`를 끄면 부팅을 멈춥니다. 먼저 중복을 정리하세요. 인덱스를 생성하지 않으려면 `@OneToOne`에 `unique: false`를 지정합니다.
+
+```typescript
+@OneToOne(() => Profile, { unique: false })
+```
+
+### 동기화되는 MySQL과 MariaDB의 `ENUM` 값 목록
+
+예전에는 스키마 diff가 타입 이름만 비교했습니다. 그래서 `enumValues`에 값을 추가하거나 제거하거나 순서를 바꿔도 컬럼에 반영되지 않았습니다. 이제 `synchronize: true`는 `MODIFY COLUMN`으로 새 목록을 적용합니다. `"safe"`는 다른 ALTER처럼 이 변경을 건너뜁니다. 값을 제거하는 변경은 `failOnDestructiveChange`에서 좁히는 ALTER로 취급합니다. `migrate:generate`도 같은 변경을 마이그레이션에 씁니다.
+
+## 새로 에러를 던지는 경우
+
+아래는 모두 경고 없이 틀린 결과를 냈거나 원인과 먼 곳에서 실패하던 경우입니다.
+
+| 작성한 코드 | 3.x | 4.0 |
+| --- | --- | --- |
+| `@ManyToOne`이나 소유 측 `@OneToOne`에 새 인스턴스를 넣고 버퍼에 persist하지도 저장하지도 않은 채 `WriteBuffer.flush()` | 외래 키를 NULL로 저장 | `InvalidQueryError`와 롤백. 큐는 유지되므로 관련 인스턴스를 persist하고 다시 flush하면 됩니다 |
+| `@OneToOne`에 대상의 기본 키가 아닌 컬럼을 가리키는 `@RelationColumn({ referencedColumn })` | 무시하고 기본 키를 사용 | `register()`에서 `ORM_SCHEMA_ERROR`. `referencedColumn`을 지정한 `@ManyToOne`과 조인 컬럼의 `@UniqueIndex`를 대신 씁니다 |
+| 대상에 없는 컬럼을 가리키는 `@ManyToOne`의 `references`나 `referencedColumn` | 그 이름을 제약 조건에 그대로 씀 | `register()`에서 `ORM_SCHEMA_ERROR`. 속성 이름은 컬럼 이름으로 바꿔 해석합니다 |
+| 복합 기본 키 엔티티를 가리키면서 `referencedColumn`이 없는 `@ManyToOne`이나 소유 측 `@OneToOne` | 첫 번째 키 컬럼을 가리키는 외래 키를 생성한 뒤 모든 쓰기가 `foreign key mismatch`로 실패 | `register()`에서 `ORM_SCHEMA_ERROR` |
+| 같은 `joinTable.name`에 다른 컬럼을 선언한 `@ManyToMany` 두 개 | 두 번째 관계가 첫 번째 관계의 테이블을 사용 | `register()`에서 두 관계를 함께 알리는 `ORM_SCHEMA_ERROR` |
+| `SINGLE_TABLE` 루트의 서브클래스에 루트와 다른 테이블 이름을 준 `@Entity({ name })` | 모든 읽기와 쓰기가 "no such table"로 실패 | 선언 시점에 `ORM_SCHEMA_ERROR` |
+| `createQueryBuilder().where(5)`, `.where(new Date())`, `.where(undefined)`, `createUpdateBuilder().where()`에 넘긴 문자열 | 모든 행을 조회하거나 아무 행도 조회하지 않거나 아무것도 갱신하지 않음 | 메서드 이름을 알리는 `InvalidQueryError` |
+| `upsert()`, `insertIgnore()`, `batchUpsert()`, `createInsertBuilder().onConflict()`의 충돌 컬럼으로 지정한 존재하지 않는 이름 | 드라이버의 unknown column 에러. MySQL에서는 아무 반응 없음 | 가장 가까운 이름을 알리는 `InvalidQueryError`. 속성 키와 외래 키 섀도 속성은 컬럼 이름으로 바꿉니다 |
+| `*/`가 든 텍스트를 넘긴 `SelectQueryBuilder.hint()` | 주석이 끝나고 나머지가 SQL로 실행됨 | `InvalidQueryError` |
+| MySQL과 MariaDB에서 서버가 값을 바꾸거나 행을 버리는 `insertIgnore()`, `createInsertBuilder().doNothing()`, `attachRelation()`. NOT NULL 컬럼의 NULL, 너무 긴 값, 외래 키 위반이 이런 경우입니다 | 바뀐 값을 저장하거나 행을 버리고 `affected: 0`을 반환 | 외래 키 위반은 `ForeignKeyViolationError`. 그 밖에는 `ORM_INVALID_QUERY`이고 `cause`에 서버의 `errno`와 `sqlMessage`가 들어 있습니다. 중복 키는 예전처럼 건너뜁니다 |
+| SQLite에서 트랜잭션 안의 `REQUIRES_NEW` | 바깥 트랜잭션을 롤백하고 나머지 작업을 SQL 문 하나씩 커밋 | BEGIN 전에 `ORM_UNSUPPORTED_OPERATION`. 바깥 트랜잭션은 그대로입니다 |
+
+## 결과가 달라지는 경우
+
+### 엔티티에서 빠지는 로드하지 않은 단일 값 관계
+
+`relations`를 지정한 조회는 조인한 엔티티의 나머지 `@ManyToOne`과 소유 측 `@OneToOne`을 `null`로 채웠습니다. 이 `null`은 관련 행이 없다는 뜻이었습니다. 그래서 조회한 엔티티를 그대로 저장하면 외래 키가 NULL로 바뀌었습니다. 예를 들어 `find(Comment, { relations: ["post"] })`로 조회하고 고친 뒤 `save()`하면 `author_id`가 NULL이 됐습니다. 이제 로드하지 않은 관계는 엔티티에 넣지 않으므로 `undefined`입니다. `relations` 없는 조회는 원래 이렇게 동작했습니다. 로드했지만 관련 행이 없는 관계는 예전처럼 `null`입니다.
+
+로드하지 않은 관계를 `=== null`로 검사하던 코드는 `== null`로 바꾸거나 그 관계를 로드해야 합니다.
+
+### 차례로 대기하는 SQLite 트랜잭션
+
+SQLite는 연결이 하나뿐입니다. 예전에는 겹친 트랜잭션들이 이 연결에서 뒤섞여 실행됐습니다. 그래서 동시에 실행한 `save()` 두 개가 모두 실패를 보고했는데 일부 행은 테이블에 남는 일이 있었습니다. 이제 ORM이 여는 트랜잭션은 열려 있는 트랜잭션이 끝날 때까지 기다립니다. 트랜잭션 밖의 읽기와 쓰기도 마찬가지로 기다립니다. 기다리던 작업은 `pool.acquireTimeoutMs`가 지나면 `ORM_CONNECTION_FAILED`로 실패합니다. 기본값은 30초입니다.
+
+트랜잭션 안에서 트랜잭션 밖의 작업을 await하면 그 작업이 기다리는 연결을 트랜잭션이 쥐고 있게 됩니다. 그러면 양쪽이 제한 시간까지 기다립니다. 다른 요청이 만든 promise를 await하는 경우가 그런 예입니다. 트랜잭션 밖의 작업은 트랜잭션 콜백 안으로 옮기거나 트랜잭션이 끝난 뒤에 실행하세요. 자세한 내용은 [SQLite의 트랜잭션](./transactions.md#transactions-on-sqlite)에 있습니다.
+
+### 그 밖의 변경
+
+- `explain()`은 자체 SQL 문 대신 `find()`가 실행하는 SQL 문의 계획을 보여 줍니다. 조인과 상속도 반영합니다.
+- `batchUpsert()`에서 행마다 지정한 컬럼이 다르면 `upsert()`와 같은 방식으로 씁니다. 그래서 행에서 생략한 컬럼을 더 이상 NULL로 덮어쓰지 않습니다.
+- 여러 행을 삽입하는 INSERT에서 어떤 행만 생략한 컬럼에는 NULL 대신 컬럼의 기본값이 들어갑니다.
+- 키를 직접 지정하는 엔티티나 복합 기본 키 엔티티를 `save()`하면 ORM은 행이 있으면 갱신하고 없으면 삽입합니다. 예전에는 키를 생성하는 방식에 따라 갱신과 삽입을 골랐습니다.
+- `@UniqueIndex`, `@Index`, 충돌 대상에 관계의 속성 이름을 쓰면 그 관계의 조인 컬럼으로 해석합니다.
+- MySQL과 MariaDB에서 다른 고유 키가 충돌을 판정할 수 있으면 `upsert()`, `batchUpsert()`, `insertIgnore()`가 엔티티마다 한 번 경고를 남깁니다.
+- 쓰기 버퍼는 `@ManyToOne`과 소유 측 `@OneToOne`의 외래 키 값을 저장합니다. flush할 때 엔티티의 생명주기 훅도 실행합니다. 그리고 `@ManyToMany` 컬렉션을 연결하기 전에 양쪽 행의 테넌트를 확인합니다.
+- `type: "mysql"`로 MariaDB 서버에 연결하면 ORM이 서버 버전마다 한 번 경고를 남깁니다. 동작은 MySQL 기준 그대로입니다. 그래서 MariaDB에는 `type: "mariadb"`를 지정하세요. 자세한 내용은 [MySQL / MariaDB](./configuration.md#mysql-mariadb)에 있습니다.
+
+변경 사항 전체와 각각의 이유는 [변경 이력](https://github.com/biud436/stingerloom-orm/blob/main/CHANGELOG.md)에 있습니다.
