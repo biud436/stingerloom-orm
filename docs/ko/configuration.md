@@ -298,6 +298,27 @@ delay = backoffMs * 2^(attempt - 1)
 
 고정 지연 대신 지수 백오프를 쓰는 이유가 있습니다. DB가 짧은 네트워크 장애로 내려갔다면 500ms 뒤의 첫 재시도에서 빠르게 연결합니다. PostgreSQL이 크래시에서 복구하는 경우처럼 시작이 더 느리면 이후 시도가 충분한 여유를 줍니다. 그러면서도 서버에 연결 요청을 쏟아붓지 않습니다.
 
+### 재시도 알림
+
+실패한 시도 뒤에 다음 시도가 남아 있으면 ORM은 경고 로그를 남깁니다. 실패한 시도를 집계하거나 경고 로그 대신 자체 로거로 보내려면 `onRetry`를 넘깁니다.
+
+```typescript
+await em.register({
+  type: "postgres",
+  // ...
+  retry: {
+    maxAttempts: 5,
+    backoffMs: 500,
+    onRetry: ({ attempt, maxAttempts, delayMs, error }) => {
+      metrics.increment("db.connect_retry");
+      logger.warn(`Attempt ${attempt}/${maxAttempts} failed, retrying in ${delayMs}ms`, { cause: error.cause });
+    },
+  },
+});
+```
+
+`error`는 코드가 `ORM_CONNECTION_FAILED`인 `OrmError`입니다. `cause`에는 드라이버 에러가 들어 있습니다. 마지막 시도에서 `register()`가 던지는 에러와 모양이 같습니다([실패한 시도로 치는 경우](#실패한-시도로-치는-경우)). ORM은 다음 시도를 기다리기 전에 콜백을 호출합니다. 콜백을 지정하면 ORM은 그 시도의 경고 로그를 남기지 않습니다. 마지막 시도의 실패는 콜백으로 전달하지 않습니다. 그 에러는 `register()`가 던집니다. 콜백이 에러를 던지면 ORM은 그 에러를 로그로 남기고 재시도를 계속합니다.
+
 ---
 
 ## 시작 이후 끊긴 연결
