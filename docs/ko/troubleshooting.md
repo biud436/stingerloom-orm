@@ -45,7 +45,7 @@ ls ./mydb.sqlite
 WARN A pooled PostgreSQL connection was lost. terminating connection due to administrator command
 ```
 
-연결 풀이 보유하던 연결을 서버가 닫았다는 뜻입니다. 흔한 원인은 데이터베이스 재시작, 페일오버, 관리자의 세션 종료, 방화벽의 유휴 연결 차단입니다. 풀은 이미 그 연결을 버렸습니다. 그리고 다음 쿼리를 실행할 때 새 연결을 엽니다. 그래서 따로 복구할 것은 없습니다. 다만 그 연결에서 실행 중이던 트랜잭션은 `ORM_CONNECTION_LOST`로 실패합니다. 그 트랜잭션의 변경 사항은 커밋(commit)되지 않았습니다. 그래서 트랜잭션을 다시 실행하면 됩니다.
+연결 풀이 보유하던 연결을 서버가 닫았다는 뜻입니다. 흔한 원인은 데이터베이스 재시작, 페일오버, 관리자의 세션 종료, 방화벽의 유휴 연결 차단입니다. 풀은 이미 그 연결을 버렸습니다. 그리고 다음 쿼리를 실행할 때 새 연결을 엽니다. 그래서 따로 복구할 것은 없습니다. 다만 그 연결에서 실행 중이던 트랜잭션은 `ORM_CONNECTION_LOST`로 실패합니다. 그 트랜잭션의 변경 사항은 커밋(commit)되지 않았습니다. 그래서 트랜잭션을 다시 실행하면 됩니다. 하지만 COMMIT을 보낸 뒤 응답을 받기 전에 연결이 끊긴 경우는 다릅니다. 다음 절을 참고하세요.
 
 끊긴 연결을 직접 집계하거나 경고 로그 대신 자체 로거로 보내려면 `onConnectionError`를 넘깁니다([시작 이후 끊긴 연결](./configuration.md#시작-이후-끊긴-연결)).
 
@@ -60,6 +60,18 @@ await em.register({
 ```
 
 3.0.0 이하 버전은 PostgreSQL에서 이 에러를 처리하지 않았습니다. 에러는 uncaught exception으로 프로세스까지 올라갔고 애플리케이션이 종료됐습니다. 이때 메시지는 `terminating connection due to administrator command`나 `Connection terminated unexpectedly`였습니다. 끊긴 연결에서 실행 중이던 트랜잭션은 데이터베이스와 상관없이 `ORM_TRANSACTION_ROLLBACK_FAILED`로 실패했습니다. 에러 메시지는 `Transaction failed and rollback also failed`였습니다. 데이터베이스를 재시작할 때 프로세스도 함께 종료된다면 업그레이드하세요.
+
+### `ORM_TRANSACTION_OUTCOME_UNKNOWN`으로 실패한 트랜잭션
+
+```
+OrmError [ORM_TRANSACTION_OUTCOME_UNKNOWN]: The connection was lost while COMMIT was running, so whether the transaction committed is unknown: Connection terminated unexpectedly
+```
+
+COMMIT을 보낸 뒤 서버의 응답을 받기 전에 연결이 끊겼다는 뜻입니다. 서버는 연결을 잃기 전에 트랜잭션을 커밋했을 수도 있습니다. 반대로 커밋하지 않고 트랜잭션을 끝냈을 수도 있습니다. 클라이언트는 둘 중 어느 쪽인지 알 수 없습니다. 그래서 트랜잭션을 다시 실행하면 변경 사항이 두 번 반영될 수 있습니다.
+
+다시 실행하기 전에 트랜잭션이 쓴 행을 조회하세요. 그 행이 없을 때만 트랜잭션을 다시 실행합니다. 여러 번 실행해도 변경 사항이 한 번만 반영되는 멱등(idempotent) 트랜잭션은 이 조회 없이 다시 실행해도 됩니다. `upsert()`로 쓰는 트랜잭션이나 같은 행을 두 번 삽입하면 고유 키 위반으로 실패하는 트랜잭션이 그런 경우입니다. `error.cause`에는 드라이버 에러가 담깁니다.
+
+3.0.0 이하 버전은 이 경우 드라이버 에러를 그대로 던졌습니다. 이때 메시지는 `Connection lost: The server closed the connection.`이나 `Connection terminated unexpectedly`였습니다. 앞 절에서 설명한 것처럼 PostgreSQL에서는 드라이버 에러가 호출자에게 전달되기 전에 프로세스가 종료될 수도 있었습니다.
 
 ### 잘못된 설정 에러
 

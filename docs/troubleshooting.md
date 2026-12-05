@@ -45,7 +45,7 @@ ls ./mydb.sqlite
 WARN A pooled PostgreSQL connection was lost. terminating connection due to administrator command
 ```
 
-The server closed a connection the pool was holding: a restart, a failover, an administrator ending the session, or a firewall dropping an idle connection. The pool has already discarded it and opens a new one for the next query, so there is nothing to repair. A transaction that was running on that connection fails with `ORM_CONNECTION_LOST`. Nothing it wrote was committed; run it again.
+The server closed a connection the pool was holding: a restart, a failover, an administrator ending the session, or a firewall dropping an idle connection. The pool has already discarded it and opens a new one for the next query, so there is nothing to repair. A transaction that was running on that connection fails with `ORM_CONNECTION_LOST`. Nothing it wrote was committed; run it again. A connection lost while COMMIT runs is different: see the next section.
 
 To count these or send them to your own logger instead of the warning, pass `onConnectionError` ([Connections Lost After Startup](./configuration.md#connections-lost-after-startup)):
 
@@ -60,6 +60,18 @@ await em.register({
 ```
 
 Versions through 3.0.0 did not handle this error on PostgreSQL. It reached the process as an uncaught exception (`terminating connection due to administrator command`, `Connection terminated unexpectedly`) and ended the application. A transaction on the lost connection failed with `ORM_TRANSACTION_ROLLBACK_FAILED` ("Transaction failed and rollback also failed") on every database. If a database restart takes your process down, upgrade.
+
+### A transaction failed with `ORM_TRANSACTION_OUTCOME_UNKNOWN`
+
+```
+OrmError [ORM_TRANSACTION_OUTCOME_UNKNOWN]: The connection was lost while COMMIT was running, so whether the transaction committed is unknown: Connection terminated unexpectedly
+```
+
+The connection closed after COMMIT was sent and before the server answered. The server may have committed the transaction before it lost the connection, or it may have ended the transaction without committing. The client cannot tell which, so running the transaction again could apply its changes twice.
+
+Look before you retry: read back a row the transaction wrote, and run the transaction again only when it is not there. A transaction that is safe to repeat needs no check, for example one that writes with `upsert()` or that a unique key stops from inserting the same row twice. `error.cause` is the driver error.
+
+Versions through 3.0.0 rejected with the driver's error here (`Connection terminated unexpectedly`, `Connection lost: The server closed the connection.`). On PostgreSQL the lost connection could end the process first, as the previous section describes.
 
 ### Invalid configuration errors
 

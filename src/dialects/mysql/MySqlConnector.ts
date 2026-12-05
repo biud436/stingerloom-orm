@@ -16,6 +16,7 @@ import { OrmError } from "../../errors/OrmError";
 import { OrmErrorCode } from "../../errors/OrmErrorCode";
 import { DbVersion, detectDbVersion } from "../DbVersion";
 import { toConstraintViolation } from "../constraintViolation";
+import { commitFailure } from "../rollbackFailure";
 import { createConnectionErrorReporter } from "../connectionErrorReporter";
 export type AnyEntity = any;
 export type IDatabaseType = "mysql" | "mariadb" | "postgres" | "sqlite";
@@ -403,15 +404,18 @@ export class MySqlConnector extends IConnector {
 
       connection.commit((error) => {
         if (error) {
+          // A lost connection leaves the outcome unknown unless COMMIT was
+          // never sent.
+          const failure = commitFailure(error);
           connection.rollback((rollbackErr) => {
             if (rollbackErr) {
               // Both commit and rollback failed — destroy connection
               connection.destroy();
-              reject(error);
+              reject(failure);
               return;
             }
             connection.release();
-            reject(error);
+            reject(failure);
           });
           return;
         }
