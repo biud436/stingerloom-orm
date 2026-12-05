@@ -51,6 +51,7 @@ export {
   LoggingOptions,
   normalizeSynchronizePolicy,
   PoolOptions,
+  RetryAttemptFailure,
   RetryOptions,
   ServerDatabaseClientOptions,
   SqliteDatabaseClientOptions,

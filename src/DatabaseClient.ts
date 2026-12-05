@@ -5,7 +5,11 @@ import { DatabaseNotConnectedError } from "./errors/DatabaseNotConnectedError";
 import {
   DatabaseClientOptions,
   DEFAULT_RETRY_OPTIONS,
+  RetryAttemptFailure,
+  RetryOptions,
 } from "./core/DatabaseClientOptions";
+import { OrmError } from "./errors/OrmError";
+import { OrmErrorCode } from "./errors/OrmErrorCode";
 import { IConnector } from "./core/IConnector";
 import { NotSupportedDatabaseTypeError } from "./errors/NotSupportedDatabaseTypeError";
 import { Exception } from "./errors";
@@ -117,6 +121,9 @@ export class DatabaseClient {
   /**
    * Retries the connection with exponential backoff.
    * Actual delay: backoffMs * 2^(attempt-1).
+   *
+   * Each failed attempt that another attempt follows goes to
+   * `retry.onRetry`, or to a warning when there is none.
    */
   private async connectWithRetry(
     connector: IConnector,
@@ -125,6 +132,7 @@ export class DatabaseClient {
     const {
       maxAttempts = DEFAULT_RETRY_OPTIONS.maxAttempts,
       backoffMs = DEFAULT_RETRY_OPTIONS.backoffMs,
+      onRetry,
     } = options.retry!;
     let lastError: unknown;
 
@@ -136,9 +144,13 @@ export class DatabaseClient {
         lastError = error;
         if (attempt < maxAttempts) {
           const delay = backoffMs * Math.pow(2, attempt - 1);
-          this.logger.warn(
-            `Connection attempt ${attempt}/${maxAttempts} failed. Retrying in ${delay}ms...`,
-          );
+          if (onRetry) {
+            this.reportRetry(onRetry, { attempt, maxAttempts, delayMs: delay, error: asConnectionFailure(error) });
+          } else {
+            this.logger.warn(
+              `Connection attempt ${attempt}/${maxAttempts} failed. Retrying in ${delay}ms...`,
+            );
+          }
           await this.sleep(delay);
         }
       }
@@ -146,6 +158,19 @@ export class DatabaseClient {
 
     this.logger.error(`All ${maxAttempts} connection attempts failed.`);
     throw lastError;
+  }
+
+  private reportRetry(
+    onRetry: NonNullable<RetryOptions["onRetry"]>,
+    failure: RetryAttemptFailure,
+  ): void {
+    try {
+      onRetry(failure);
+    } catch (thrown) {
+      this.logger.error(
+        `retry.onRetry threw while handling attempt ${failure.attempt}/${failure.maxAttempts}: ${thrown instanceof Error ? thrown.message : String(thrown)}`,
+      );
+    }
   }
 
   private sleep(ms: number): Promise<void> {
@@ -232,4 +257,19 @@ export class DatabaseClient {
       this.connectionsType.delete(connName);
     }
   }
+}
+
+/**
+ * The error `retry.onRetry` receives. The connectors report a failed
+ * connect as `ORM_CONNECTION_FAILED` already; anything else is wrapped so
+ * the callback always gets an `OrmError`.
+ */
+function asConnectionFailure(error: unknown): OrmError {
+  if (error instanceof OrmError) return error;
+  return new OrmError(
+    OrmErrorCode.CONNECTION_FAILED,
+    `Failed to connect to the database. ${error instanceof Error ? error.message : String(error)}`,
+    undefined,
+    { cause: error },
+  );
 }

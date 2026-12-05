@@ -724,6 +724,14 @@ interface PoolOptions {
 interface RetryOptions {
   maxAttempts?: number; // Default: 3
   backoffMs?: number;   // Default: 1000
+  onRetry?: (failure: RetryAttemptFailure) => void; // Each failed attempt but the last
+}
+
+interface RetryAttemptFailure {
+  attempt: number;     // The attempt that failed, from 1
+  maxAttempts: number;
+  delayMs: number;     // Wait before the next attempt
+  error: OrmError;     // ORM_CONNECTION_FAILED; cause is the driver error
 }
 
 interface LoggingOptions {

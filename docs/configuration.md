@@ -300,6 +300,27 @@ The total maximum wait time before giving up is 500 + 1000 + 2000 + 4000 = **7.5
 
 Why exponential backoff instead of a fixed delay? If the database is down for a brief network hiccup, the first retry (500ms) catches it quickly. If it is a slower startup (like PostgreSQL recovering from a crash), later attempts give it enough breathing room without hammering the server with connection requests.
 
+### Reporting each retry
+
+Each failed attempt that another attempt follows is logged as a warning. To count them or send them to your own logger instead, pass `onRetry`:
+
+```typescript
+await em.register({
+  type: "postgres",
+  // ...
+  retry: {
+    maxAttempts: 5,
+    backoffMs: 500,
+    onRetry: ({ attempt, maxAttempts, delayMs, error }) => {
+      metrics.increment("db.connect_retry");
+      logger.warn(`Attempt ${attempt}/${maxAttempts} failed, retrying in ${delayMs}ms`, { cause: error.cause });
+    },
+  },
+});
+```
+
+`error` is the attempt's `OrmError` with code `ORM_CONNECTION_FAILED`, and its `cause` is the driver error, as in [What counts as a failed attempt](#what-counts-as-a-failed-attempt). The callback runs before the wait, and the ORM does not log its own warning for that attempt. The last attempt does not come here: `register()` throws its error. An error the callback throws is logged, and the retries go on.
+
 ---
 
 ## Connections Lost After Startup

@@ -656,6 +656,7 @@ const DATABASE_OPTION_RULES: ObjectShape = {
   retry: isObjectOf({
     maxAttempts: isPositiveInteger,
     backoffMs: isNonNegativeNumber,
+    onRetry: isFunction,
   }),
   replication: isObjectOf(
     {
@@ -943,10 +944,39 @@ export interface RetryOptions {
    * @default 1000
    */
   backoffMs?: number;
+
+  /**
+   * Called after each failed attempt that another attempt follows, before
+   * the wait. The last attempt's failure is not passed here: `register()`
+   * throws it. With this callback set, the ORM does not log the warning it
+   * otherwise logs for each failed attempt.
+   *
+   * An error the callback throws is logged, and the retries go on. The
+   * return value is ignored; a returned promise is not awaited.
+   */
+  onRetry?: (failure: RetryAttemptFailure) => void;
+}
+
+/** What `retry.onRetry` receives after a failed connection attempt. */
+export interface RetryAttemptFailure {
+  /** The attempt that failed, counting from 1. */
+  attempt: number;
+
+  /** The number of attempts `register()` makes before it gives up. */
+  maxAttempts: number;
+
+  /** How long the ORM waits before the next attempt, in milliseconds. */
+  delayMs: number;
+
+  /**
+   * Why the attempt failed: an `OrmError` with code `ORM_CONNECTION_FAILED`
+   * whose `cause` is the driver error.
+   */
+  error: OrmError;
 }
 
 /** Defaults for the `retry` fields a caller leaves out. */
-export const DEFAULT_RETRY_OPTIONS: Readonly<Required<RetryOptions>> = {
+export const DEFAULT_RETRY_OPTIONS: Readonly<Required<Omit<RetryOptions, "onRetry">>> = {
   maxAttempts: 3,
   backoffMs: 1000,
 };
