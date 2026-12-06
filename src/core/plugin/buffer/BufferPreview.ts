@@ -268,8 +268,8 @@ export interface BufferPluginOptions {
    */
   batchInsert?: boolean;
   /**
-   * Use batch UPDATE for multiple dirty entities of the same type.
-   * Builds CASE WHEN ... THEN ... END expressions per column.
+   * Write the dirty entities of one type with a single `saveMany()` call,
+   * which updates them in batched `CASE` statements with save()'s semantics.
    * @default false
    */
   batchUpdate?: boolean;

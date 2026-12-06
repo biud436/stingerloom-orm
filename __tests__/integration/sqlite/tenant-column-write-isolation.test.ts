@@ -741,17 +741,17 @@ describe("[Integration] SQLite: tenant_column write isolation", () => {
         );
         expect(loaded).toHaveLength(2);
 
-        // Two dirty instances of one class is exactly the shape that used to
-        // take the hand-built `UPDATE ... WHERE pk IN (...)` batch path.
+        // Two dirty instances of one class take the batched UPDATE of
+        // saveMany().
         loaded[0].amount = 901;
         loaded[1].amount = 902;
 
         const error = await errorOf(() =>
           MetadataContext.run("acme", () => buf.flush()),
         );
-        // The instances were hydrated under "globex", so the per-row save path
-        // the batch now defers to rejects them on the payload's tenant value
-        // before the UPDATE is even built.
+        // The instances were hydrated under "globex", so saveMany() rejects
+        // them on the payload's tenant value before the UPDATE is built, as
+        // save() does.
         expect(error?.code).toBe(OrmErrorCode.TENANT_MISMATCH);
 
         const rows = await allRows(buffered, "twi_order");

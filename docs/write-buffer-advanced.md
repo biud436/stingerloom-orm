@@ -268,7 +268,7 @@ Some groups still go through `save()` one row at a time: a single instance, a co
 
 ### Batch UPDATE — Multiple rows in one statement
 
-With `batchUpdate: true`, multiple dirty entities of the same type are updated in a single statement using `CASE WHEN`:
+With `batchUpdate: true`, the dirty instances of one entity type are written with one `saveMany()` call, which updates them in batched statements ([Updating existing rows](./entity-manager-writes.md#updating-existing-rows)):
 
 ```typescript
 const buf = em.buffer({ batchUpdate: true });
@@ -283,24 +283,20 @@ await buf.flush();
 
 **Without `batchUpdate`** (3 round-trips):
 ```sql
-UPDATE "user" SET "name" = $1 WHERE "id" = $2;
-UPDATE "user" SET "name" = $3 WHERE "id" = $4;
-UPDATE "user" SET "name" = $5 WHERE "id" = $6;
+UPDATE "user" SET "name" = $1, "email" = $2 WHERE "id" = $3 RETURNING *;
+UPDATE "user" SET "name" = $4, "email" = $5 WHERE "id" = $6 RETURNING *;
+UPDATE "user" SET "name" = $7, "email" = $8 WHERE "id" = $9 RETURNING *;
 ```
 
 **With `batchUpdate: true`** (1 round-trip):
 ```sql
 UPDATE "user" SET
-  "name" = CASE
-    WHEN "id" = $1 THEN $2
-    WHEN "id" = $3 THEN $4
-    WHEN "id" = $5 THEN $6
-    ELSE "name"
-  END
-WHERE "id" IN ($7, $8, $9)
+  "name"  = CASE "id" WHEN $1 THEN $2 WHEN $3 THEN $4 WHEN $5 THEN $6 ELSE "name" END,
+  "email" = CASE "id" WHEN $7 THEN $8 WHEN $9 THEN $10 WHEN $11 THEN $12 ELSE "email" END
+WHERE "id" IN ($13, $14, $15) RETURNING *
 ```
 
-The `CASE WHEN` expression maps each PK to its new value. The `ELSE "name"` clause ensures unmatched rows keep their original value (a safety net — the `WHERE IN` clause already limits the update).
+Each row gets what `save()` gives it: validation, lifecycle hooks, subscribers, column transformers, `@Version` and `@UpdateTimestamp`, and the tenant predicate. A stale version fails the flush with `OptimisticLockError` and rolls it back. A group of one instance, a composite key or a `JOINED` child is written one row at a time.
 
 ---
 
@@ -331,9 +327,9 @@ buf.onFlushEvent("postInsert", (event) => {
 | `preDelete` | Before each DELETE | `{ entity, criteria }` — `criteria` = WHERE conditions |
 | `postDelete` | After each DELETE | `{ entity, criteria }` |
 
-Events fire on the batch paths too: with `batchInsert` / `batchUpdate` enabled, each entity in a multi-row INSERT or CASE WHEN UPDATE still gets its own `preInsert`/`postInsert` or `preUpdate`/`postUpdate` pair. `preInsert`/`preUpdate` fire before the batch statement is built, so listener mutations are persisted — the same contract as the per-row path.
+Events fire on the batch paths too: with `batchInsert` / `batchUpdate` enabled, each entity in a multi-row INSERT or batched UPDATE still gets its own `preInsert`/`postInsert` or `preUpdate`/`postUpdate` pair. `preInsert`/`preUpdate` fire before the batch statement is built, so listener mutations are persisted — the same contract as the per-row path.
 
-Entity lifecycle hooks (`@BeforeInsert`, `@BeforeUpdate` and the rest, or defineEntity `hooks`) run whenever the flush writes through `save()` / `saveMany()`: every INSERT, and the UPDATE of a dirty instance unless `batchUpdate` combines it into a CASE WHEN statement, which runs no hooks. A hook runs on a copy that holds the instance's columns, so what it writes to a column is persisted and copied back to the instance, while anything else it sets on `this` stays on the copy.
+Entity lifecycle hooks (`@BeforeInsert`, `@BeforeUpdate` and the rest, or defineEntity `hooks`) run whenever the flush writes through `save()` / `saveMany()`: every INSERT and every UPDATE, `batchUpdate` included. A hook runs on a copy that holds the instance's columns, so what it writes to a column is persisted and copied back to the instance, while anything else it sets on `this` stays on the copy.
 
 ### Example: Audit logging
 
@@ -631,7 +627,7 @@ All options can be passed to `bufferPlugin()` (global defaults) or `em.buffer()`
 | `autoFlush` | `boolean` | `false` | Shorthand for `FlushMode.AUTO` |
 | `changeTracking` | `ChangeTrackingPolicy` | `DEFERRED_IMPLICIT` | When to dirty-check entities |
 | `batchInsert` | `boolean` | `false` | Combine multiple INSERTs of the same entity type into one multi-row statement |
-| `batchUpdate` | `boolean` | `false` | Combine multiple UPDATEs of the same entity type into one CASE WHEN statement |
+| `batchUpdate` | `boolean` | `false` | Write the dirty instances of one entity type with one `saveMany()`, in batched UPDATE statements |
 | `onFlush` | `(result) => void` | — | Callback after successful flush |
 | `logging` | `boolean` | `false` | Verbose lifecycle logging for debugging |
 | `maxIdentityMapSize` | `number` | unlimited | Cap the Identity Map; past it, the least recently used clean entries are evicted (dirty, new and removed entities never are) |

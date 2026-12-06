@@ -167,7 +167,7 @@ save(User, data)
 | | 있음 | 행이 있으면 `UPDATE`하고 없으면 넘긴 id로 `INSERT` |
 | `@PrimaryColumn()` (직접 지정 키, 복합 키) | 키 컬럼이 모두 있음 | 행이 있으면 `UPDATE`하고 없으면 `INSERT` |
 
-존재 확인에는 기본 키로 조회하는 `SELECT`가 한 번 더 실행됩니다. `saveMany()`도 행마다 같은 규칙을 따릅니다.
+존재 확인에는 기본 키로 조회하는 `SELECT`가 한 번 더 실행됩니다. `saveMany()`도 같은 규칙을 따릅니다. 다만 모든 항목에 키가 있는 배치는 `SELECT` 한 번으로 확인합니다.
 
 ### INSERT 예시
 

@@ -93,6 +93,25 @@ import { renderDefaultValue } from "../../dialects/columnDefault";
 const TPT_KEY_CHUNK = 1000;
 
 /**
+ * Bind parameters one batched UPDATE of saveMany() may carry, under every
+ * dialect's limit (SQLite 32,766, PostgreSQL and MySQL 65,535).
+ */
+const BATCH_UPDATE_PARAM_BUDGET = 30_000;
+/**
+ * Rows one batched UPDATE writes at most. Each row scans its column's
+ * `CASE` branches, so the statement's cost grows with the square of its rows.
+ */
+const BATCH_UPDATE_MAX_ROWS = 500;
+
+/**
+ * A key value as a Map key: an item may hold `5` where the database hands
+ * back `"5"` or `5n`.
+ */
+function batchKey(value: unknown): string {
+  return String(value);
+}
+
+/**
  * The tables a criteria write on a JOINED (table-per-type) hierarchy spans.
  * Its rows are split: the root table holds the shared key and every
  * inherited column, each subclass table the key and its own columns. The
@@ -192,6 +211,11 @@ interface UpdateSetPlan {
   appended: string[];
   /** DB column name of the @Version column, when the entity declares one. */
   versionColName: string | null;
+  /**
+   * The SET clauses of `updateMap` as column/value pairs, in the same order:
+   * the batched UPDATE of saveMany() combines them per column.
+   */
+  assignments: { column: string; value: unknown }[];
 }
 
 /**
@@ -524,35 +548,15 @@ export class WriteExecutor {
       this.cascadeHandler.cascadeSaveManyToOne(entity, item),
     );
 
-    const pkColumns = metadata.columns.filter(
-      (column: ColumnMetadata) => column.options?.primary,
-    );
-    const pk = pkColumns[0];
-
-    const hasAutoIncrementPk = pkColumns.some(
-      (col: ColumnMetadata) => col.options?.autoIncrement,
-    );
-    const itemFields = fieldsOf(item);
-    const primaryKeyValue = pk ? itemFields[this.ctx.propKey(pk)] : undefined;
-
-    const buildPkWhere = (pkValues?: DriverRow) => {
-      return pkColumns.map((col: ColumnMetadata) => {
-        const value = pkValues
-          ? pkValues[col.name]
-          : itemFields[this.ctx.propKey(col)];
-        return sql`${raw(this.ctx.wrap(col.name))} = ${bindParam(value)}`;
-      });
-    };
-
-    const buildPkFindWhere = (pkValues?: DriverRow): WhereClause<T> => {
-      const where: Record<string, unknown> = {};
-      for (const col of pkColumns) {
-        where[this.ctx.propKey(col)] = pkValues
-          ? pkValues[col.name]
-          : itemFields[this.ctx.propKey(col)];
-      }
-      return whereByProps<T>(where);
-    };
+    const op = this.saveOperation(entity, item, metadata, session);
+    const {
+      itemFields,
+      pkColumns,
+      hasAutoIncrementPk,
+      primaryKeyValue,
+      buildPkWhere,
+      buildPkFindWhere,
+    } = op;
 
     // INSERT or UPDATE. A key the database generates decides by its
     // presence: the caller cannot have one for a row that is not there. A key
@@ -576,20 +580,6 @@ export class WriteExecutor {
       );
       isInsert = resultRows(probe).length === 0;
     }
-
-    const op: SaveOperation<T> = {
-      entity,
-      item,
-      metadata,
-      session,
-      itemFields,
-      pkColumns,
-      pk,
-      hasAutoIncrementPk,
-      primaryKeyValue,
-      buildPkWhere,
-      buildPkFindWhere,
-    };
 
     if (isInsert) {
       await this.cascadeHandler.runHooks(entity, item, "beforeInsert");
@@ -782,6 +772,62 @@ export class WriteExecutor {
     }, session);
 
     return result as T;
+  }
+
+  /**
+   * What a save of `item` works from: its key columns and values, and the
+   * key predicates its statements and read-back use. Read after the
+   * ManyToOne cascade, which may write a shadow key onto `item`.
+   */
+  private saveOperation<T>(
+    entity: ClazzType<T>,
+    item: Partial<T>,
+    metadata: EntityScannerMetadata,
+    session: TransactionSessionManager,
+  ): SaveOperation<T> {
+    const pkColumns = metadata.columns.filter(
+      (column: ColumnMetadata) => column.options?.primary,
+    );
+    const pk = pkColumns[0];
+
+    const hasAutoIncrementPk = pkColumns.some(
+      (col: ColumnMetadata) => col.options?.autoIncrement,
+    );
+    const itemFields = fieldsOf(item);
+    const primaryKeyValue = pk ? itemFields[this.ctx.propKey(pk)] : undefined;
+
+    const buildPkWhere = (pkValues?: DriverRow) => {
+      return pkColumns.map((col: ColumnMetadata) => {
+        const value = pkValues
+          ? pkValues[col.name]
+          : itemFields[this.ctx.propKey(col)];
+        return sql`${raw(this.ctx.wrap(col.name))} = ${bindParam(value)}`;
+      });
+    };
+
+    const buildPkFindWhere = (pkValues?: DriverRow): WhereClause<T> => {
+      const where: Record<string, unknown> = {};
+      for (const col of pkColumns) {
+        where[this.ctx.propKey(col)] = pkValues
+          ? pkValues[col.name]
+          : itemFields[this.ctx.propKey(col)];
+      }
+      return whereByProps<T>(where);
+    };
+
+    return {
+      entity,
+      item,
+      metadata,
+      session,
+      itemFields,
+      pkColumns,
+      pk,
+      hasAutoIncrementPk,
+      primaryKeyValue,
+      buildPkWhere,
+      buildPkFindWhere,
+    };
   }
 
   /**
@@ -1229,6 +1275,7 @@ export class WriteExecutor {
   private buildUpdateSetPlan<T>(
     op: SaveOperation<T>,
     tenantColumnName: string | null = null,
+    site = "save()",
   ): UpdateSetPlan {
     const { entity, metadata, itemFields, pkColumns } = op;
 
@@ -1252,10 +1299,10 @@ export class WriteExecutor {
         return itemFields[this.ctx.propKey(column)] !== undefined;
       },
     );
-    const updateMap = updatableColumns.map((column: ColumnMetadata) => {
+    const assignments = updatableColumns.map((column: ColumnMetadata) => {
       const rawValue = itemFields[this.ctx.propKey(column)];
-      const value = this.ctx.applyWriteTransform(column, rawValue, "save()");
-      return sql`${raw(this.ctx.wrap(column.name))} = ${bindParam(value)}`;
+      const value = this.ctx.applyWriteTransform(column, rawValue, site);
+      return { column: column.name, value };
     });
 
     const appended: string[] = [];
@@ -1266,14 +1313,11 @@ export class WriteExecutor {
       const existingIdx = updatableColumns.findIndex(
         (col: ColumnMetadata) => col.name === updateTsColName,
       );
-      const updateNow = bindParam(new Date());
+      const updateNow = { column: updateTsColName, value: new Date() };
       if (existingIdx >= 0) {
-        updateMap[existingIdx] =
-          sql`${raw(this.ctx.wrap(updateTsColName))} = ${updateNow}`;
+        assignments[existingIdx] = updateNow;
       } else {
-        updateMap.push(
-          sql`${raw(this.ctx.wrap(updateTsColName))} = ${updateNow}`,
-        );
+        assignments.push(updateNow);
         appended.push(updateTsColName);
       }
     }
@@ -1288,20 +1332,23 @@ export class WriteExecutor {
       const fkValue = this.resolveFkValue(rel, itemFields);
       if (fkValue === undefined) continue;
 
-      const clause = sql`${raw(this.ctx.wrap(rel.joinColumn))} = ${bindParam(fkValue)}`;
+      const assignment = { column: rel.joinColumn, value: fkValue };
       if (updatedColumnNames.has(rel.joinColumn)) {
         const existingIdx = updatableColumns.findIndex(
           (col: ColumnMetadata) => col.name === rel.joinColumn,
         );
-        updateMap[existingIdx] = clause;
+        assignments[existingIdx] = assignment;
       } else {
-        updateMap.push(clause);
+        assignments.push(assignment);
         appended.push(rel.joinColumn);
         updatedColumnNames.add(rel.joinColumn);
       }
     }
 
-    return { updatableColumns, updateMap, versionColName, appended };
+    const updateMap = assignments.map(
+      ({ column, value }) => sql`${raw(this.ctx.wrap(column))} = ${bindParam(value)}`,
+    );
+    return { updatableColumns, updateMap, versionColName, appended, assignments };
   }
 
   /**
@@ -1647,8 +1694,19 @@ export class WriteExecutor {
       }
     }
 
+    const batchUpdateKey = metadata
+      ? this.batchUpdateKey(entity, metadata, items)
+      : null;
+
     // Fallback: sequential saves
     return this.ctx.executeInTransaction(async (session) => {
+      if (
+        metadata &&
+        batchUpdateKey &&
+        (await this.allRowsExist(metadata, batchUpdateKey, items, session))
+      ) {
+        return this.saveManyBatchUpdate(entity, metadata, items, session);
+      }
       const results: InstanceType<ClazzType<T>>[] = [];
       for (const item of items) {
         const saved = await this.saveInternal(entity, item, session, "saveMany");
@@ -1656,6 +1714,395 @@ export class WriteExecutor {
       }
       return results;
     });
+  }
+
+  /**
+   * The key column when saveMany() may write `items` as batched UPDATEs, or
+   * null when each goes through save(): a single item, a composite key, a
+   * JOINED child (two tables) or a TABLE_PER_CLASS root (one table per
+   * subclass), a row without its key, or one key given twice, which
+   * save() would write twice in order.
+   *
+   * A database-generated key is an UPDATE by its presence, as in save(). A
+   * key the caller chooses still needs {@link allRowsExist}.
+   */
+  private batchUpdateKey<T>(
+    entity: ClazzType<T>,
+    metadata: EntityScannerMetadata,
+    items: Partial<T>[],
+  ): ColumnMetadata | null {
+    if (items.length < 2) return null;
+    const pkColumns = metadata.columns.filter(
+      (col: ColumnMetadata) => col.options?.primary,
+    );
+    if (pkColumns.length !== 1) return null;
+    if (
+      this.isJoinedChild(entity) ||
+      isTpcPolymorphicRoot(this.inheritanceResolver, entity)
+    ) {
+      return null;
+    }
+    const pk = pkColumns[0];
+    const keys = new Set<string>();
+    for (const item of items) {
+      const value = fieldsOf(item)[this.ctx.propKey(pk)];
+      const present = pk.options?.autoIncrement
+        ? !!value
+        : value !== undefined && value !== null;
+      if (!present) return null;
+      keys.add(batchKey(value));
+    }
+    return keys.size === items.length ? pk : null;
+  }
+
+  /**
+   * Whether every item names a stored row, so save() would UPDATE each of
+   * them. A database-generated key answers by its presence; a key the
+   * caller chooses is looked up, as save() does, in one SELECT.
+   */
+  private async allRowsExist<T>(
+    metadata: EntityScannerMetadata,
+    pk: ColumnMetadata,
+    items: Partial<T>[],
+    session: TransactionSessionManager,
+  ): Promise<boolean> {
+    if (pk.options?.autoIncrement) return true;
+    const column = raw(this.ctx.wrap(pk.name));
+    const table = raw(this.ctx.wrapTable(metadata.name));
+    let found = 0;
+    for (let i = 0; i < items.length; i += BATCH_UPDATE_PARAM_BUDGET) {
+      const keys = items
+        .slice(i, i + BATCH_UPDATE_PARAM_BUDGET)
+        .map((item) => sql`${bindParam(fieldsOf(item)[this.ctx.propKey(pk)])}`);
+      const probe = await session.query(
+        sql`SELECT ${column} FROM ${table} WHERE ${column} IN (${join(keys, ", ")})`,
+      );
+      found += resultRows(probe).length;
+    }
+    return found === items.length;
+  }
+
+  /**
+   * saveMany() over rows that all exist: what save() does for each of
+   * them, in a few statements. Every item is validated first. Then, in
+   * slices that keep each statement under the bind-parameter budget,
+   * {@link updateBatch} writes them.
+   */
+  private async saveManyBatchUpdate<T>(
+    entity: ClazzType<T>,
+    metadata: EntityScannerMetadata,
+    items: Partial<T>[],
+    session: TransactionSessionManager,
+  ): Promise<InstanceType<ClazzType<T>>[]> {
+    this.ctx.validateWriteInputKeys(entity, metadata, items, "saveMany");
+    for (const item of items) {
+      EntityValidator.validate(entity, item);
+    }
+    // Two parameters per column of each row (its key and its value), plus
+    // the key and the version in the WHERE clause.
+    const columnCount =
+      metadata.columns.length +
+      this.resolver.resolveForeignKeyRelations(entity).length;
+    const rowsPerStatement = Math.max(
+      1,
+      Math.min(
+        BATCH_UPDATE_MAX_ROWS,
+        Math.floor(BATCH_UPDATE_PARAM_BUDGET / (2 * columnCount + 2)),
+      ),
+    );
+    return restoreOnRollback(session, items, async () => {
+      const results: InstanceType<ClazzType<T>>[] = [];
+      for (let i = 0; i < items.length; i += rowsPerStatement) {
+        const slice = items.slice(i, i + rowsPerStatement);
+        results.push(...(await this.updateBatch(entity, metadata, slice, session)));
+      }
+      return results;
+    });
+  }
+
+  /**
+   * One batched UPDATE with save()'s update semantics. Each step runs for
+   * every item before the next step starts:
+   *
+   * 1. The ManyToOne cascade.
+   * 2. One read of the stored rows, when an update subscriber wants them.
+   * 3. beforeUpdate hooks, events and subscribers.
+   * 4. The SET values save() would write (write transforms,
+   *    `@UpdateTimestamp`, foreign keys), joined per column as
+   *    `CASE key WHEN ? THEN ? ... ELSE column END`. The WHERE clause keeps
+   *    each row's `@Version` guard and the tenant and subtype predicates.
+   * 5. The affected-row check, which throws what save() throws for the
+   *    first row that was not written.
+   * 6. The OneToMany cascade, afterUpdate hooks, events and subscribers.
+   * 7. The read-back: the RETURNING rows, or one SELECT.
+   */
+  private async updateBatch<T>(
+    entity: ClazzType<T>,
+    metadata: EntityScannerMetadata,
+    items: Partial<T>[],
+    session: TransactionSessionManager,
+  ): Promise<InstanceType<ClazzType<T>>[]> {
+    await runInSession(session, async () => {
+      for (const item of items) {
+        await this.cascadeHandler.cascadeSaveManyToOne(entity, item);
+      }
+    });
+    const ops = items.map((item) =>
+      this.saveOperation(entity, item, metadata, session),
+    );
+    const pk = ops[0].pk;
+    const keyOf = (op: SaveOperation<T>): unknown =>
+      op.itemFields[this.ctx.propKey(pk)];
+
+    const tenantWhere = this.ctx.buildTenantWhereClause(entity, undefined, "root");
+    const tenantColumnName = tenantWhere
+      ? this.ctx.resolveTenantColumnName(entity)
+      : null;
+    const subtypeWhere = this.stiDiscriminatorClause(entity);
+
+    const wantsDatabaseEntity =
+      this.ctx.hasSubscriberFor(entity, "beforeUpdate") ||
+      this.ctx.hasSubscriberFor(entity, "afterUpdate");
+    const databaseEntities = wantsDatabaseEntity
+      ? await this.readByKeys(entity, pk, ops.map(keyOf), session)
+      : new Map<string, T>();
+    const databaseEntityOf = (op: SaveOperation<T>): T | null =>
+      databaseEntities.get(batchKey(keyOf(op))) ?? null;
+
+    for (const op of ops) {
+      await this.cascadeHandler.runHooks(entity, op.item, "beforeUpdate");
+      await this.eventEmitter.emit("beforeUpdate", { entity, data: op.item });
+      await this.ctx.notifySubscribers(entity, "beforeUpdate", {
+        entity: op.item,
+        databaseEntity: databaseEntityOf(op),
+        manager: this.ctx.getManager(),
+      } as UpdateEvent<T>);
+    }
+    for (const op of ops) {
+      this.ctx.assertTenantColumnOnUpdate(entity, op.item);
+    }
+
+    const plans = ops.map((op) =>
+      this.buildUpdateSetPlan(op, tenantColumnName, "saveMany()"),
+    );
+    const versionColName = plans[0].versionColName;
+    const versionColumn = versionColName
+      ? metadata.columns.find((c: ColumnMetadata) => c.name === versionColName)
+      : undefined;
+    // save() runs no UPDATE for a row with nothing to set.
+    const writes = ops
+      .map((op, i) => {
+        const currentVersion = versionColumn
+          ? op.itemFields[this.ctx.propKey(versionColumn)]
+          : undefined;
+        return {
+          op,
+          assignments: plans[i].assignments,
+          currentVersion,
+          guarded:
+            !!versionColName &&
+            currentVersion !== undefined &&
+            currentVersion !== null,
+        };
+      })
+      .filter((w) => w.assignments.length > 0 || versionColName);
+
+    const useReturning =
+      typeof this.driver?.supportsReturning === "function" &&
+      this.driver.supportsReturning();
+    let returned: DriverRow[] | null = null;
+    if (writes.length > 0) {
+      const wrappedPk = raw(this.ctx.wrap(pk.name));
+      const branches = new Map<string, Sql[]>();
+      for (const w of writes) {
+        const key = bindParam(keyOf(w.op));
+        for (const { column, value } of w.assignments) {
+          let list = branches.get(column);
+          if (!list) {
+            list = [];
+            branches.set(column, list);
+          }
+          list.push(sql`WHEN ${key} THEN ${bindParam(value)}`);
+        }
+      }
+      const setClauses = [...branches].map(([column, whens]) => {
+        const col = raw(this.ctx.wrap(column));
+        return sql`${col} = CASE ${wrappedPk} ${join(whens, " ")} ELSE ${col} END`;
+      });
+      if (versionColName) {
+        const v = raw(this.ctx.wrap(versionColName));
+        setClauses.push(sql`${v} = ${v} + 1`);
+      }
+      const keyWhere = writes.some((w) => w.guarded)
+        ? sql`(${join(
+            writes.map((w) =>
+              w.guarded
+                ? sql`(${wrappedPk} = ${bindParam(keyOf(w.op))} AND ${raw(this.ctx.wrap(versionColName!))} = ${bindParam(w.currentVersion)})`
+                : sql`${wrappedPk} = ${bindParam(keyOf(w.op))}`,
+            ),
+            " OR ",
+          )})`
+        : sql`${wrappedPk} IN (${join(
+            writes.map((w) => sql`${bindParam(keyOf(w.op))}`),
+            ", ",
+          )})`;
+      const where = [keyWhere, tenantWhere, subtypeWhere].filter(
+        (clause): clause is Sql => clause !== null,
+      );
+      const updateSql = sql`UPDATE ${raw(this.ctx.wrapTable(metadata.name))} SET ${join(setClauses, ", ")} WHERE ${join(where, " AND ")}${raw(useReturning ? " RETURNING *" : "")}`;
+
+      const start = Date.now();
+      this.ctx.beginTrackQuery();
+      const updateResult = (await session.query<T>(updateSql)) as DriverExecResult;
+      this.ctx.trackQuery(entity.name, updateSql.text, Date.now() - start);
+
+      returned = useReturning ? resultRows(updateResult) : null;
+      const affected = returned ? returned.length : this.affectedCount(updateResult);
+      if (affected < writes.length) {
+        await this.assertBatchUpdateMatched(metadata, pk, writes, {
+          versionColName,
+          tenantWhere,
+          subtypeWhere,
+          returned,
+        });
+      }
+    }
+
+    for (const op of ops) {
+      await this.completeUpdate(op, databaseEntityOf(op));
+    }
+
+    // The read-back save() does: the RETURNING row, else a SELECT by key.
+    const saved = new Map<string, T>();
+    if (returned && !this.ctx.hasEagerRelations(entity)) {
+      const rows = ResultTransformerFactory.create().toEntities(entity, {
+        results: this.returnedRows(entity, returned),
+        fields: [],
+      }) as T[];
+      for (const row of rows) {
+        saved.set(batchKey(fieldsOf(row)[this.ctx.propKey(pk)]), row);
+      }
+    }
+    const unread = ops
+      .map(keyOf)
+      .filter((key) => !saved.has(batchKey(key)));
+    if (unread.length > 0) {
+      for (const [key, row] of await this.readByKeys(entity, pk, unread, session)) {
+        saved.set(key, row);
+      }
+    }
+    return ops.map(
+      (op) => (saved.get(batchKey(keyOf(op))) ?? null) as InstanceType<ClazzType<T>>,
+    );
+  }
+
+  /**
+   * Rows of `entity` by key, as save()'s pre-read and read-back see them,
+   * keyed by {@link batchKey}.
+   */
+  private async readByKeys<T>(
+    entity: ClazzType<T>,
+    pk: ColumnMetadata,
+    keys: unknown[],
+    session: TransactionSessionManager,
+  ): Promise<Map<string, T>> {
+    const found = await this.ctx.findInternal(
+      entity,
+      { where: whereByProps<T>({ [this.ctx.propKey(pk)]: keys }) },
+      session,
+    );
+    const rows = Array.isArray(found) ? found : found ? [found] : [];
+    const byKey = new Map<string, T>();
+    for (const row of rows) {
+      byKey.set(batchKey(fieldsOf(row)[this.ctx.propKey(pk)]), row as T);
+    }
+    return byKey;
+  }
+
+  /**
+   * A batched UPDATE wrote fewer rows than it named: throws what save()
+   * would throw for the first item, in input order, that was not written.
+   *
+   * RETURNING names the rows written. Otherwise the rows are read back. A
+   * row missing from the active tenant or subtype goes through
+   * {@link assertUpdateMatchedRow}, as in save(). A guarded row whose
+   * version is not one past the item's is stale. When every row is in place
+   * and the UPDATE bumps a version, a guarded row must still have lost: a
+   * concurrent writer took it to the version this UPDATE would have
+   * written, so the first guarded item is reported. Without a version, rows
+   * that are all in place are MySQL counting only changed rows, as save()
+   * allows.
+   */
+  private async assertBatchUpdateMatched<T>(
+    metadata: EntityScannerMetadata,
+    pk: ColumnMetadata,
+    writes: {
+      op: SaveOperation<T>;
+      currentVersion: unknown;
+      guarded: boolean;
+    }[],
+    context: {
+      versionColName: string | null;
+      tenantWhere: Sql | null;
+      subtypeWhere: Sql | null;
+      returned: DriverRow[] | null;
+    },
+  ): Promise<void> {
+    const { versionColName, tenantWhere, subtypeWhere, returned } = context;
+    const keyOf = (op: SaveOperation<T>): unknown =>
+      op.itemFields[this.ctx.propKey(pk)];
+    const guards = (currentVersion: unknown) => ({
+      versionColName,
+      currentVersion,
+      tenantWhere,
+      subtypeWhere,
+    });
+
+    if (returned) {
+      const written = new Set(returned.map((row) => batchKey(row[pk.name])));
+      for (const w of writes) {
+        if (!written.has(batchKey(keyOf(w.op)))) {
+          await this.assertUpdateMatchedRow(w.op, metadata.name, guards(w.currentVersion));
+        }
+      }
+      return;
+    }
+
+    const column = raw(this.ctx.wrap(pk.name));
+    const versionSelect = versionColName
+      ? sql`, ${raw(this.ctx.wrap(versionColName))} AS ${raw(this.ctx.wrap("version"))}`
+      : sql``;
+    const where = [
+      sql`${column} IN (${join(writes.map((w) => sql`${bindParam(keyOf(w.op))}`), ", ")})`,
+      tenantWhere,
+      subtypeWhere,
+    ].filter((clause): clause is Sql => clause !== null);
+    const probe = await writes[0].op.session.query(
+      sql`SELECT ${column} AS ${raw(this.ctx.wrap("key"))}${versionSelect} FROM ${raw(this.ctx.wrapTable(metadata.name))} WHERE ${join(where, " AND ")}`,
+    );
+    const stored = new Map<string, unknown>(
+      resultRows(probe).map((row) => [batchKey(row.key), row.version]),
+    );
+
+    let firstGuarded: (typeof writes)[number] | null = null;
+    for (const w of writes) {
+      const key = batchKey(keyOf(w.op));
+      if (!stored.has(key)) {
+        await this.assertUpdateMatchedRow(w.op, metadata.name, guards(w.currentVersion));
+        continue;
+      }
+      if (!w.guarded) continue;
+      firstGuarded ??= w;
+      if (Number(stored.get(key)) !== Number(w.currentVersion) + 1) {
+        throw new OptimisticLockError(w.op.entity.name, w.currentVersion as number);
+      }
+    }
+    if (versionColName && firstGuarded) {
+      throw new OptimisticLockError(
+        firstGuarded.op.entity.name,
+        firstGuarded.currentVersion as number,
+      );
+    }
   }
 
   /**

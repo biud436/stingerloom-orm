@@ -29,6 +29,7 @@ import {
 } from "../../../src";
 import { bufferPlugin } from "../../../src/core/plugin/buffer/bufferPlugin";
 import type { WriteBuffer } from "../../../src/core/plugin/buffer/WriteBuffer";
+import { DatabaseClient } from "../../../src/DatabaseClient";
 import type { FlushEvent } from "../../../src/core/plugin/buffer/BufferPreview";
 import { getScannerInstance } from "../../../src/scanner/ScannerContainer";
 import { ColumnScanner } from "../../../src/scanner";
@@ -111,11 +112,11 @@ describe("[Integration] SQLite: WriteBuffer flush events on batch paths", () => 
     }
   });
 
-  it("batchUpdate (CASE WHEN path) emits preUpdate/postUpdate with the diff", async () => {
+  it("batchUpdate emits preUpdate/postUpdate with the diff", async () => {
     const a: any = await conn.em.save(Item, { name: "u1" } as any);
     const b: any = await conn.em.save(Item, { name: "u2" } as any);
 
-    // 2 single-PK, non-versioned rows → the real CASE WHEN batch SQL runs.
+    // Two dirty rows of one class → one saveMany(), batched UPDATE.
     const buf: WriteBuffer = (conn.em as any).buffer({ batchUpdate: true });
     const events = recordEvents(buf);
 
@@ -142,11 +143,11 @@ describe("[Integration] SQLite: WriteBuffer flush events on batch paths", () => 
     expect(rows.map((r) => r.name)).toEqual(["u1x", "u2x"]);
   });
 
-  it("batchUpdate fallback (@Version entity) emits events and syncs the instance version", async () => {
+  it("batchUpdate (@Version entity) writes one UPDATE, emits events and syncs the instance version", async () => {
     const s1: any = await conn.em.save(VDoc, { title: "d1" } as any);
     const s2: any = await conn.em.save(VDoc, { title: "d2" } as any);
 
-    // @Version forces the per-row fallback inside the batched path.
+    // The batched UPDATE carries each row's version guard.
     const buf: WriteBuffer = (conn.em as any).buffer({ batchUpdate: true });
     const events = recordEvents(buf);
 
@@ -154,7 +155,19 @@ describe("[Integration] SQLite: WriteBuffer flush events on batch paths", () => 
     const l2: any = await buf.findOne(VDoc, { where: { id: s2.id } as any });
     l1.title = "d1x";
     l2.title = "d2x";
-    await buf.flush();
+    const connector = DatabaseClient.getInstance().getConnection();
+    const spy = jest.spyOn(connector, "query");
+    try {
+      await buf.flush();
+      const updates = spy.mock.calls.filter((call) => {
+        const q = call[0] as any;
+        const text: string = typeof q === "string" ? q : q?.sql ?? q?.text ?? "";
+        return /^\s*UPDATE\b/i.test(text) && text.includes(vdocTable);
+      });
+      expect(updates).toHaveLength(1);
+    } finally {
+      spy.mockRestore();
+    }
 
     expect(events.filter((e) => e.type === "preUpdate")).toHaveLength(2);
     expect(events.filter((e) => e.type === "postUpdate")).toHaveLength(2);

@@ -2950,11 +2950,17 @@ describe("Buffer Plugin", () => {
   // ── Batch UPDATE ───────────────────────────────────────────────
 
   describe("batchUpdate", () => {
-    it("should batch UPDATE multiple dirty entities of same type", async () => {
+    it("writes a dirty group with one saveMany() call and syncs the instances", async () => {
       const em = createEmWithEntities(User);
       const extended = em.extend(bufferPlugin({ batchUpdate: true }));
       jest.spyOn(extended, "transaction").mockImplementation(async (cb) => cb(extended as any));
-      const querySpy = jest.spyOn(extended, "query").mockResolvedValue([] as any);
+      const saveManySpy = jest
+        .spyOn(extended, "saveMany")
+        .mockImplementation(async (_entity: any, items: any) =>
+          items.map((item: any) => ({ ...item, email: `${item.name}@stored` })),
+        );
+      const saveSpy = jest.spyOn(extended, "save");
+      const querySpy = jest.spyOn(extended, "query");
 
       const mut = extended.buffer();
 
@@ -2969,19 +2975,25 @@ describe("Buffer Plugin", () => {
       const result = await mut.flush();
 
       expect(result.updates).toBe(2);
-      // Should have used batch query with CASE WHEN
-      expect(querySpy).toHaveBeenCalledTimes(1);
-      expect(querySpy).toHaveBeenCalledWith(
-        expect.stringContaining("CASE"),
-        expect.any(Array),
-      );
+      expect(saveManySpy).toHaveBeenCalledTimes(1);
+      expect(saveManySpy).toHaveBeenCalledWith(User, [
+        expect.objectContaining({ id: 1, name: "Alice2" }),
+        expect.objectContaining({ id: 2, name: "Bob2" }),
+      ]);
+      expect(saveSpy).not.toHaveBeenCalled();
+      expect(querySpy).not.toHaveBeenCalled();
+      // The rows saveMany() returned are written back onto the instances.
+      expect(u1.email).toBe("Alice2@stored");
+      expect(u2.email).toBe("Bob2@stored");
     });
 
-    it("should fallback to individual saves for composite PK", async () => {
+    it("hands a composite-key group to saveMany() too", async () => {
       const em = createEmWithEntities(OrderItem);
       const extended = em.extend(bufferPlugin({ batchUpdate: true }));
       jest.spyOn(extended, "transaction").mockImplementation(async (cb) => cb(extended as any));
-      const saveSpy = jest.spyOn(extended, "save").mockImplementation(async (_e: any, data: any) => data);
+      const saveManySpy = jest
+        .spyOn(extended, "saveMany")
+        .mockImplementation(async (_entity: any, items: any) => items);
 
       const mut = extended.buffer();
 
@@ -2996,7 +3008,9 @@ describe("Buffer Plugin", () => {
       const result = await mut.flush();
 
       expect(result.updates).toBe(2);
-      expect(saveSpy).toHaveBeenCalledTimes(2); // individual saves
+      // saveMany() saves a composite-key group row by row itself.
+      expect(saveManySpy).toHaveBeenCalledTimes(1);
+      expect(saveManySpy.mock.calls[0][1]).toHaveLength(2);
     });
 
     it("should use individual saves when batchUpdate:false (default)", async () => {

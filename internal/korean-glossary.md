@@ -86,6 +86,9 @@
 | owning side | 소유 측 | 주인 쪽, 오너 사이드 | 외래 키를 가진 쪽의 관계입니다. |
 | inverse side | 역방향 측 | 반대편, 인버스 사이드 | |
 | round trip | 라운드 트립 | 왕복 | 데이터베이스와 한 번 주고받는 일입니다. |
+| batch | 배치 | | 배치 INSERT, 배치 UPDATE처럼 씁니다. 조건으로 여러 행을 고르는 `updateMany()`는 배치가 아닙니다. |
+| multi-row INSERT | 다중 행 INSERT | multi-row INSERT | |
+| bind parameter | 바인딩 파라미터 | 바인드 변수 | |
 | hard delete | 하드 삭제 | 물리 삭제 | 소프트 삭제와 구분해야 할 때 씁니다. |
 | tenant scope | 테넌트 범위 | 테넌트 스코프 | |
 | full-text search | 전문 검색 | 풀텍스트 검색 | |

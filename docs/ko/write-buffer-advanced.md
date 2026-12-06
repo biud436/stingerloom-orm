@@ -230,7 +230,7 @@ COMMIT;
 
 ### Batch INSERT: 여러 행을 SQL 문 하나로
 
-기본 설정에서는 사용자 3명을 persist하면 INSERT 3개가 따로 실행됩니다. `batchInsert: true`로 설정하면 multi-row INSERT 하나로 합쳐집니다.
+기본 설정에서는 사용자 3명을 persist하면 INSERT 3개가 따로 실행됩니다. `batchInsert: true`로 설정하면 다중 행 INSERT 하나로 합쳐집니다.
 
 ```typescript
 const buf = em.buffer({ batchInsert: true });
@@ -275,7 +275,7 @@ SELECT ... FROM `user` WHERE `id` IN (?, ?, ?)
 
 ### Batch UPDATE: 여러 행을 SQL 문 하나로
 
-`batchUpdate: true`로 설정하면 같은 타입의 dirty 엔티티 여러 개를 `CASE WHEN`을 쓴 SQL 문 하나로 갱신합니다.
+`batchUpdate: true`로 설정하면 같은 타입의 dirty 인스턴스를 `saveMany()` 호출 한 번으로 저장합니다. `saveMany()`는 이 인스턴스의 행을 배치 UPDATE로 갱신합니다. 자세한 내용은 [기존 행 갱신](./entity-manager-writes.md#기존-행-갱신)에 있습니다.
 
 ```typescript
 const buf = em.buffer({ batchUpdate: true });
@@ -290,24 +290,20 @@ await buf.flush();
 
 **`batchUpdate` 없이** (라운드 트립 3번):
 ```sql
-UPDATE "user" SET "name" = $1 WHERE "id" = $2;
-UPDATE "user" SET "name" = $3 WHERE "id" = $4;
-UPDATE "user" SET "name" = $5 WHERE "id" = $6;
+UPDATE "user" SET "name" = $1, "email" = $2 WHERE "id" = $3 RETURNING *;
+UPDATE "user" SET "name" = $4, "email" = $5 WHERE "id" = $6 RETURNING *;
+UPDATE "user" SET "name" = $7, "email" = $8 WHERE "id" = $9 RETURNING *;
 ```
 
 **`batchUpdate: true`** (라운드 트립 1번):
 ```sql
 UPDATE "user" SET
-  "name" = CASE
-    WHEN "id" = $1 THEN $2
-    WHEN "id" = $3 THEN $4
-    WHEN "id" = $5 THEN $6
-    ELSE "name"
-  END
-WHERE "id" IN ($7, $8, $9)
+  "name"  = CASE "id" WHEN $1 THEN $2 WHEN $3 THEN $4 WHEN $5 THEN $6 ELSE "name" END,
+  "email" = CASE "id" WHEN $7 THEN $8 WHEN $9 THEN $10 WHEN $11 THEN $12 ELSE "email" END
+WHERE "id" IN ($13, $14, $15) RETURNING *
 ```
 
-`CASE WHEN` 식은 각 기본 키를 새 값에 매핑합니다. `ELSE "name"`은 매칭되지 않는 행이 원래 값을 유지하게 합니다. `WHERE IN`이 이미 갱신 범위를 제한하므로 이 절은 만일을 대비한 안전장치입니다.
+각 행에는 `save()`와 같은 처리가 적용됩니다. 검증, 생명주기 훅, 구독자, 컬럼 트랜스포머, `@Version`, `@UpdateTimestamp`, 테넌트 조건이 여기에 해당합니다. 버전이 오래된 행이 있으면 flush는 `OptimisticLockError`를 던지고 롤백합니다. 인스턴스가 하나뿐인 그룹, 복합 기본 키를 쓰는 엔티티의 그룹, `JOINED` 자식의 그룹은 한 행씩 저장합니다.
 
 ---
 
@@ -338,9 +334,9 @@ buf.onFlushEvent("postInsert", (event) => {
 | `preDelete` | 각 DELETE 전 | `{ entity, criteria }` (`criteria` = WHERE 조건) |
 | `postDelete` | 각 DELETE 후 | `{ entity, criteria }` |
 
-이벤트는 배치 경로에서도 실행됩니다. `batchInsert`나 `batchUpdate`를 켜도 multi-row INSERT나 CASE WHEN UPDATE에 들어간 엔티티마다 `preInsert`/`postInsert` 쌍이나 `preUpdate`/`postUpdate` 쌍이 따로 실행됩니다. `preInsert`와 `preUpdate`는 배치 SQL 문을 만들기 전에 실행됩니다. 그래서 리스너에서 엔티티를 수정하면 그 값이 저장됩니다. 행 단위 경로와 같은 계약입니다.
+이벤트는 배치 경로에서도 발생합니다. `batchInsert`나 `batchUpdate`를 켜도 다중 행 INSERT나 배치 UPDATE에 들어간 엔티티마다 `preInsert`/`postInsert` 쌍이나 `preUpdate`/`postUpdate` 쌍이 따로 발생합니다. `preInsert`와 `preUpdate`는 배치 SQL 문을 만들기 전에 실행됩니다. 그래서 리스너에서 엔티티를 수정하면 그 값이 저장됩니다. 행 단위 경로와 같은 계약입니다.
 
-엔티티 생명주기 훅은 flush가 `save()`나 `saveMany()`로 저장할 때 실행됩니다. `@BeforeInsert`, `@BeforeUpdate` 같은 데코레이터나 defineEntity의 `hooks`가 여기에 해당합니다. 모든 INSERT와 변경된 인스턴스의 UPDATE에서 훅이 실행됩니다. 다만 `batchUpdate`가 CASE WHEN SQL 문 하나로 합친 UPDATE에서는 훅이 실행되지 않습니다. 훅은 인스턴스의 컬럼 값을 담은 복사본에서 실행됩니다. 그래서 훅이 컬럼에 쓴 값은 저장된 뒤 인스턴스로 옮겨집니다. 반면 그 밖에 `this`에 넣은 값은 복사본에만 남습니다.
+엔티티 생명주기 훅은 flush가 `save()`나 `saveMany()`로 저장할 때 실행됩니다. `@BeforeInsert`, `@BeforeUpdate` 같은 데코레이터나 defineEntity의 `hooks`가 여기에 해당합니다. 모든 INSERT와 UPDATE에서 훅이 실행됩니다. `batchUpdate`로 합친 UPDATE도 마찬가지입니다. 훅은 인스턴스의 컬럼 값을 담은 복사본에서 실행됩니다. 그래서 훅이 컬럼에 쓴 값은 저장된 뒤 인스턴스로 옮겨집니다. 반면 그 밖에 `this`에 넣은 값은 복사본에만 남습니다.
 
 ### 예시: 감사 로그
 
@@ -637,8 +633,8 @@ try {
 | `flushMode` | `FlushMode` | `MANUAL` | 쿼리 전 자동 flush 시점: `MANUAL`, `AUTO`, `ALWAYS` ([Flush Modes](#flush-모드) 참고) |
 | `autoFlush` | `boolean` | `false` | `FlushMode.AUTO`의 단축 옵션 |
 | `changeTracking` | `ChangeTrackingPolicy` | `DEFERRED_IMPLICIT` | 엔티티의 변경 여부를 검사하는 시점 |
-| `batchInsert` | `boolean` | `false` | 같은 엔티티 타입의 INSERT 여러 개를 multi-row SQL 문 하나로 합칩니다 |
-| `batchUpdate` | `boolean` | `false` | 같은 엔티티 타입의 UPDATE 여러 개를 CASE WHEN SQL 문 하나로 합칩니다 |
+| `batchInsert` | `boolean` | `false` | 같은 엔티티 타입의 INSERT 여러 개를 다중 행 INSERT 하나로 합칩니다 |
+| `batchUpdate` | `boolean` | `false` | 같은 엔티티 타입의 dirty 인스턴스를 `saveMany()` 한 번으로 저장합니다. 갱신은 배치 UPDATE로 실행합니다 |
 | `onFlush` | `(result) => void` | 없음 | flush 성공 후 실행할 콜백 |
 | `logging` | `boolean` | `false` | 디버깅용 상세 생명주기 로그 |
 | `maxIdentityMapSize` | `number` | 무제한 | Identity Map 크기 상한입니다. 상한을 넘으면 가장 오래 쓰지 않은 clean 항목부터 제거합니다. dirty, new, removed 엔티티는 제거하지 않습니다 |
