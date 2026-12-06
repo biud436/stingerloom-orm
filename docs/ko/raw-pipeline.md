@@ -216,6 +216,25 @@ await MetadataContext.run("acme", async () => {
 
 `TABLE_PER_CLASS` 루트에 keyset 페이지네이션을 쓰면 기본 키 다음에 구분 컬럼으로도 정렬합니다. 구체 테이블마다 키를 따로 매기므로 같은 `id`가 여러 테이블에 나오기 때문입니다.
 
+### 소프트 삭제된 행
+
+파이프라인은 기본으로 소프트 삭제된 행을 읽지 않습니다. `em.find()`와 같은 규칙입니다. 엔티티에 `@DeletedAt` 컬럼이 있으면 모든 배치와 `count()`에 `deleted_at IS NULL` 조건이 붙습니다. 그래서 `em.pipe(User).count()`와 `em.count(User)`는 같은 수를 반환합니다. 소프트 삭제된 행까지 읽으려면 `withDeleted: true`를 넘기세요.
+
+```typescript
+// 삭제되지 않은 행만 읽습니다(기본값)
+for await (const batch of em.pipe(User).raw()) { /* ... */ }
+
+// 소프트 삭제된 행도 함께 읽습니다
+for await (const batch of em.pipe(User, { withDeleted: true }).raw()) { /* ... */ }
+
+// 소프트 삭제된 행만 읽습니다
+em.pipe(User, { withDeleted: true, where: { deletedAt: { isNull: false } } });
+```
+
+상속받은 `@DeletedAt`에도 같은 조건이 붙습니다. `JOINED` 자식을 읽을 때는 루트 테이블의 컬럼으로 거릅니다. `TABLE_PER_CLASS` 루트를 읽을 때는 모든 구체 테이블에 조건을 붙입니다. `@DeletedAt`이 없는 엔티티에는 이 조건이 붙지 않습니다.
+
+4.0.0 이전의 파이프라인은 소프트 삭제된 행도 읽었고 `withDeleted`를 거부했습니다. 모든 행을 내보내야 한다면 이제 `withDeleted: true`를 넘기세요.
+
 ### 트랜잭션 안에서
 
 트랜잭션 밖에서는 배치마다 풀의 연결에서 평범한 쿼리 하나를 실행합니다. 앞뒤로 `BEGIN`/`COMMIT`을 붙이지 않습니다. `em.transaction()`이나 `@Transactional` 메서드 안에서는 모든 배치가 그 트랜잭션의 연결에서 실행됩니다. 그래서 파이프라인도 트랜잭션의 나머지 코드와 같은 데이터를 읽습니다.
@@ -876,6 +895,7 @@ em.extend(rawPipelinePlugin());
 | `options.select` | `(keyof T)[]` | `*` | 선택할 속성(네이밍 전략 적용) |
 | `options.batchSize` | `number` | `1000` | 배치당 행 수. 양의 정수 |
 | `options.keyset` | `boolean` | `false` | LIMIT/OFFSET 대신 keyset 페이지네이션 사용. `orderBy` 속성 정확히 하나와 기본 키 필요. |
+| `options.withDeleted` | `boolean` | `false` | 소프트 삭제된 행도 함께 읽습니다. [소프트 삭제된 행](#소프트-삭제된-행) 참고. |
 
 `RawPipeline<T>`을 반환합니다.
 
@@ -884,7 +904,7 @@ em.extend(rawPipelinePlugin());
 | 옵션 | 거부하는 이유 |
 |------|---------------|
 | `take`, `limit`, `skip` | 파이프라인은 `where`에 맞는 행을 전부 읽습니다. `where`를 좁히세요. 아니면 필요한 만큼 읽은 뒤 순회를 멈추세요. |
-| `withDeleted`, `onlyDeleted` | 파이프라인은 소프트 삭제된 행을 거르지 않습니다. 그래서 이미 함께 읽습니다. 조건은 `where`에 직접 적습니다. 예: `{ deletedAt: { isNull: true } }` |
+| `onlyDeleted` | 파이프라인에는 소프트 삭제된 행만 읽는 옵션이 없습니다. `withDeleted: true`를 넘기고 조건은 `where`에 직접 적습니다. 예: `{ deletedAt: { isNull: false } }` |
 | `relations`, `withCount` | 파이프라인은 테이블 하나의 raw 행을 읽습니다. 관계는 `find()`로 로드하세요. |
 
 ### `RawPipeline<T>`
@@ -924,7 +944,7 @@ em.extend(rawPipelinePlugin());
 
 2. **엔티티 메타데이터**: 컬럼 이름, 속성과 컬럼의 매핑(네이밍 전략), 테이블 이름을 `Reflect.getMetadata()`에서 읽습니다. 엔티티 클래스마다 한 번만 읽고 `WeakMap`에 캐시합니다.
 
-여기에 `find()`가 적용하는 테넌트 범위를 `PluginContext.tenantPredicate()`로 더합니다([멀티테넌시](#멀티테넌시) 참고). 상속 계층은 `find()`와 집계가 쓰는 소스를 그대로 읽습니다. JOINED 자식의 파생 테이블과 TABLE_PER_CLASS의 `UNION ALL`이 그 소스입니다([상속 계층](#상속-계층) 참고).
+여기에 `find()`가 적용하는 조건도 더합니다. 하나는 소프트 삭제 조건입니다([소프트 삭제된 행](#소프트-삭제된-행) 참고). 다른 하나는 `PluginContext.tenantPredicate()`로 만든 테넌트 범위 조건입니다([멀티테넌시](#멀티테넌시) 참고). 상속 계층은 `find()`와 집계가 쓰는 소스를 그대로 읽습니다. JOINED 자식의 파생 테이블과 TABLE_PER_CLASS의 `UNION ALL`이 그 소스입니다([상속 계층](#상속-계층) 참고).
 
 ### SelectQueryBuilder를 안 쓰는 이유
 

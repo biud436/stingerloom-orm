@@ -216,6 +216,25 @@ A `JOINED` root reads its own table: every row of the hierarchy, with the root's
 
 Keyset pagination over a `TABLE_PER_CLASS` root also orders by the discriminator after the primary key. Each concrete table numbers its keys on its own, so an `id` repeats across them.
 
+### Soft-Deleted Rows
+
+The pipeline skips soft-deleted rows by default, as `em.find()` does. For an entity with a `@DeletedAt` column, every batch and `count()` carry `deleted_at IS NULL`, so `em.pipe(User).count()` and `em.count(User)` return the same number. Pass `withDeleted: true` to read the soft-deleted rows as well:
+
+```typescript
+// Live rows only (the default)
+for await (const batch of em.pipe(User).raw()) { /* ... */ }
+
+// Live and soft-deleted rows
+for await (const batch of em.pipe(User, { withDeleted: true }).raw()) { /* ... */ }
+
+// Soft-deleted rows only
+em.pipe(User, { withDeleted: true, where: { deletedAt: { isNull: false } } });
+```
+
+An inherited `@DeletedAt` is applied too: a `JOINED` child reads it from the root's table, and a `TABLE_PER_CLASS` root from every concrete table. An entity without `@DeletedAt` is read as before.
+
+Before 4.0.0 the pipeline read soft-deleted rows and rejected `withDeleted`. An export that needs every row now passes `withDeleted: true`.
+
 ### Inside a Transaction
 
 Outside a transaction each batch is a plain query on a pooled connection, with no `BEGIN`/`COMMIT` around it. Inside `em.transaction()` or a `@Transactional` method, every batch runs on the transaction's own connection instead, so the pipeline reads what the rest of the transaction reads:
@@ -876,6 +895,7 @@ em.extend(rawPipelinePlugin());
 | `options.select` | `(keyof T)[]` | `*` | Properties to select (respects NamingStrategy) |
 | `options.batchSize` | `number` | `1000` | Rows per batch, a positive integer |
 | `options.keyset` | `boolean` | `false` | Use keyset pagination instead of LIMIT/OFFSET. Requires exactly one `orderBy` property and a primary key. |
+| `options.withDeleted` | `boolean` | `false` | Also read soft-deleted rows. See [Soft-Deleted Rows](#soft-deleted-rows). |
 
 Returns a `RawPipeline<T>`.
 
@@ -884,7 +904,7 @@ Returns a `RawPipeline<T>`.
 | Option | Why a pipeline rejects it |
 |--------|---------------------------|
 | `take`, `limit`, `skip` | A pipeline reads every row `where` matches. Narrow `where`, or stop iterating once you have enough rows. |
-| `withDeleted`, `onlyDeleted` | A pipeline does not filter soft-deleted rows, so it already reads them. Name the condition in `where`, e.g. `{ deletedAt: { isNull: true } }`. |
+| `onlyDeleted` | A pipeline has no trash-only read. Pass `withDeleted: true` and name the condition in `where`, e.g. `{ deletedAt: { isNull: false } }`. |
 | `relations`, `withCount` | A pipeline reads the raw rows of one table. Load relations with `find()`. |
 
 ### `RawPipeline<T>`
@@ -924,7 +944,7 @@ The pipeline does not reinvent SQL generation. It reuses two core ORM modules:
 
 2. **Entity metadata** — Column names, property-to-column mappings (NamingStrategy), and table names are all read from `Reflect.getMetadata()` once per entity class and cached in a `WeakMap`.
 
-It also adds the tenant scope `find()` applies, through `PluginContext.tenantPredicate()` (see [Multi-Tenancy](#multi-tenancy)). An inheritance hierarchy is read through the same sources `find()` and the aggregates use: the joined child's derived table and the table-per-class `UNION ALL` (see [Inheritance Hierarchies](#inheritance-hierarchies)).
+It also adds the filters `find()` applies: the soft-delete filter (see [Soft-Deleted Rows](#soft-deleted-rows)) and the tenant scope, through `PluginContext.tenantPredicate()` (see [Multi-Tenancy](#multi-tenancy)). An inheritance hierarchy is read through the same sources `find()` and the aggregates use: the joined child's derived table and the table-per-class `UNION ALL` (see [Inheritance Hierarchies](#inheritance-hierarchies)).
 
 ### Why Not Just Use SelectQueryBuilder?
 

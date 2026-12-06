@@ -63,6 +63,11 @@ export interface RawPipelineOptions<T> {
    * Much faster for large offsets because the DB can use an index seek.
    */
   keyset?: boolean;
+  /**
+   * Also read soft-deleted rows (default: false). Without it the pipeline
+   * skips rows whose `@DeletedAt` column is set, as `em.find()` does.
+   */
+  withDeleted?: boolean;
 }
 
 /**
@@ -222,8 +227,9 @@ function getEntityInfo(entity: ClazzType<any>): EntityInfo {
  *
  * Uses the same WHERE resolver as `em.find()` for query compatibility,
  * and supports keyset pagination for efficient large-offset traversal.
- * Every statement reads the rows `em.find()` reads: the active tenant's, and
- * for an inheritance hierarchy the entity's subtype — a single-table child's
+ * Every statement reads the rows `em.find()` reads: the active tenant's
+ * rows that are not soft-deleted (unless `withDeleted` is set), and for an
+ * inheritance hierarchy the entity's subtype — a single-table child's
  * rows only, a joined child's columns from both its tables, a
  * table-per-class root's rows from every concrete table.
  *
@@ -631,8 +637,11 @@ export class RawPipeline<T> {
 
   /**
    * The caller's `where`, resolved by the same WhereResolver as em.find(),
-   * and the predicates em.find() adds: a single-table child's discriminator
-   * and the tenant predicate under `"tenant_column"`.
+   * and the predicates em.find() adds: the soft-delete filter unless
+   * `withDeleted` is set, a single-table child's discriminator and the tenant
+   * predicate under `"tenant_column"`. The source exposes every column under
+   * its own name (a joined child's derived table, a table-per-class union),
+   * so the column needs no qualifier.
    */
   private resolveWhere(): Sql[] {
     const clauses: Sql[] = [];
@@ -643,6 +652,10 @@ export class RawPipeline<T> {
         dialect: this.dialect,
       };
       clauses.push(...resolveWhereClause(this.options.where as WhereClause<T>, opts));
+    }
+    const deletedAt = relations.getDeletedAtColumn(this.entity);
+    if (deletedAt && !this.options.withDeleted) {
+      clauses.push(sql`${raw(this.ctx.wrap(deletedAt))} IS NULL`);
     }
     const subtype = inheritance.getSingleTableChildDiscriminator(this.entity);
     if (subtype) {

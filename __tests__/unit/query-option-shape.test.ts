@@ -189,7 +189,7 @@ describe("validateReadOptionShape", () => {
     it("names the reason for each find() option a pipeline does not apply", () => {
       const error = errorOf(() =>
         validateReadOptionShape(
-          { take: 10, withDeleted: true, relations: ["author"], cache: true },
+          { take: 10, onlyDeleted: true, relations: ["author"], cache: true },
           "pipe",
           "Post",
           "pipe",
@@ -197,10 +197,10 @@ describe("validateReadOptionShape", () => {
       );
 
       expect(error.message).toContain("'take' is not a pipe() option: a pipeline reads every row 'where' matches.");
-      expect(error.message).toContain("'withDeleted' is not a pipe() option: a pipeline does not filter soft-deleted rows");
+      expect(error.message).toContain("'onlyDeleted' is not a pipe() option: a pipeline has no trash-only read.");
       expect(error.message).toContain("'relations' is not a pipe() option: a pipeline reads the raw rows of one table.");
       expect(error.message).toContain("Unknown option 'cache'.");
-      expect(error.suggestion).toBe("pipe() takes: where, orderBy, select, batchSize, keyset.");
+      expect(error.suggestion).toBe("pipe() takes: where, orderBy, select, batchSize, keyset, withDeleted.");
     });
 
     it("takes a select list, a positive batchSize and a boolean keyset", () => {

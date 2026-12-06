@@ -255,14 +255,15 @@ const OPTION_RULES: Record<ReadOptionKind, ObjectShape> = {
     select: isPropertyNameArray,
     batchSize: isPositiveInteger,
     keyset: isBoolean,
+    withDeleted: isBoolean,
   },
 };
 
 const PIPE_READS_EVERY_ROW =
   "a pipeline reads every row 'where' matches. Narrow 'where', or stop iterating once you have enough rows.";
-const PIPE_KEEPS_DELETED_ROWS =
-  "a pipeline does not filter soft-deleted rows, so it already reads them. " +
-  "Name the condition in 'where' instead, e.g. { deletedAt: { isNull: true } }.";
+const PIPE_HAS_NO_ONLY_DELETED =
+  "a pipeline has no trash-only read. " +
+  "Pass withDeleted: true and name the condition in 'where', e.g. { deletedAt: { isNull: false } }.";
 const PIPE_READS_ONE_TABLE = "a pipeline reads the raw rows of one table. Load relations with find().";
 
 /**
@@ -275,8 +276,7 @@ const UNSUPPORTED_OPTIONS: Partial<Record<ReadOptionKind, Record<string, string>
     limit: PIPE_READS_EVERY_ROW,
     take: PIPE_READS_EVERY_ROW,
     skip: PIPE_READS_EVERY_ROW,
-    withDeleted: PIPE_KEEPS_DELETED_ROWS,
-    onlyDeleted: PIPE_KEEPS_DELETED_ROWS,
+    onlyDeleted: PIPE_HAS_NO_ONLY_DELETED,
     relations: PIPE_READS_ONE_TABLE,
     withCount: PIPE_READS_ONE_TABLE,
   },
