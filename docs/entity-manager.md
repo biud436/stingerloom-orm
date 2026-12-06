@@ -167,7 +167,7 @@ That tree is for a key the database generates (`@PrimaryGeneratedColumn()`): a v
 | | present | `UPDATE` if the row exists, otherwise `INSERT` with the given id |
 | `@PrimaryColumn()` (assigned or composite) | every key column present | `UPDATE` if the row exists, otherwise `INSERT` |
 
-The existence check is one extra `SELECT` by primary key. `saveMany()` follows the same rule row by row.
+The existence check is one extra `SELECT` by primary key. `saveMany()` follows the same rule, with one `SELECT` for a batch whose items all carry their key.
 
 ### INSERT example
 

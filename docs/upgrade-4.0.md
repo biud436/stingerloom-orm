@@ -166,6 +166,8 @@ An entity without `@DeletedAt` reads the same rows as before ([Soft-Deleted Rows
 - `@UniqueIndex`, `@Index` and conflict targets accept a relation's property name and use its join column.
 - On MySQL / MariaDB, `upsert()`, `batchUpsert()` and `insertIgnore()` log a warning once per entity when another unique key can decide the conflict.
 - The write buffer writes the foreign key of a `@ManyToOne` / owning `@OneToOne`, runs the entity's lifecycle hooks on flush, and checks the tenant of both rows before it links a `@ManyToMany` collection.
+- The write buffer's `batchUpdate` writes through `saveMany()`, so validation, lifecycle hooks and subscribers run for those rows too, and a stale `@Version` fails the flush.
+- `saveMany()` writes a batch of stored rows with batched UPDATE statements. All `beforeUpdate` hooks run before the statement and all `afterUpdate` hooks after it, instead of alternating per row ([Updating existing rows](./entity-manager-writes.md#updating-existing-rows)).
 - The `timezone` connection option is applied. 3.x warned that it was unknown and ignored it, so a configuration that already sets it now changes the session's time zone ([Dates and Timezones](./timezone.md#the-timezone-option)).
 - A `type: "mysql"` connection to a MariaDB server logs a warning once per server version. It keeps MySQL's feature set; declare `type: "mariadb"` for MariaDB ([MySQL / MariaDB](./configuration.md#mysql-mariadb)).
 

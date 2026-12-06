@@ -100,7 +100,7 @@ const users = await em.saveMany(User, [{ name: "Alice" }]);
 |--------|----------------|-----------|--------|
 | `insertMany()` | 전체 | 1 | `{ affected: number }` |
 | `insertManyAndReturn()` | PostgreSQL, SQLite 3.35+, MariaDB 10.5+ | 1 | 엔티티 인스턴스 배열 |
-| `saveMany()` | 전체 | N (행당 1개) | 엔티티 인스턴스 배열 |
+| `saveMany()` | 전체 | 모든 행이 새 행이고 기본 키가 자동 생성되면 INSERT 1개와 다시 조회하는 SELECT 1개(PostgreSQL은 RETURNING), 그 밖에는 행당 1~2개 | 엔티티 인스턴스 배열 |
 
 삽입한 행이 필요 없고 MySQL도 지원해야 하면 `insertMany()`를 쓰세요. 삽입한 행이 필요하고 대상이 PostgreSQL, SQLite, MariaDB 가운데 하나이면 `insertManyAndReturn()`을 씁니다. MySQL에서 삽입한 행이 필요하면 `saveMany()`를 씁니다. 새 엔티티와 기존 엔티티가 섞인 배치도 `saveMany()`로 처리합니다. 이때는 행마다 INSERT와 UPDATE 가운데 하나를 실행합니다.
 
@@ -120,7 +120,15 @@ const users = await em.saveMany(User, [
 // Returns the saved entities with generated PKs
 ```
 
-`saveMany()`는 내부에서 모든 연산을 트랜잭션 하나로 감쌉니다. 그리고 항목을 하나씩 처리합니다. 위 예시에서 실행하는 SQL을 순서대로 보면 다음과 같습니다.
+`saveMany()`는 내부에서 모든 연산을 트랜잭션 하나로 감쌉니다. 각 항목은 `save()`와 같은 방식으로 저장합니다. 그리고 배치가 아래 표의 조건을 만족하면 SQL 문을 합칩니다.
+
+| 배치 구성 | SQL 문 |
+|------|--------|
+| 모든 항목이 새 행이고 기본 키가 자동 생성됨 | 다중 행 INSERT 1개와 다시 조회하는 SELECT 1개(PostgreSQL은 RETURNING) |
+| 모든 항목이 저장된 행을 가리킴 | 배치 UPDATE. [기존 행 갱신](#기존-행-갱신) 참고 |
+| 새 행과 저장된 행이 섞인 배치와 그 밖의 경우 | 항목마다 `save()`를 순서대로 한 번씩 |
+
+위 예시에는 새 행과 저장된 행이 섞여 있습니다. 그래서 항목을 하나씩 처리합니다. 실행하는 SQL을 순서대로 보면 다음과 같습니다.
 
 ```sql
 -- Step 1: BEGIN transaction
@@ -140,7 +148,46 @@ UPDATE "user" SET "name" = $1, "email" = $2 WHERE "id" = $3 RETURNING *
 COMMIT
 ```
 
-장단점은 분명합니다. `saveMany()`는 항목마다 쿼리를 하나씩 보내므로 삽입만 할 때는 느립니다. 대신 생성과 수정이 섞인 배치를 처리합니다. 이런 배치는 `insertMany()`로 처리하지 못합니다.
+새 행과 저장된 행이 섞인 배치에서 `saveMany()`는 항목마다 SQL 문을 한두 개 보냅니다. 대신 `insertMany()`가 처리하지 못하는 이런 배치도 처리합니다. 위 표의 조건을 만족하는 배치는 SQL 문 몇 개로 끝납니다.
+
+### 기존 행 갱신
+
+모든 항목이 이미 저장된 행을 가리키면 `saveMany()`는 행을 최대 500개씩 묶어 UPDATE 하나로 갱신합니다. 각 컬럼은 기본 키에 따라 값을 고르는 `CASE` 식이 됩니다.
+
+```typescript
+await em.saveMany(User, [
+  { id: 1, name: "Alice", email: "alice@example.com" },
+  { id: 2, name: "Bob" },
+]);
+```
+
+```sql
+-- PostgreSQL
+UPDATE "user" SET
+  "name"  = CASE "id" WHEN $1 THEN $2 WHEN $3 THEN $4 ELSE "name" END,
+  "email" = CASE "id" WHEN $5 THEN $6 ELSE "email" END
+WHERE "id" IN ($7, $8) RETURNING *
+```
+
+항목에서 생략한 컬럼은 저장된 값을 유지합니다(`ELSE "email"`). 컬럼이 많은 엔티티에서는 SQL 문 하나에 담는 행 수를 줄입니다. 그래서 바인딩 파라미터 수가 모든 드라이버의 한도를 넘지 않습니다.
+
+배치 UPDATE에서도 각 행에는 `save()`와 같은 처리가 적용됩니다.
+
+- 행마다 검증과 `beforeUpdate`, `afterUpdate` 훅이 실행됩니다. 이벤트도 행마다 발생하고 구독자도 행마다 호출됩니다. 구독자가 받는 `databaseEntity`는 배치 전체에서 SELECT 한 번으로 조회합니다.
+- 컬럼 트랜스포머, JSON 값, `@UpdateTimestamp`, `@ManyToOne` 관계의 외래 키도 `save()`와 같은 방식으로 적용합니다.
+- WHERE 절에는 행마다 `@Version` 조건이 들어갑니다(`("id" = $1 AND "version" = $2) OR ...`). 테넌트 조건과 `SINGLE_TABLE` 서브타입 조건도 들어갑니다.
+- 갱신하지 못한 행이 있으면 `save()`와 같은 에러를 던집니다. 버전이 오래된 행이 있으면 `OptimisticLockError`를 던집니다. 테넌트 조건과 서브타입 조건을 만족하는 행 가운데 키에 해당하는 행이 없으면 `EntityNotFoundError`를 던집니다. 그리고 배치 전체를 롤백합니다.
+
+한 단계를 모든 항목에 실행한 뒤 다음 단계로 넘어갑니다. 먼저 모든 `beforeUpdate` 훅을 실행합니다. 그다음 UPDATE를 실행하고 마지막으로 모든 `afterUpdate` 훅을 실행합니다. 반면 반복문 안에서 `save()`를 호출하면 행마다 `beforeUpdate`와 `afterUpdate`가 번갈아 실행됩니다.
+
+행이 있는지는 `save()`와 같은 방식으로 판단합니다. 자동 증가 기본 키를 쓰면 키가 있는 항목을 저장된 행으로 봅니다. 그 밖의 키는 배치 전체에서 SELECT 한 번으로 확인합니다. 다음 경우에는 `saveMany()`가 항목마다 `save()`를 차례로 호출합니다.
+
+- 배치에 항목이 하나뿐일 때
+- 키가 없는 항목이 있을 때
+- 같은 키가 두 번 이상 나올 때
+- 기본 키가 복합 기본 키일 때
+- 엔티티가 테이블 두 개에 걸친 `JOINED` 자식이거나 `TABLE_PER_CLASS` 루트일 때
+- 저장되지 않은 행을 가리키는 키가 있어서 INSERT와 UPDATE가 섞일 때
 
 ---
 

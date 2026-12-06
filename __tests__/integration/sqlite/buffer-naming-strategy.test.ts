@@ -111,12 +111,11 @@ describe("[Integration] SQLite: WriteBuffer under SnakeNamingStrategy", () => {
     expect(rows[0].full_name).toBe("Robert");
   });
 
-  it("batch UPDATE (CASE WHEN) targets the snake column, not the property key", async () => {
+  it("batch UPDATE targets the snake column, not the property key", async () => {
     const a: any = await conn.em.save(Usr, { fullName: "A" } as any);
     const b: any = await conn.em.save(Usr, { fullName: "B" } as any);
 
-    // batchUpdate:true + 2 single-PK, non-versioned rows exercises the raw
-    // CASE WHEN path (no per-row save fallback).
+    // batchUpdate:true + 2 dirty rows of one class takes the batched UPDATE.
     const buf: WriteBuffer = (conn.em as any).buffer({ batchUpdate: true });
     const la: any = await buf.findOne(Usr, { where: { id: a.id } as any });
     const lb: any = await buf.findOne(Usr, { where: { id: b.id } as any });

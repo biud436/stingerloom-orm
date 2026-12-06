@@ -100,7 +100,7 @@ const users = await em.saveMany(User, [{ name: "Alice" }]);
 |--------|----------|----------------|---------|
 | `insertMany()` | All | 1 | `{ affected: number }` |
 | `insertManyAndReturn()` | PostgreSQL, SQLite 3.35+, MariaDB 10.5+ | 1 | Entity instances |
-| `saveMany()` | All | N (one per row) | Entity instances |
+| `saveMany()` | All | 1 INSERT and 1 read-back SELECT (RETURNING on PostgreSQL) when every row is new and the key is generated; otherwise 1-2 per row | Entity instances |
 
 Use `insertMany()` when you do not need the rows back and must support MySQL. Use `insertManyAndReturn()` when you need the rows back and target PostgreSQL, SQLite or MariaDB. Use `saveMany()` when you need rows back on MySQL, or when the batch contains a mix of new and existing entities (INSERT vs UPDATE per row).
 
@@ -120,7 +120,15 @@ const users = await em.saveMany(User, [
 // Returns the saved entities with generated PKs
 ```
 
-Under the hood, `saveMany()` wraps all operations in a single transaction and processes each item one by one. For the example above, the SQL timeline looks like:
+Under the hood, `saveMany()` wraps all operations in a single transaction. It writes each item the way `save()` would, and combines the statements when the whole batch allows it:
+
+| Items | Statements |
+|-------|------------|
+| Every item is new and the key is generated | One multi-row INSERT, then one read-back (RETURNING on PostgreSQL) |
+| Every item names a stored row | Batched UPDATEs; see [Updating existing rows](#updating-existing-rows) |
+| A mix of new and stored rows, or anything else | One `save()` per item, in order |
+
+The example above mixes a new row and a stored one, so the items go one by one. The SQL timeline looks like:
 
 ```sql
 -- Step 1: BEGIN transaction
@@ -140,7 +148,44 @@ UPDATE "user" SET "name" = $1, "email" = $2 WHERE "id" = $3 RETURNING *
 COMMIT
 ```
 
-The tradeoff is clear: `saveMany()` sends one query per item (slower for pure inserts), but it handles mixed create/update scenarios that `insertMany()` cannot.
+A mixed batch costs one or two statements per item, but it handles mixed create/update scenarios that `insertMany()` cannot. A batch that matches one of the first two rows of the table above costs a few statements in total.
+
+### Updating existing rows
+
+When every item names a row that is already stored, `saveMany()` writes them with one UPDATE per 500 rows. Each column becomes a `CASE` over the primary key:
+
+```typescript
+await em.saveMany(User, [
+  { id: 1, name: "Alice", email: "alice@example.com" },
+  { id: 2, name: "Bob" },
+]);
+```
+
+```sql
+-- PostgreSQL
+UPDATE "user" SET
+  "name"  = CASE "id" WHEN $1 THEN $2 WHEN $3 THEN $4 ELSE "name" END,
+  "email" = CASE "id" WHEN $5 THEN $6 ELSE "email" END
+WHERE "id" IN ($7, $8) RETURNING *
+```
+
+A row that leaves a column out keeps its stored value (`ELSE "email"`). A wide entity gets fewer rows per statement, so the bind parameters stay under every driver's limit.
+
+Each row still gets what `save()` gives it:
+
+- Validation, `beforeUpdate` / `afterUpdate` hooks, events and subscribers. A subscriber's `databaseEntity` comes from one SELECT for the whole batch.
+- Column transformers, JSON values, `@UpdateTimestamp` and the foreign keys of `@ManyToOne` relations.
+- The `@Version` guard of each row (`WHERE ("id" = $1 AND "version" = $2) OR ...`), and the tenant and `SINGLE_TABLE` subtype predicates.
+- The error `save()` throws for a row that was not written: `OptimisticLockError` for a stale version, `EntityNotFoundError` for a key that names no row the UPDATE may touch. The whole batch rolls back.
+
+Each step runs for every item before the next one starts: all `beforeUpdate` hooks, then the UPDATE, then all `afterUpdate` hooks. `save()` called in a loop alternates them per row instead.
+
+Whether the rows exist is decided the way `save()` decides it: an auto-increment key by its presence, any other key by one SELECT for the batch. `saveMany()` writes the items one by one, as `save()` would, when:
+
+- the batch has a single item, an item without its key, or the same key twice;
+- the primary key is composite;
+- the entity is a `JOINED` child, which spans two tables, or a `TABLE_PER_CLASS` root;
+- some keys name rows that are not stored, so the batch mixes INSERTs and UPDATEs.
 
 ---
 

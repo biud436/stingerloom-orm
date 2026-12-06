@@ -1,10 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { ClazzType } from "../../../utils";
-import { ENTITY_TOKEN } from "../../../decorators/Entity";
-import { VERSION_TOKEN } from "../../../decorators/Version";
-import { CREATE_TIMESTAMP_TOKEN } from "../../../decorators/CreateTimestamp";
-import { UPDATE_TIMESTAMP_TOKEN } from "../../../decorators/UpdateTimestamp";
-import { isNonTenantEntity } from "../../../decorators/TenantColumn";
 import { PluginContext } from "../PluginContext";
 import { TrackedEntry, PersistEntry } from "./BufferEntry";
 import {
@@ -23,7 +18,6 @@ import {
 import { InvalidQueryError } from "../../../errors/InvalidQueryError";
 import { CascadeProcessor } from "./CascadeProcessor";
 import { InheritanceResolver } from "../../InheritanceResolver";
-import { runInternalQuery } from "../../entity-manager/internal-query";
 import type { EntityManager } from "../../EntityManager";
 
 /**
@@ -122,45 +116,6 @@ export class FlushExecutor {
         }
       }
     }
-  }
-
-  /**
-   * #162/#163: Check if entity has ORM-managed metadata (version, timestamps)
-   * that would be bypassed by batch operations.
-   *
-   * Retained for the UPDATE-batch path (`flushUpdatesBatched`), where
-   * per-row WHERE version=? (optimistic locking) still requires per-row
-   * SQL. The INSERT-batch path no longer uses this — #244 pre-injects
-   * timestamps / initial version on each entry so those columns ride along
-   * in the multi-row INSERT.
-   */
-  private hasOrmManagedFields(entityClass: ClazzType<any>): boolean {
-    // @Version / @CreateTimestamp / @UpdateTimestamp store their metadata
-    // on the class constructor (see each decorator). Earlier revisions
-    // looked up on `entityClass.prototype`, which silently returned
-    // undefined — the check was a no-op, so versioned entities flowed
-    // through the batch UPDATE path bypassing their WHERE version=? guard.
-    const hasVersion = Reflect.getMetadata(VERSION_TOKEN, entityClass);
-    const hasCreateTs = Reflect.getMetadata(CREATE_TIMESTAMP_TOKEN, entityClass);
-    const hasUpdateTs = Reflect.getMetadata(UPDATE_TIMESTAMP_TOKEN, entityClass);
-    return !!(hasVersion || hasCreateTs || hasUpdateTs);
-  }
-
-  /**
-   * True when the entity carries a tenant discriminator under the
-   * `"tenant_column"` strategy.
-   *
-   * The batched `UPDATE … WHERE pk IN (…)` is hand-built SQL that never
-   * receives the automatic tenant predicate, so a dirty instance loaded under
-   * one tenant and flushed under another would rewrite the original owner's
-   * row. Those entities take the per-row `save()` path instead, which is
-   * tenant-scoped — batching is an optimization, isolation is not.
-   */
-  private isTenantScoped(entityClass: ClazzType<any>): boolean {
-    return (
-      this.ctx.em.getTenantColumnConfig() !== null &&
-      !isNonTenantEntity(entityClass)
-    );
   }
 
   /**
@@ -420,8 +375,12 @@ export class FlushExecutor {
   }
 
   /**
-   * Batch UPDATE for multiple dirty entities of the same type.
-   * Uses CASE WHEN pk = ? THEN ? END expressions per changed column.
+   * Batch UPDATE for multiple dirty entities of the same type: one
+   * `saveMany()` per entity class, which writes the rows in batched UPDATE
+   * statements with save()'s semantics (validation, hooks, subscribers,
+   * write transforms, `@Version` / `@UpdateTimestamp`, tenant and subtype
+   * predicates, the affected-row check). Each instance is then synced as
+   * the per-row path syncs it.
    */
   async flushUpdatesBatched(
     txEm: EntityManager,
@@ -463,96 +422,29 @@ export class FlushExecutor {
       const items = rawItems.filter(({ entry }) => !visited.has(entry.instance));
       if (items.length === 0) continue;
 
-      // Fallback to individual save for: single item, composite PK, or entities with version/timestamp (#163)
-      if (
-        items.length === 1 ||
-        items[0].entry.pkColumns.length > 1 ||
-        this.hasOrmManagedFields(entityClass) ||
-        this.isTenantScoped(entityClass)
-      ) {
-        for (const { entry, diff } of items) {
-          if (visited.has(entry.instance)) continue;
-          await this.emitFlushEvent("preUpdate", entry.entity, entry.instance, diff);
-          const saveData = this.idMap.extractColumnData(entry.instance, entry.columnNames);
-          const updated = await txEm.save(entry.entity, saveData);
-          if (updated) {
-            for (const col of entry.columnNames) {
-              const freshValue = (updated as any)[col];
-              if (freshValue !== undefined) entry.instance[col] = freshValue;
-            }
-          }
-          // Keep the instance's @Version / @UpdateTimestamp consistent with
-          // the row the save just wrote (MySQL without RETURNING does not
-          // report them back) — parity with the per-row flush path, which
-          // runs the same sync after every dirty UPDATE.
-          this.ensureVersionIncrement(entry.entity, entry.instance, entry.snapshot);
-          this.ensureTimestamps(entry.entity, entry.instance, false);
-          result.updates++;
-          visited.add(entry.instance);
-          await this.emitFlushEvent("postUpdate", entry.entity, entry.instance, diff);
-          await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result);
-        }
-        continue;
+      // preUpdate fires before the instance is read, as on the per-row path,
+      // so listener mutations ride along.
+      for (const { entry, diff } of items) {
+        await this.emitFlushEvent("preUpdate", entry.entity, entry.instance, diff);
       }
-
-      // Build batch UPDATE with CASE WHEN. columnNames/pkColumns/diff keys are
-      // PROPERTY keys; map each to its DB column for the SQL identifier
-      // (NamingStrategy-aware) while reading values off the instance/diff by
-      // property key.
-      const entityMeta = Reflect.getMetadata(ENTITY_TOKEN, entityClass);
-      const tableName = entityMeta?.name || entityClass.name;
-      const wrappedTable = this.ctx.wrapTable(tableName);
-      const colMap = new Map(
-        this.idMap.getColumnBindings(entityClass).map(b => [b.prop, b.column]),
+      const saveData = items.map(({ entry }) =>
+        this.idMap.extractColumnData(entry.instance, entry.columnNames),
       );
-      const pkProp = items[0].entry.pkColumns[0];
-      const wrappedPk = this.ctx.wrap(colMap.get(pkProp) ?? pkProp);
-
-      // Emit preUpdate BEFORE building the SQL, then recompute each diff so
-      // listener mutations ride along — the per-row path fires the event
-      // before save(), which reads the (possibly mutated) instance.
-      for (const item of items) {
-        await this.emitFlushEvent("preUpdate", item.entry.entity, item.entry.instance, item.diff);
-        const recomputed = this.strategy.diff(
-          item.entry.instance,
-          item.entry.snapshot,
-          item.entry.columnNames,
-          item.entry.pkColumns,
-        );
-        if (recomputed) item.diff = recomputed;
-      }
-
-      // Collect all changed columns (property keys) across all items
-      const changedCols = new Set<string>();
-      for (const { diff } of items) {
-        for (const col of Object.keys(diff)) changedCols.add(col);
-      }
-
-      const setClauses: string[] = [];
-      const params: any[] = [];
-
-      for (const col of changedCols) {
-        const wrappedCol = this.ctx.wrap(colMap.get(col) ?? col);
-        const cases: string[] = [];
-        for (const { entry, diff } of items) {
-          if (col in diff) {
-            cases.push(`WHEN ${wrappedPk} = ? THEN ?`);
-            params.push(entry.instance[pkProp], diff[col]);
+      const saved = await txEm.saveMany(entityClass, saveData);
+      items.forEach(({ entry }, i) => {
+        const updated = saved[i];
+        if (updated) {
+          for (const col of entry.columnNames) {
+            const freshValue = (updated as any)[col];
+            if (freshValue !== undefined) entry.instance[col] = freshValue;
           }
         }
-        if (cases.length > 0) {
-          setClauses.push(`${wrappedCol} = CASE ${cases.join(" ")} ELSE ${wrappedCol} END`);
-        }
-      }
-
-      // WHERE pk IN (...)
-      const pkValues = items.map(({ entry }) => entry.instance[pkProp]);
-      const placeholders = pkValues.map(() => "?").join(", ");
-      params.push(...pkValues);
-
-      const sql = `UPDATE ${wrappedTable} SET ${setClauses.join(", ")} WHERE ${wrappedPk} IN (${placeholders})`;
-      // Reached only by entities without a tenant column (see isTenantScoped).
-      await runInternalQuery(() => txEm.query(sql, params));
+        // Keep the instance's @Version / @UpdateTimestamp consistent with
+        // the row just written (MySQL without RETURNING does not report
+        // them back), as the per-row flush path does.
+        this.ensureVersionIncrement(entry.entity, entry.instance, entry.snapshot);
+        this.ensureTimestamps(entry.entity, entry.instance, false);
+      });
 
       result.updates += items.length;
       // Mark every batched instance visited BEFORE running cascades, so a
