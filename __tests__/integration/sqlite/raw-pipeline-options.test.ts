@@ -106,8 +106,8 @@ describe("[Integration] SQLite: em.pipe() options and keyset batches", () => {
       expect(thrown(() => em.pipe(RpoItem, { limit: [0, 2] })).message).toContain(
         "'limit' is not a pipe() option",
       );
-      expect(thrown(() => em.pipe(RpoItem, { withDeleted: true })).message).toContain(
-        "a pipeline does not filter soft-deleted rows",
+      expect(thrown(() => em.pipe(RpoItem, { onlyDeleted: true })).message).toContain(
+        "'onlyDeleted' is not a pipe() option: a pipeline has no trash-only read.",
       );
       expect(thrown(() => em.pipe(RpoItem, { relations: ["author"] })).message).toContain(
         "Load relations with find()",
@@ -117,7 +117,7 @@ describe("[Integration] SQLite: em.pipe() options and keyset batches", () => {
     it("suggests the option a misspelled key meant", () => {
       const err = thrown(() => em.pipe(RpoItem, { batchsize: 10 }));
       expect(err.message).toContain("Unknown option 'batchsize'. Did you mean 'batchSize'?");
-      expect(err.suggestion).toBe("pipe() takes: where, orderBy, select, batchSize, keyset.");
+      expect(err.suggestion).toBe("pipe() takes: where, orderBy, select, batchSize, keyset, withDeleted.");
     });
 
     it("rejects a select that is not a list of properties and a batchSize that is not a positive integer", () => {

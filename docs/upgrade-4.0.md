@@ -146,6 +146,16 @@ SQLite has one connection. Overlapping transactions on it used to interleave, so
 
 A transaction that awaits work running outside it, such as a promise another request created, holds the connection that work waits for, so both wait until the timeout. Do that work inside the callback or after the transaction ([Transactions on SQLite](./transactions.md#transactions-on-sqlite)).
 
+### `em.pipe()` skips soft-deleted rows
+
+The raw pipeline read every row, soft-deleted ones included, and rejected `withDeleted`. It now hides rows whose `@DeletedAt` column is set, as `find()` does, in every batch and in `count()`. A pipeline that has to read every row, such as a full export or a purge job, passes the new option:
+
+```typescript
+em.pipe(User, { withDeleted: true });
+```
+
+An entity without `@DeletedAt` reads the same rows as before ([Soft-Deleted Rows](./raw-pipeline.md#soft-deleted-rows)).
+
 ### Smaller differences
 
 - `explain()` plans the statement `find()` runs, joins and inheritance included, instead of a statement of its own.
