@@ -805,7 +805,8 @@ interface DatabaseClientOptions {
   synchronize?: boolean | "safe" | "dry-run" | SynchronizeOptions;  // 모드, 또는 객체 { mode, continueOnError, failOnDestructiveChange, logDDL } (기본값: false)
   schema?: string;               // PostgreSQL 스키마 (기본값: "public")
   charset?: string;              // MySQL 문자셋
-  datesStrings?: boolean;        // MySQL 날짜를 문자열로 반환
+  datesStrings?: boolean;        // MySQL: raw 쿼리 결과의 날짜를 문자열로 반환
+  timezone?: string;             // 세션 타임존: "Z", "+09:00", PostgreSQL은 IANA 타임존 이름도 가능("날짜와 타임존" 참고)
   queryTimeout?: number;         // 전역 쿼리 타임아웃 (ms)
   unknownWriteKeys?: "warn" | "throw" | "ignore"; // save/insert/upsert 페이로드의 미지 키와 쓰이지 않는 관계 행: 한 번 로그 / 거절 / 그냥 버림 (기본값: "warn")
   pool?: PoolOptions;            // 연결 풀 설정

@@ -705,6 +705,7 @@ interface DatabaseClientOptions {
   schema?: string;
   charset?: string;
   datesStrings?: boolean;
+  timezone?: string; // "Z", "+09:00", or an IANA zone name on PostgreSQL
   queryTimeout?: number;
   pool?: PoolOptions;
   retry?: RetryOptions;

@@ -590,7 +590,7 @@ UPDATE "articles" SET "title" = 'Hello v2', "updatedAt" = '2026-06-30 11:45:00'
 WHERE "id" = 1;
 ```
 
-`save()`에서 타임스탬프 컬럼에 값을 명시하면 자동 생성 값 대신 그 값을 씁니다. 데이터 마이그레이션에 유용합니다. PostgreSQL에서 시간대를 반영하는 컬럼이 필요하면 `t.timestamptz()`를 쓰세요.
+`save()`에서 타임스탬프 컬럼에 값을 명시하면 자동 생성 값 대신 그 값을 씁니다. 데이터 마이그레이션에 유용합니다. PostgreSQL에서 타임존을 반영하는 컬럼이 필요하면 `t.timestamptz()`를 쓰세요.
 
 ## 계산 컬럼
 

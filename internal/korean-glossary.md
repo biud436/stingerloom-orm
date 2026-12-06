@@ -143,6 +143,9 @@
 | canonical store | 기준 저장소 | canonical store | 데코레이터가 메타데이터를 처음 기록하는 저장소입니다. |
 | public layer, tenant layer | public 레이어, 테넌트 레이어 | Public layer, tenant layer | 레이어드 메타데이터의 레이어입니다. |
 | handler | 핸들러 | handler | |
+| time zone | 타임존 | 시간대, 표준시간대 | 옵션 이름은 `timezone`으로 그대로 씁니다. |
+| UTC offset | 오프셋 | 시차 | `"+09:00"` 같은 값입니다. 페이지네이션의 오프셋과는 문맥으로 구분합니다. |
+| daylight saving time | 서머타임 | 일광 절약 시간 | |
 
 ## 동작을 나타내는 말
 

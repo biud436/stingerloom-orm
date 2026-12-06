@@ -18,6 +18,7 @@ import { DbVersion, detectDbVersion } from "../DbVersion";
 import { toConstraintViolation } from "../constraintViolation";
 import { commitFailure } from "../rollbackFailure";
 import { createConnectionErrorReporter } from "../connectionErrorReporter";
+import { mySqlTimezoneSettings, requireConnectionTimezone } from "../connectionTimezone";
 export type AnyEntity = any;
 export type IDatabaseType = "mysql" | "mariadb" | "postgres" | "sqlite";
 
@@ -28,6 +29,8 @@ export class MySqlConnector extends IConnector {
   private readonly logger = new Logger("MySqlConnector");
   private _dbVersion: DbVersion = DbVersion.UNKNOWN;
   private poolSize: number | undefined;
+  /** Session setup still running on a new connection, until a checkout awaits it. */
+  private readonly sessionReady = new WeakMap<PoolConnection, Promise<void>>();
 
   async connect(options: DatabaseClientOptions): Promise<void> {
     try {
@@ -71,6 +74,10 @@ export class MySqlConnector extends IConnector {
         sslConfig = { ...ssl };
       }
 
+      const timezone = options.timezone
+        ? mySqlTimezoneSettings(requireConnectionTimezone(options.timezone))
+        : null;
+
       const pool = mysql.createPool({
         host,
         user: username,
@@ -78,6 +85,7 @@ export class MySqlConnector extends IConnector {
         database,
         port,
         dateStrings: datesStrings,
+        ...(timezone ? { timezone: timezone.driverTimezone } : {}),
         // BIGINT beyond ±2^53 arrives as a decimal string instead of a
         // rounded number; in-range values stay numbers (bigNumberStrings off).
         supportBigNumbers: true,
@@ -95,6 +103,7 @@ export class MySqlConnector extends IConnector {
       );
       pool.on("connection", (connection) => {
         connection.on("error", (error) => reportLostConnection(error, connection));
+        if (timezone) this.setSessionTimezone(connection, timezone.statement);
       });
 
       this.isDebug = !!logging;
@@ -158,14 +167,35 @@ export class MySqlConnector extends IConnector {
   }
 
   /**
-   * Acquires a raw connection from the pool.
+   * Sets a new connection's session `time_zone`. mysql2 emits "connection"
+   * before it hands the connection to anyone, so the statement is queued
+   * ahead of every query that connection runs. A connection the statement
+   * fails on is destroyed, so no query runs in the server's zone instead; a
+   * checkout waiting for it fails with the statement's error.
+   */
+  private setSessionTimezone(connection: PoolConnection, statement: string): void {
+    const ready = new Promise<void>((resolve, reject) => {
+      connection.query(statement, (error) => {
+        if (!error) return resolve();
+        this.logger.error(`Could not set the session time zone (${statement}): ${error.message}`);
+        connection.destroy();
+        reject(error);
+      });
+    });
+    // A pooled query does not wait on this promise; checkouts do.
+    ready.catch(() => undefined);
+    this.sessionReady.set(connection, ready);
+  }
+
+  /**
+   * Acquires a raw connection from the pool, once its session setup has run.
    */
   private acquireRawConnection(): Promise<PoolConnection> {
     if (!this.pool) {
       throw new PoolNotFound();
     }
 
-    return new Promise((resolve, reject) => {
+    return new Promise<PoolConnection>((resolve, reject) => {
       this.pool?.getConnection((error, connection) => {
         if (error) {
           return reject(error);
@@ -173,6 +203,13 @@ export class MySqlConnector extends IConnector {
 
         resolve(connection);
       });
+    }).then(async (connection) => {
+      const ready = this.sessionReady.get(connection);
+      if (ready) {
+        await ready;
+        this.sessionReady.delete(connection);
+      }
+      return connection;
     });
   }
 

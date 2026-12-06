@@ -18,6 +18,10 @@ import { DbVersion, detectDbVersion } from "../DbVersion";
 import { isValidPgIdentifier } from "./pgIdentifier";
 import { toConstraintViolation } from "../constraintViolation";
 import { commitFailure } from "../rollbackFailure";
+import {
+  postgresTimezoneStatement,
+  requireConnectionTimezone,
+} from "../connectionTimezone";
 import { createConnectionErrorReporter } from "../connectionErrorReporter";
 
 /**
@@ -125,8 +129,13 @@ export class PostgresConnector extends IConnector {
         sslConfig = { ...ssl };
       }
 
-      // Every connection the pool opens starts on the configured schema.
-      const setSearchPath = `SET search_path TO ${this.escapeIdentifier(this.schema)}`;
+      // Every connection the pool opens starts on the configured schema, and
+      // in the configured time zone. Both statements go in one round trip.
+      const timezone = options.timezone ? requireConnectionTimezone(options.timezone) : null;
+      const setSession = [
+        `SET search_path TO ${this.escapeIdentifier(this.schema)}`,
+        ...(timezone ? [postgresTimezoneStatement(timezone)] : []),
+      ].join("; ");
 
       const pool = new PgPool({
         host,
@@ -139,7 +148,7 @@ export class PostgresConnector extends IConnector {
         connectionTimeoutMillis: poolOptions?.acquireTimeoutMs ?? 30000,
         idleTimeoutMillis: poolOptions?.idleTimeoutMs ?? 10000,
         ...(sslConfig ? { ssl: sslConfig } : {}),
-        ...runOnEachNewClient(setSearchPath),
+        ...runOnEachNewClient(setSession),
       });
 
       // A connection the server closes outside a statement raises "error"

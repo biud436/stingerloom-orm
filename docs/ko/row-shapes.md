@@ -218,7 +218,7 @@ export const CachedLocation = defineEntity("cached_location", {
 
 엔티티에서 시작한 쿼리 빌더의 raw 결과를 다룰 때는 여전히 `getRawMany({ coerce })`를 씁니다. 다만 예전에 엔티티 규칙과 다르던 두 부분은 이제 엔티티 규칙을 따릅니다.
 
-- `"date"`에 문자열이 들어오면 엔티티 시각 컬럼과 같은 방식으로 파싱합니다. 그래서 `YYYY-MM-DD`만 있는 값은 이제 로컬 자정이 됩니다. 예전에는 UTC 자정으로 읽혔습니다. 그래서 UTC보다 서쪽 시간대에서는 하루 전 날짜가 됐습니다.
+- `"date"`에 문자열이 들어오면 엔티티 시각 컬럼과 같은 방식으로 파싱합니다. 그래서 `YYYY-MM-DD`만 있는 값은 이제 로컬 자정이 됩니다. 예전에는 UTC 자정으로 읽혔습니다. 그래서 UTC보다 서쪽 타임존에서는 하루 전 날짜가 됐습니다.
 - `"number"`는 ±2^53을 넘는 정수를 반올림하지 않고 `BIGINT_PRECISION_LOSS`를 던집니다. 이런 컬럼에는 `"bigint"`나 `"string"`을 쓰세요.
 
 ## API

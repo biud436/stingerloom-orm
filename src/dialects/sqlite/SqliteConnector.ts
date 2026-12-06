@@ -25,6 +25,9 @@ import { toConstraintViolation } from "../constraintViolation";
  * Since SQLite is a file-based database, specify the file path in the database field
  * instead of host/port/username/password. Use ":memory:" to create an in-memory database.
  */
+/** The `timezone` warning is logged once per process. */
+let warnedTimezoneIgnored = false;
+
 export class SqliteConnector extends IConnector {
   private db?: Database.Database;
   private isDebug = false;
@@ -63,6 +66,13 @@ export class SqliteConnector extends IConnector {
       }
 
       const { database, logging } = options;
+
+      if (options.timezone && !warnedTimezoneIgnored) {
+        warnedTimezoneIgnored = true;
+        this.logger.warn(
+          `'timezone' has no effect on SQLite: the ORM stores dates as UTC ISO-8601 text. Remove the option (got "${options.timezone}").`,
+        );
+      }
 
       this.db = new DatabaseConstructor(database);
       this.isDebug = !!logging;

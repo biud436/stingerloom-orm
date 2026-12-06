@@ -130,6 +130,7 @@ Each of these was previously a silent wrong answer, or a failure far from its ca
 | An unknown name in the conflict columns of `upsert()`, `insertIgnore()`, `batchUpsert()`, `createInsertBuilder().onConflict()` | The driver's unknown-column error, or nothing on MySQL | `InvalidQueryError` with the closest name. Property keys and FK shadow properties map to their columns |
 | `SelectQueryBuilder.hint()` with text containing `*/` | Ended the comment, and the rest ran as SQL | `InvalidQueryError` |
 | `insertIgnore()`, `createInsertBuilder().doNothing()` or `attachRelation()` on MySQL / MariaDB with a row the server would change or drop (a NULL in a NOT NULL column, a value that is too long, a broken foreign key) | Stored the changed value, or dropped the row and reported `affected: 0` | `ForeignKeyViolationError` for a foreign key; `ORM_INVALID_QUERY` with the server's `errno` and `sqlMessage` on `cause` otherwise. A duplicate key is still skipped |
+| `timezone: "local"`, or a zone name such as `"Asia/Seoul"` on MySQL / MariaDB | Warned as an unknown option and ignored | `INVALID_CONFIG` at `register()`. Leave the option unset, or give an offset such as `"+09:00"` |
 | `REQUIRES_NEW` inside a transaction on SQLite | Rolled the outer transaction back and committed the rest of its work statement by statement | `ORM_UNSUPPORTED_OPERATION` before BEGIN; the outer transaction is unchanged |
 
 ## Things that return different results
@@ -165,6 +166,7 @@ An entity without `@DeletedAt` reads the same rows as before ([Soft-Deleted Rows
 - `@UniqueIndex`, `@Index` and conflict targets accept a relation's property name and use its join column.
 - On MySQL / MariaDB, `upsert()`, `batchUpsert()` and `insertIgnore()` log a warning once per entity when another unique key can decide the conflict.
 - The write buffer writes the foreign key of a `@ManyToOne` / owning `@OneToOne`, runs the entity's lifecycle hooks on flush, and checks the tenant of both rows before it links a `@ManyToMany` collection.
+- The `timezone` connection option is applied. 3.x warned that it was unknown and ignored it, so a configuration that already sets it now changes the session's time zone ([Dates and Timezones](./timezone.md#the-timezone-option)).
 - A `type: "mysql"` connection to a MariaDB server logs a warning once per server version. It keeps MySQL's feature set; declare `type: "mariadb"` for MariaDB ([MySQL / MariaDB](./configuration.md#mysql-mariadb)).
 
 The [changelog](https://github.com/biud436/stingerloom-orm/blob/main/CHANGELOG.md) has the full list, with the reason for each change.

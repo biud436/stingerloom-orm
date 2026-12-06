@@ -703,6 +703,7 @@ interface DatabaseClientOptions {
   schema?: string;
   charset?: string;
   datesStrings?: boolean;
+  timezone?: string; // "Z", "+09:00", PostgreSQL은 IANA 타임존 이름도 가능
   queryTimeout?: number;
   pool?: PoolOptions;
   retry?: RetryOptions;
