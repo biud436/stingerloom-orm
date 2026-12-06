@@ -13,7 +13,7 @@ That matters because a hand-rolled format loses information. Before 2.0.0 the ba
 | Driver | Bound `Date` becomes | Notes |
 | --- | --- | --- |
 | SQLite | ISO-8601 UTC text with milliseconds (`2026-03-01T12:34:56.789Z`) | better-sqlite3 accepts only numbers, strings, bigints, buffers and null, so the connector serializes with `toISOString()` |
-| MySQL / MariaDB | `YYYY-MM-DD HH:MM:SS[.fff]` in the connection timezone | mysql2 converts using its `timezone` option, which defaults to the Node process timezone |
+| MySQL / MariaDB | `YYYY-MM-DD HH:MM:SS[.fff]` in the connection timezone | mysql2 converts with the connection's [`timezone` option](#the-timezone-option); without it, in the Node process timezone |
 | PostgreSQL | An ISO-8601 string carrying the offset | `timestamptz` stores the instant; `timestamp` stores the wall time it resolves to |
 
 ## What you read back
@@ -42,6 +42,34 @@ Epoch integers are passed through untouched: the ORM cannot tell seconds from mi
 
 MySQL and MariaDB have no zone-aware `DATETIME` type, so `timestamptz` is created as a plain `DATETIME` and the offset is not stored. The ORM logs one warning per process when it emits that mapping. Values still round-trip as the correct instant while the application timezone is stable; if you need the server to convert between session timezones, declare `timestamp` instead — MySQL's `TIMESTAMP` stores UTC internally, at the cost of a 2038 upper bound.
 
+## The `timezone` option
+
+`timezone` sets the time zone a connection works in. Set it when the session should not follow the server's default zone, for example to store MySQL `DATETIME` values in UTC while the application processes run in another zone.
+
+```typescript
+await em.register({
+  type: "mysql",
+  // ...
+  timezone: "Z", // or an offset such as "+09:00"
+});
+```
+
+| Database | What the option does | Accepted values |
+| --- | --- | --- |
+| PostgreSQL | Runs `SET TIME ZONE` on every new connection | `"Z"` or `"UTC"`, an offset such as `"+09:00"`, an IANA zone name such as `"Asia/Seoul"` |
+| MySQL / MariaDB | Runs `SET time_zone` on every new connection, and mysql2 converts `Date` values with the same offset | `"Z"` or `"UTC"`, an offset such as `"+09:00"` |
+| SQLite | Nothing: dates are stored as UTC text. The ORM logs one warning | |
+
+Without the option the session keeps the server's default zone, and mysql2 converts in the Node process's zone.
+
+- On MySQL and MariaDB, the values the server makes (`CURRENT_TIMESTAMP`, `NOW()`, a `TIMESTAMP` column) and the `Date` values the application writes use the same zone. Setting only one of the two would shift the other by the difference.
+- MySQL and MariaDB reject a zone name such as `"Asia/Seoul"` at `register()`, because mysql2 converts with a fixed offset and cannot follow daylight saving time. Use the offset.
+- On PostgreSQL an offset is sent as an `INTERVAL`, so `"+09:00"` means nine hours east of UTC. PostgreSQL itself reads the string `'+09:00'` as a POSIX zone, nine hours west.
+- On PostgreSQL the option changes what the server computes: `now()` stored into a `timestamp` column, and `date_trunc()` or `::date` on a `timestamptz`. pg still reads a `timestamp` (without time zone) in the Node process's zone. A `timestamp` value the server fills therefore reads back shifted unless `timezone` matches the process zone, so declare such columns `timestamptz`.
+- A value the option does not accept fails `register()` with `INVALID_CONFIG`. `"local"` is not accepted: leave the option unset to keep the process zone.
+
+`datesStrings` (MySQL / MariaDB) returns dates as strings from raw queries only, such as `em.query()` and `getRawMany()`. Entity reads convert those strings back to `Date` in the Node process's zone, so combining `datesStrings` with `timezone` logs a warning.
+
 ## Choosing a timezone for your application
 
 The safest configuration is the boring one: **run every application process in UTC** (`TZ=UTC`) and let the presentation layer localize. Then the MySQL wall-clock encoding and the SQLite local-time fallback both coincide with UTC, and a value cannot shift when a process moves between machines.
@@ -49,7 +77,7 @@ The safest configuration is the boring one: **run every application process in U
 If your processes do not run in UTC:
 
 - Prefer `timestamptz` on PostgreSQL. It stores an instant, so no process-timezone assumption reaches the database.
-- On MySQL, keep the `timezone` option of every connection consistent across all processes writing the same table. Two processes in different zones writing `DATETIME` values will disagree about what the stored wall time means.
+- On MySQL, set the same [`timezone` option](#the-timezone-option) on every process writing the same table. Two processes converting in different zones disagree about what a stored `DATETIME` wall time means.
 - On SQLite, values written by 2.0.0 and later are UTC-marked, so they are unambiguous regardless of process timezone.
 
 ## Testing across timezones

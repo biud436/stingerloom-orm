@@ -795,7 +795,8 @@ interface DatabaseClientOptions {
   synchronize?: boolean | "safe" | "dry-run" | SynchronizeOptions;  // mode, or object { mode, continueOnError, failOnDestructiveChange, logDDL } (default: false)
   schema?: string;               // PostgreSQL schema (default: "public")
   charset?: string;              // MySQL charset
-  datesStrings?: boolean;        // Return MySQL dates as strings
+  datesStrings?: boolean;        // MySQL: raw query results return dates as strings
+  timezone?: string;             // Session time zone: "Z", "+09:00", or an IANA name on PostgreSQL (see Dates and Timezones)
   queryTimeout?: number;         // Global query timeout (ms)
   unknownWriteKeys?: "warn" | "throw" | "ignore"; // unknown keys, and related rows no write persists, in save/insert/upsert payloads: log once, reject, or drop silently (default: "warn")
   pool?: PoolOptions;            // Connection pool settings

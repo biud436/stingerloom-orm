@@ -8,6 +8,7 @@ import type { QueryCacheOptions } from "./cache/QueryResultCache";
 import { Logger } from "../utils/Logger";
 import { closestIdentifier } from "../utils/closestIdentifier";
 import { DbVersion } from "../dialects/DbVersion";
+import { parseConnectionTimezone } from "../dialects/connectionTimezone";
 import {
   ObjectShape,
   OptionRule,
@@ -150,8 +151,27 @@ interface BaseDatabaseClientOptions {
    */
   entities: (AnyEntity | string)[];
 
-  /** MySQL Only: Forces date types to be returned as strings */
+  /**
+   * MySQL / MariaDB only: mysql2 returns `DATE`, `DATETIME` and `TIMESTAMP`
+   * values as strings instead of `Date`. Only raw reads (`em.query()`,
+   * `getRawMany()`) see the strings: entity reads convert them back to
+   * `Date`, reading a zone-less string in the Node process's time zone.
+   */
   datesStrings?: boolean;
+
+  /**
+   * The time zone the connection works in.
+   *
+   * - PostgreSQL sets the session `TimeZone` on every new connection.
+   * - MySQL / MariaDB set the session `time_zone` on every new connection,
+   *   and mysql2 converts `Date` values with the same offset.
+   * - SQLite ignores it with a warning: dates are stored as UTC text.
+   *
+   * Accepts `"Z"` or `"UTC"`, an offset such as `"+09:00"`, and on PostgreSQL
+   * an IANA zone name such as `"Asia/Seoul"`. Unset, the server's default
+   * session zone applies, and mysql2 converts in the Node process's zone.
+   */
+  timezone?: string;
 
   /**
    * Maximum number of connections in the pool.
@@ -607,6 +627,14 @@ const versionOverrideRule: OptionRule = (value, path, problems) => {
   }
 };
 
+const timezoneRule: OptionRule = (value, path, problems) => {
+  if (typeof value !== "string" || !parseConnectionTimezone(value)) {
+    problems.push(
+      `'${path}' must be "Z", "UTC", an offset such as "+09:00" or a zone name such as "Asia/Seoul", got ${showValue(value)}.`,
+    );
+  }
+};
+
 /**
  * What each top-level option accepts. The keys are every option any
  * DatabaseClientOptions variant declares: a key missing here is warned
@@ -629,6 +657,7 @@ const DATABASE_OPTION_RULES: ObjectShape = {
   ),
   entities: isArrayOf(entityEntryRule),
   datesStrings: isBoolean,
+  timezone: timezoneRule,
   connectionLimit: isPositiveInteger,
   charset: isNonEmptyString,
   schema: isNonEmptyString,
@@ -801,6 +830,24 @@ export function validateDatabaseClientOptions(
     pool.min > pool.max
   ) {
     errors.push(`'pool.min' (${pool.min}) cannot exceed 'pool.max' (${pool.max}).`);
+  }
+
+  // mysql2 converts dates with a fixed offset, so a zone name is refused for
+  // the MySQL family. An entity read parses a datesStrings string in the
+  // process's zone, not in the connection's.
+  const timezone =
+    typeof options.timezone === "string" ? parseConnectionTimezone(options.timezone) : null;
+  const isMySqlFamily = options.type === "mysql" || options.type === "mariadb";
+  if (isMySqlFamily && timezone?.kind === "named") {
+    errors.push(
+      `'timezone' must be "Z", "UTC" or an offset such as "+09:00" for ${options.type}, got the zone name "${options.timezone}": mysql2 converts dates with a fixed offset.`,
+    );
+  }
+  if (isMySqlFamily && timezone && options.datesStrings) {
+    validationLogger.warn(
+      `'datesStrings' with 'timezone'${connSuffix}: entity reads convert the date strings in the Node process's time zone, not in '${options.timezone}'. ` +
+        "Leave 'datesStrings' off unless only raw queries read dates.",
+    );
   }
 
   if (errors.length > 0) {

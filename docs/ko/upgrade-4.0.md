@@ -143,6 +143,7 @@ price!: number;
 | `upsert()`, `insertIgnore()`, `batchUpsert()`, `createInsertBuilder().onConflict()`의 충돌 컬럼으로 지정한 존재하지 않는 이름 | 드라이버의 unknown column 에러. MySQL에서는 아무 반응 없음 | 가장 가까운 이름을 알리는 `InvalidQueryError`. 속성 키와 외래 키 섀도 속성은 컬럼 이름으로 바꿉니다 |
 | `*/`가 든 텍스트를 넘긴 `SelectQueryBuilder.hint()` | 주석이 끝나고 나머지가 SQL로 실행됨 | `InvalidQueryError` |
 | MySQL과 MariaDB에서 서버가 값을 바꾸거나 행을 버리는 `insertIgnore()`, `createInsertBuilder().doNothing()`, `attachRelation()`. NOT NULL 컬럼의 NULL, 너무 긴 값, 외래 키 위반이 이런 경우입니다 | 바뀐 값을 저장하거나 행을 버리고 `affected: 0`을 반환 | 외래 키 위반은 `ForeignKeyViolationError`. 그 밖에는 `ORM_INVALID_QUERY`이고 `cause`에 서버의 `errno`와 `sqlMessage`가 들어 있습니다. 중복 키는 예전처럼 건너뜁니다 |
+| `timezone: "local"`, MySQL과 MariaDB에서 `"Asia/Seoul"` 같은 타임존 이름을 준 `timezone` | 알 수 없는 옵션이라고 경고하고 무시 | `register()`에서 `INVALID_CONFIG`. 옵션을 지정하지 않거나 `"+09:00"` 같은 오프셋을 씁니다 |
 | SQLite에서 트랜잭션 안의 `REQUIRES_NEW` | 바깥 트랜잭션을 롤백하고 나머지 작업을 SQL 문 하나씩 커밋 | BEGIN 전에 `ORM_UNSUPPORTED_OPERATION`. 바깥 트랜잭션은 그대로입니다 |
 
 ## 결과가 달라지는 경우
@@ -178,6 +179,7 @@ em.pipe(User, { withDeleted: true });
 - `@UniqueIndex`, `@Index`, 충돌 대상에 관계의 속성 이름을 쓰면 그 관계의 조인 컬럼으로 해석합니다.
 - MySQL과 MariaDB에서 다른 고유 키가 충돌을 판정할 수 있으면 `upsert()`, `batchUpsert()`, `insertIgnore()`가 엔티티마다 한 번 경고를 남깁니다.
 - 쓰기 버퍼는 `@ManyToOne`과 소유 측 `@OneToOne`의 외래 키 값을 저장합니다. flush할 때 엔티티의 생명주기 훅도 실행합니다. 그리고 `@ManyToMany` 컬렉션을 연결하기 전에 양쪽 행의 테넌트를 확인합니다.
+- 연결 옵션 `timezone`이 이제 적용됩니다. 3.x는 이 옵션을 알 수 없는 옵션이라고 경고하고 무시했습니다. 그래서 이미 `timezone`을 지정한 설정에서는 세션 타임존이 바뀝니다. 자세한 내용은 [날짜와 타임존](./timezone.md#timezone-옵션)에 있습니다.
 - `type: "mysql"`로 MariaDB 서버에 연결하면 ORM이 서버 버전마다 한 번 경고를 남깁니다. 동작은 MySQL 기준 그대로입니다. 그래서 MariaDB에는 `type: "mariadb"`를 지정하세요. 자세한 내용은 [MySQL / MariaDB](./configuration.md#mysql-mariadb)에 있습니다.
 
 변경 사항 전체와 각각의 이유는 [변경 이력](https://github.com/biud436/stingerloom-orm/blob/main/CHANGELOG.md)에 있습니다.
