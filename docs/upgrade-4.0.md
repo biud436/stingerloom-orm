@@ -2,6 +2,8 @@
 
 4.0 reports failures as typed `OrmError`s instead of the driver's own errors, refuses relation declarations the schema cannot build, and closes paths that lost data in `save()` round trips and the write buffer. It also removes the Prisma schema importer. Most applications upgrade by changing the version number, then checking two places: error handlers that read driver error codes, and the first `synchronize` against an existing database.
 
+MySQL and MariaDB projects also need `mysql2` 3.23.1 or later ([details](#mysql2-3-23-1-or-later)).
+
 ```bash
 pnpm add @stingerloom/orm@4
 ```
@@ -38,6 +40,25 @@ npx stingerloom introspect
 ```
 
 Entity files the importer already wrote keep working: they import only decorators and types the package still exports.
+
+## `mysql2` 3.23.1 or later
+
+The `mysql2` peer dependency range is `^3.23.1`; Stingerloom 3.x accepted `^3.0.0`. Older `mysql2` releases have published security advisories, and these are in code the ORM runs on every connection:
+
+- Before 3.9.8: remote code execution and prototype pollution through result parsing.
+- Before 3.22.0: the password is sent without TLS when the server, or a machine in between, asks to switch to the `mysql_clear_password` authentication plugin ([GHSA-3f6p-5ww8-9rcr](https://github.com/advisories/GHSA-3f6p-5ww8-9rcr)).
+
+3.23.1 is the first release with no known advisory.
+
+With an older `mysql2` installed, npm refuses the install with `ERESOLVE` and pnpm warns about an unmet peer dependency. Update the driver with the ORM:
+
+```bash
+pnpm add @stingerloom/orm@4 mysql2@^3.23.1
+```
+
+The command above installs the newest 3.x release. From 3.26 on, mysql2 no longer asks a MySQL 8 server for its RSA public key over a connection without TLS, so a login that needs the key fails. [MySQL 8 logins without TLS](./configuration.md#mysql-8-logins-without-tls) lists the options that fix it.
+
+PostgreSQL and SQLite projects need no change.
 
 ## Errors
 
