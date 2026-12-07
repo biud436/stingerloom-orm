@@ -152,6 +152,11 @@
 | authentication plugin | 인증 플러그인 | 인증 방식 | MySQL의 `caching_sha2_password` 같은 로그인 방식입니다. ORM 플러그인(`StingerloomPlugin`)과 구분하려고 항상 "인증"을 붙입니다. |
 | status variable | 상태 변수 | 스테이터스 변수 | MySQL에서 `SHOW STATUS`로 조회하는 서버 변수입니다. |
 | public key | 공개 키 | 공개키, 퍼블릭 키 | RSA 공개 키처럼 씁니다. 옵션 이름 `serverPublicKey`는 그대로 씁니다. |
+| peer dependency | peer 의존성 | 피어 의존성 | `package.json`의 `peerDependencies`에 선언한 패키지입니다. |
+| security advisory | 보안 권고 | 보안 공지, 어드바이저리 | GitHub Advisory Database와 `pnpm audit`이 보고하는 취약점 항목입니다. 처음 나올 때 원어를 붙입니다. 문맥이 분명하면 "권고"로 줄입니다. advisory lock과는 다른 말입니다. |
+| remote code execution | 원격 코드 실행 | RCE | |
+| prototype pollution | 프로토타입 오염 | | 처음 나올 때 원어를 붙입니다. |
+| vulnerability | 취약점 | 취약성 | |
 
 ## 동작을 나타내는 말
 

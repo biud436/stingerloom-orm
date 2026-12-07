@@ -4,6 +4,8 @@
 
 대부분의 애플리케이션은 버전을 올린 뒤 두 곳만 확인하면 됩니다. 하나는 드라이버 에러 코드를 읽는 에러 처리 코드입니다. 다른 하나는 기존 데이터베이스에서 처음 실행하는 `synchronize`입니다.
 
+MySQL과 MariaDB 프로젝트는 `mysql2`도 3.23.1 이상으로 올려야 합니다. 자세한 내용은 [`mysql2` 최소 버전 3.23.1](#mysql2-최소-버전-3-23-1)에 있습니다.
+
 ```bash
 pnpm add @stingerloom/orm@4
 ```
@@ -45,6 +47,25 @@ npx stingerloom introspect
 ```
 
 임포터가 이미 생성한 엔티티 파일은 그대로 동작합니다. 그 파일은 패키지가 계속 내보내는 데코레이터와 타입만 가져다 쓰기 때문입니다.
+
+## `mysql2` 최소 버전 3.23.1
+
+peer 의존성 `mysql2`의 버전 범위가 `^3.23.1`로 바뀌었습니다. Stingerloom 3.x의 범위는 `^3.0.0`이었습니다. 3.23.1보다 낮은 `mysql2`에는 공개된 보안 권고(security advisory)가 있습니다. 아래 권고가 다루는 코드는 모두 ORM이 연결마다 실행합니다.
+
+- 3.9.8 미만: 결과 파싱 과정에 원격 코드 실행과 프로토타입 오염(prototype pollution) 취약점이 있습니다.
+- 3.22.0 미만: 서버나 네트워크 경로에 있는 장비가 `mysql_clear_password` 인증 플러그인으로 전환하라고 요청하면 mysql2가 TLS 없이 비밀번호를 보냅니다([GHSA-3f6p-5ww8-9rcr](https://github.com/advisories/GHSA-3f6p-5ww8-9rcr)).
+
+알려진 권고가 없는 첫 버전이 3.23.1입니다.
+
+이보다 낮은 `mysql2`가 설치되어 있으면 npm은 `ERESOLVE` 에러로 설치를 거부합니다. pnpm은 peer 의존성이 맞지 않는다는 경고를 출력합니다. ORM을 올릴 때 드라이버도 함께 올립니다.
+
+```bash
+pnpm add @stingerloom/orm@4 mysql2@^3.23.1
+```
+
+위 명령은 3.x의 최신 릴리스를 설치합니다. mysql2 3.26부터는 TLS 없는 연결에서 MySQL 8 서버에 RSA 공개 키를 요청하지 않습니다. 이 키가 필요한 로그인은 실패합니다. 해결 방법은 [TLS 없는 MySQL 8 로그인](./configuration.md#tls-없는-mysql-8-로그인)에 있습니다.
+
+PostgreSQL과 SQLite 프로젝트는 바꿀 것이 없습니다.
 
 ## 에러
 
