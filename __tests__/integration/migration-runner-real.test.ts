@@ -61,6 +61,8 @@ async function lockIsFree(type: string, options: any, lockId: string, hash: numb
     user: options.username,
     password: options.password,
     database: options.database,
+    // See getMySqlConfig(): MySQL 8 without TLS needs the RSA key fetched.
+    allowPublicKeyRetrieval: true,
   });
   try {
     const [rows] = await conn.query("SELECT IS_USED_LOCK(?) AS holder", [lockId]);

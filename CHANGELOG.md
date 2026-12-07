@@ -173,6 +173,14 @@ A major release. Failures that reached the caller as the driver's own errors are
 
 - **`cascade` on a `@ManyToMany` links the collection's rows.** No write path read `@ManyToMany` metadata, so the option was accepted and did nothing: `save(Post, { tags })` left the join table empty, a new tag was never inserted, and nothing said so. With `"insert"`, `"update"` or `true`, `save()` and `saveMany()` now save each row given as an object (inserting a new one and writing its key back), link a bare key as it is, and link both in the join table, from either side of the relation, in the same transaction. Links are only added: one already there is left alone, and a row left out of the collection stays linked until `detachRelation()` removes it. `"delete"` deletes no related row; the join table's `ON DELETE CASCADE` removes the owner's links. Without a cascade that saves, a new row in the collection is now reported under the `unknownWriteKeys` policy, like the other relation kinds.
 
+### Security
+
+- **Dependency audit sweep.** `pnpm audit` over the workspace reported 121 advisories (4 critical, 48 high), all in development tooling, the examples and the local MCP servers. A lockfile refresh within the declared ranges, updates of the dev tooling, the examples and the MCP servers (`mysql2` 3.26, `pg` 8.23, `@modelcontextprotocol/sdk` 1.32, `zod` 4, `joi` 17.13.9), a `vite` 6 override under VitePress, and a build that removes `dist/` with `fs.rmSync` instead of `rimraf` leave 10 moderate ones. Those are `glob` / `minimatch` releases that Jest and `@nestjs/cli` pin, and they only match patterns written in this repository. The published package is unaffected: its one dependency, `sql-template-tag` 4.1.0, has no known advisory.
+
+### Internal
+
+- **CI runs on the Node versions the package supports.** Every job ran on Node 20, below `engines.node` (`>=22`), so the supported versions were never tested. The jobs now run on Node 22, and the unit tests run on Node 24 as well. The GitHub Actions moved to their Node 24 releases (`actions/checkout` v7, `actions/setup-node` v7, `pnpm/action-setup` v6, and the Pages actions), which ends the Node 20 deprecation warning on every run.
+
 ### Documentation
 
 - **The Korean docs use one name for the write buffer, 쓰기 버퍼.** Pages called it "WriteBuffer 플러그인", "버퍼 플러그인", "버퍼(WriteBuffer)" and "Write Buffer" by turns; the two write buffer pages, their sidebar group and four section headings now say 쓰기 버퍼, and the Korean glossary records the name. `WriteBuffer` stays where it names the class.
