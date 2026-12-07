@@ -13,6 +13,17 @@ interface Store {
 const delay = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Whether AsyncLocalStorage runs on AsyncContextFrame: the default from
+ * Node 24, opt-in before it, and switched off by --no-async-context-frame.
+ */
+function usesAsyncContextFrame(): boolean {
+  const flags = [...process.execArgv, ...(process.env.NODE_OPTIONS ?? "").split(/\s+/)];
+  if (flags.includes("--no-async-context-frame")) return false;
+  if (flags.includes("--experimental-async-context-frame")) return true;
+  return Number(process.versions.node.split(".")[0]) >= 24;
+}
+
 describe("AsyncLocalStorage — baseline", () => {
   it("returns undefined outside any run()", () => {
     const als = new AsyncLocalStorage<Store>();
@@ -576,9 +587,11 @@ describe("AsyncLocalStorage — exit()", () => {
     expect(als.getStore()).toBeUndefined();
   });
 
-  it("a run() invoked inside exit() rebinds the parent frame on completion", () => {
-    // Note: run() 안에서 종료되면 exit()의 disabled 상태로 돌아가지 않고
-    // exit() 진입 직전의 store("outer")로 복원된다는 점을 검증한다.
+  it("a run() invoked inside exit() restores the runtime's frame on completion", () => {
+    // Node 24 turned AsyncContextFrame on by default. With it, run() restores
+    // the store exit() cleared (undefined); the earlier implementation restores
+    // the store exit() was entered with ("outer"). The ORM never calls exit(),
+    // so this only pins what the runtime does.
     const als = new AsyncLocalStorage<Store>();
     const trail: Array<string | undefined> = [];
 
@@ -590,11 +603,10 @@ describe("AsyncLocalStorage — exit()", () => {
           trail.push(als.getStore()?.id);
         });
 
-        // run() 종료 후 disabled 상태가 아닌 outer 가 복원된다
         trail.push(als.getStore()?.id);
       });
     });
 
-    expect(trail).toEqual([undefined, "inner", "outer"]);
+    expect(trail).toEqual([undefined, "inner", usesAsyncContextFrame() ? undefined : "outer"]);
   });
 });
