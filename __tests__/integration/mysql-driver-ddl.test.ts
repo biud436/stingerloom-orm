@@ -46,6 +46,8 @@ const MYSQL_OPTIONS: Partial<DatabaseClientOptions> = {
   username: process.env.DB_USER || "mariadb",
   password: process.env.DB_PASSWORD || "mariadb",
   database: process.env.DB_NAME || "cats_db",
+  // See getMySqlConfig(): MySQL 8 without TLS needs the RSA key fetched.
+  allowPublicKeyRetrieval: true,
 };
 
 integrationDescribe("[Integration] MySQL Driver DDL", () => {

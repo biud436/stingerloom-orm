@@ -120,6 +120,8 @@ async function openMySqlSide(options: any): Promise<SideConnection> {
     user: options.username,
     password: options.password,
     database: options.database,
+    // See getMySqlConfig(): MySQL 8 without TLS needs the RSA key fetched.
+    allowPublicKeyRetrieval: true,
   });
   await conn.query("SET SESSION innodb_lock_wait_timeout = 1");
   return {

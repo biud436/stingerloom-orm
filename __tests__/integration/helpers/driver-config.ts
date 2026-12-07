@@ -84,6 +84,10 @@ export function getMySqlConfig(): Partial<DatabaseClientOptions> {
     username: process.env.DB_USER || env.DB_USER || "root",
     password: process.env.DB_PASSWORD || env.DB_PASSWORD || "password",
     database: process.env.DB_NAME || env.DB_NAME || "fastify",
+    // CI's MySQL 8 service runs without TLS, and mysql2 3.26 will not fetch the
+    // RSA key a caching_sha2_password login needs unless allowed to. MariaDB
+    // never asks for it.
+    allowPublicKeyRetrieval: true,
   };
 }
 
