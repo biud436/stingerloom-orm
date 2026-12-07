@@ -465,6 +465,38 @@ export interface ServerDatabaseClientOptions extends BaseDatabaseClientOptions {
    * ssl: { ca: caCert, cert: clientCert, key: clientKey }
    */
   ssl?: boolean | SslOptions;
+
+  /**
+   * MySQL / MariaDB only: lets mysql2 ask the server for its RSA public key
+   * over a connection without TLS.
+   *
+   * A `caching_sha2_password` or `sha256_password` login that needs the full
+   * password exchange encrypts the password with that key. MySQL 8 uses
+   * `caching_sha2_password` by default and needs the full exchange on the
+   * first login after the server starts. mysql2 3.26 and later refuse to
+   * fetch the key without this option, because a machine on the network path
+   * can replace it and recover the password. Prefer `ssl`, or pin the key
+   * with `serverPublicKey`. Unset, mysql2's default applies.
+   *
+   * mysql2 releases before 3.26 request the key even without TLS. They do not
+   * have this option, so they ignore it with a warning.
+   */
+  allowPublicKeyRetrieval?: boolean;
+
+  /**
+   * MySQL / MariaDB only: the server's RSA public key (PEM), which mysql2
+   * uses to encrypt the password for `caching_sha2_password` and
+   * `sha256_password` instead of asking the server for it.
+   *
+   * MySQL reports the key in the `Caching_sha2_password_rsa_public_key`
+   * status variable. For a replica with a key of its own, set it on that
+   * `replication` node. Requires mysql2 3.26 or later; earlier releases
+   * ignore it with a warning.
+   *
+   * @example
+   * serverPublicKey: fs.readFileSync("/path/to/public_key.pem", "utf8")
+   */
+  serverPublicKey?: string | Buffer;
 }
 
 /**
@@ -588,6 +620,12 @@ const sslRule: OptionRule = isBooleanOr((value, path, problems) =>
   }),
 );
 
+/** A PEM key, given as `ssl.ca` is: a non-empty string or a Buffer. */
+const pemKeyRule: OptionRule = (value, path, problems) => {
+  if ((typeof value === "string" && value.length > 0) || Buffer.isBuffer(value)) return;
+  problems.push(`'${path}' must be a PEM string or a Buffer, got ${showValue(value)}.`);
+};
+
 const replicationNodeRule: OptionRule = isObjectOf(
   {
     host: isNonEmptyString,
@@ -596,6 +634,7 @@ const replicationNodeRule: OptionRule = isObjectOf(
     password: isString,
     database: isNonEmptyString,
     ssl: sslRule,
+    serverPublicKey: pemKeyRule,
   },
   { required: ["host", "port", "username", "password", "database"] },
 );
@@ -739,10 +778,20 @@ const DATABASE_OPTION_RULES: ObjectShape = {
   username: isString,
   password: isString,
   ssl: sslRule,
+  allowPublicKeyRetrieval: isBoolean,
+  serverPublicKey: pemKeyRule,
 };
 
 /** Keys SQLite ignores, so their values are only checked for server types. */
-const SERVER_ONLY_KEYS: readonly string[] = ["host", "port", "username", "password", "ssl"];
+const SERVER_ONLY_KEYS: readonly string[] = [
+  "host",
+  "port",
+  "username",
+  "password",
+  "ssl",
+  "allowPublicKeyRetrieval",
+  "serverPublicKey",
+];
 
 const KNOWN_OPTION_KEYS: readonly string[] = Object.keys(DATABASE_OPTION_RULES);
 

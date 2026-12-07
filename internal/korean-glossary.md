@@ -149,6 +149,9 @@
 | time zone | 타임존 | 시간대, 표준시간대 | 옵션 이름은 `timezone`으로 그대로 씁니다. |
 | UTC offset | 오프셋 | 시차 | `"+09:00"` 같은 값입니다. 페이지네이션의 오프셋과는 문맥으로 구분합니다. |
 | daylight saving time | 서머타임 | 일광 절약 시간 | |
+| authentication plugin | 인증 플러그인 | 인증 방식 | MySQL의 `caching_sha2_password` 같은 로그인 방식입니다. ORM 플러그인(`StingerloomPlugin`)과 구분하려고 항상 "인증"을 붙입니다. |
+| status variable | 상태 변수 | 스테이터스 변수 | MySQL에서 `SHOW STATUS`로 조회하는 서버 변수입니다. |
+| public key | 공개 키 | 공개키, 퍼블릭 키 | RSA 공개 키처럼 씁니다. 옵션 이름 `serverPublicKey`는 그대로 씁니다. |
 
 ## 동작을 나타내는 말
 
@@ -162,6 +165,7 @@
 | delete | 삭제합니다 | 지웁니다 |
 | add | 추가합니다 | |
 | replace | 교체합니다 | 통째로 바꿉니다 |
+| substitute (an attacker swaps a key or value in transit) | 바꿔치기합니다 | |
 | create (table, index) | 생성합니다 | |
 | find, read | 조회합니다 | 읽어 옵니다, 가져옵니다 |
 | save | 저장합니다 | |

@@ -61,6 +61,27 @@ await em.register({
 
 Use `type: "mariadb"` for a MariaDB server. With `type: "mysql"`, the ORM uses MySQL's feature set even when the server is MariaDB: `uuid` columns are created as `CHAR(36)`, and `insertManyAndReturn()` throws `ORM_UNSUPPORTED_DATABASE` because MySQL has no `INSERT ... RETURNING`. When the server's version says MariaDB, the connection logs a warning about this once per server version. The ORM does not switch the type for you: on an existing schema, `synchronize` with `type: "mariadb"` changes `uuid` columns from `CHAR(36)` to MariaDB's `UUID` type with `MODIFY COLUMN`.
 
+#### MySQL 8 logins without TLS
+
+MySQL 8 signs users in with `caching_sha2_password` by default. When the server has not cached the user's credentials, as after a restart, mysql2 sends the password encrypted with the server's RSA public key. mysql2 3.26 and later do not ask the server for that key over a connection without TLS, because a machine on the network path could replace the key and read the password. Such a connection fails with `ORM_CONNECTION_FAILED` and mysql2's message `Server requested authentication using caching_sha2_password, which needs the server's RSA public key`.
+
+Any one of these options makes the login work. They are listed safest first:
+
+```typescript
+// 1. Connect over TLS: the password does not need the RSA key.
+ssl: true,
+
+// 2. Pin the server's key. MySQL reports it in the
+//    Caching_sha2_password_rsa_public_key status variable.
+serverPublicKey: fs.readFileSync("/path/to/public_key.pem", "utf8"),
+
+// 3. Let mysql2 fetch the key without TLS. Use it only on a network you
+//    trust, such as a local Docker container or a CI service.
+allowPublicKeyRetrieval: true,
+```
+
+`serverPublicKey` and `allowPublicKeyRetrieval` need mysql2 3.26 or later. Earlier releases request the key even without TLS and do not have these options, so they ignore both and print `Ignoring invalid configuration option`. A replica with a key of its own sets `serverPublicKey` on its node in [`replication`](#read-replica-read-write-splitting).
+
 ### SQLite
 
 ```typescript
@@ -515,7 +536,7 @@ Stingerloom automatically decides which server to use:
 
 - **Writes** (`save`, `delete`, `update`, `insertMany`, `deleteMany`, `upsert`) always go to the master.
 - **Reads** (`find`, `findOne`, `findWithCursor`, `count`, `explain`) are distributed across slaves using round-robin (replica1, then replica2, then replica1, and so on).
-- **Connections:** Each node gets one connection pool, sized by the same `pool` options as the main pool. The first read routed to a node opens its pool, later reads share it, and `propagateShutdown()` closes it. A node takes the connection's options with its own host, port, credentials and database, and its own `ssl` when it sets one.
+- **Connections:** Each node gets one connection pool, sized by the same `pool` options as the main pool. The first read routed to a node opens its pool, later reads share it, and `propagateShutdown()` closes it. A node takes the connection's options with its own host, port, credentials and database, and its own `ssl` and `serverPublicKey` when it sets them.
 - **Failover:** A slave leaves the rotation only when it fails its [health checks](#replica-health-checks), so turn them on in production. When no healthy slave is left, reads go to the master: your application keeps working, just without the read scaling benefit. Without health checks, a read routed to a slave that is down fails.
 
 ### Understanding replication lag

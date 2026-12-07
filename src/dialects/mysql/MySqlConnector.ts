@@ -78,6 +78,19 @@ export class MySqlConnector extends IConnector {
         ? mySqlTimezoneSettings(requireConnectionTimezone(options.timezone))
         : null;
 
+      // Passed only when set: mysql2 before 3.26 warns about either key.
+      const publicKey =
+        options.type === "sqlite"
+          ? {}
+          : {
+              ...(options.allowPublicKeyRetrieval !== undefined
+                ? { allowPublicKeyRetrieval: options.allowPublicKeyRetrieval }
+                : {}),
+              ...(options.serverPublicKey !== undefined
+                ? { serverPublicKey: options.serverPublicKey }
+                : {}),
+            };
+
       const pool = mysql.createPool({
         host,
         user: username,
@@ -92,6 +105,7 @@ export class MySqlConnector extends IConnector {
         connectionLimit: maxConnections,
         charset: charset ?? "utf8mb4",
         ...(sslConfig ? { ssl: sslConfig } : {}),
+        ...publicKey,
       });
 
       // mysql2 drops a pooled connection the server closes without telling
