@@ -61,6 +61,27 @@ MariaDB 서버에는 `type: "mariadb"`를 지정합니다. `type: "mysql"`이면
 
 ORM은 연결할 때 서버 버전으로 MariaDB인지 확인합니다. MariaDB이면 이 내용을 경고 로그로 남깁니다. 이 경고는 서버 버전마다 한 번만 남습니다. ORM이 `type`을 자동으로 바꾸지는 않습니다. `type`을 `"mariadb"`로 바꾸면 기존 스키마가 바뀌기 때문입니다. `synchronize`는 `MODIFY COLUMN`으로 `uuid` 컬럼을 `CHAR(36)`에서 MariaDB의 `UUID` 타입으로 변경합니다.
 
+#### TLS 없는 MySQL 8 로그인
+
+MySQL 8은 기본 인증 플러그인으로 `caching_sha2_password`를 씁니다. 재시작 직후처럼 서버에 그 사용자의 인증 정보가 캐시되어 있지 않으면 mysql2는 비밀번호를 서버의 RSA 공개 키로 암호화해서 보냅니다. mysql2 3.26부터는 TLS 없는 연결에서 서버에 이 키를 요청하지 않습니다. 네트워크 경로에 있는 장비가 키를 바꿔치기해서 비밀번호를 읽을 수 있기 때문입니다. 이런 연결은 `ORM_CONNECTION_FAILED`로 실패합니다. 이때 mysql2의 메시지는 `Server requested authentication using caching_sha2_password, which needs the server's RSA public key`입니다.
+
+아래 옵션 중 하나를 지정하면 로그인에 성공합니다. 위에 있는 옵션일수록 안전합니다.
+
+```typescript
+// 1. TLS로 연결합니다.
+ssl: true,
+
+// 2. 서버의 RSA 공개 키를 고정합니다.
+serverPublicKey: fs.readFileSync("/path/to/public_key.pem", "utf8"),
+
+// 3. TLS 없는 연결에서도 mysql2가 서버에 키를 요청하게 합니다.
+allowPublicKeyRetrieval: true,
+```
+
+TLS로 연결하면 비밀번호를 보낼 때 RSA 키가 필요 없습니다. `serverPublicKey`에 지정할 키는 MySQL의 `Caching_sha2_password_rsa_public_key` 상태 변수에서 확인합니다. `allowPublicKeyRetrieval`은 로컬 Docker 컨테이너나 CI 서비스처럼 신뢰할 수 있는 네트워크에서만 씁니다.
+
+`serverPublicKey`와 `allowPublicKeyRetrieval`에는 mysql2 3.26 이상이 필요합니다. 그보다 낮은 버전은 TLS가 없어도 서버에 키를 요청합니다. 이 버전에는 `serverPublicKey`와 `allowPublicKeyRetrieval` 옵션이 없습니다. 그래서 두 옵션을 지정해도 무시하고 `Ignoring invalid configuration option` 경고를 출력합니다. 레플리카가 자체 키를 쓰면 [`replication`](#읽기-레플리카-읽기-쓰기-분리)의 해당 노드에 `serverPublicKey`를 따로 지정합니다.
+
 ### SQLite
 
 ```typescript
@@ -522,7 +543,7 @@ Stingerloom은 어떤 서버를 쓸지 자동으로 결정합니다.
 
 - **쓰기** (`save`, `delete`, `update`, `insertMany`, `deleteMany`, `upsert`)는 항상 마스터로 보냅니다.
 - **읽기** (`find`, `findOne`, `findWithCursor`, `count`, `explain`)는 라운드 로빈으로 슬레이브에 분산합니다. replica1, replica2, 다시 replica1 순서로 보냅니다.
-- **연결:** 노드마다 연결 풀이 하나씩 생깁니다. 풀 크기는 메인 풀과 같은 `pool` 옵션을 따릅니다. 노드로 가는 첫 읽기가 풀을 엽니다. 이후 읽기는 그 풀을 함께 씁니다. 풀은 `propagateShutdown()`이 닫습니다. 노드는 메인 연결 옵션을 그대로 받습니다. 다만 호스트, 포트, 계정, 데이터베이스는 노드 자신의 값을 씁니다. 노드에 `ssl`을 지정했다면 그것도 노드의 값을 씁니다.
+- **연결:** 노드마다 연결 풀이 하나씩 생깁니다. 풀 크기는 메인 풀과 같은 `pool` 옵션을 따릅니다. 노드로 가는 첫 읽기가 풀을 엽니다. 이후 읽기는 그 풀을 함께 씁니다. 풀은 `propagateShutdown()`이 닫습니다. 노드는 메인 연결 옵션을 그대로 받습니다. 다만 호스트, 포트, 계정, 데이터베이스는 노드 자신의 값을 씁니다. 노드에 `ssl`이나 `serverPublicKey`를 지정했다면 그것도 노드의 값을 씁니다.
 - **페일오버:** 슬레이브는 [헬스 체크](#replica-health-checks)에 실패했을 때만 로테이션에서 빠집니다. 그러므로 프로덕션에서는 헬스 체크를 켜 두세요. 정상 슬레이브가 하나도 남지 않으면 읽기를 마스터로 보냅니다. 읽기 확장의 이점은 없지만 앱은 계속 동작합니다. 헬스 체크를 켜지 않으면 다운된 슬레이브로 보낸 읽기는 그대로 실패합니다.
 
 ### 복제 지연 이해

@@ -15,6 +15,11 @@ export interface ReplicationNodeConfig {
   database: string;
   /** SSL/TLS for this specific node. Overrides the top-level ssl setting. */
   ssl?: boolean | SslOptions;
+  /**
+   * MySQL / MariaDB only: this node's RSA public key (PEM). Overrides the
+   * top-level `serverPublicKey`, since each server has a key of its own.
+   */
+  serverPublicKey?: string | Buffer;
 }
 
 /**

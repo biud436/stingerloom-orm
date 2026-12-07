@@ -67,6 +67,8 @@ A major release. Failures that reached the caller as the driver's own errors are
 
 - **MySQL / MariaDB: an upsert warns when another unique key can decide it.** `ON DUPLICATE KEY UPDATE` and `INSERT IGNORE` react to a duplicate on any unique key, so a row that duplicates a key outside the conflict target updates (or, for `insertIgnore()`, is skipped in favour of) the row holding it, where PostgreSQL and SQLite reject it. `upsert()`, `batchUpsert()` and `insertIgnore()` now log a warning once per entity class when the row writes such a declared key (the primary key or a `@UniqueIndex`). The behaviour itself is unchanged, and the docs describe the difference.
 
+- **`allowPublicKeyRetrieval` and `serverPublicKey` let MySQL 8 sign in without TLS.** mysql2 3.26 stopped fetching the server's RSA public key over a connection without TLS unless it is told to, because a machine on the network path can replace the key and read the password. A `caching_sha2_password` login the server has not cached, as after a restart, therefore failed with `ORM_CONNECTION_FAILED`, and the ORM had no way to pass mysql2's new options. Both now reach mysql2 when set: `serverPublicKey` pins the key, and a replication node can set its own; `allowPublicKeyRetrieval: true` lets mysql2 fetch it, for a network you trust. Unset, mysql2's default applies, and `ssl` stays the safest choice. Both need mysql2 3.26 or later: earlier releases request the key even without TLS, do not have these options, and ignore them with a warning.
+
 ### Deprecated
 
 - **`OrmErrorCode.QUERY_ERROR` and `OrmErrorCode.VALIDATION_ERROR`** are aliases of `INVALID_QUERY` and `VALIDATION_FAILED` with the same values, so a check against either name keeps matching. Use the canonical names.

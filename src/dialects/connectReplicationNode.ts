@@ -47,6 +47,9 @@ export async function connectReplicationNode(
       password: node.password,
       database: node.database,
       ...(node.ssl !== undefined ? { ssl: node.ssl } : {}),
+      ...(node.serverPublicKey !== undefined
+        ? { serverPublicKey: node.serverPublicKey }
+        : {}),
     } as DatabaseClientOptions);
   } catch (error) {
     try {
