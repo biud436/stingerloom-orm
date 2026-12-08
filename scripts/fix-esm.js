@@ -11,7 +11,9 @@
  *
  * This script:
  *   1. rewrites relative import/export/dynamic-import specifiers to explicit
- *      file paths (`./x` → `./x.js`, `./dir` → `./dir/index.js`)
+ *      file paths (`./x` → `./x.js`, `./dir` → `./dir/index.js`), in the
+ *      .js files and in the .d.ts files next to them (TypeScript reads a
+ *      declaration under dist/esm as ESM, where the same rule applies)
  *   2. writes `dist/esm/package.json` with `{"type": "module"}`
  */
 const fs = require("fs");
@@ -53,7 +55,9 @@ function walk(dir, files = []) {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
     if (entry.isDirectory()) walk(full, files);
-    else if (entry.name.endsWith(".js")) files.push(full);
+    else if (entry.name.endsWith(".js") || entry.name.endsWith(".d.ts")) {
+      files.push(full);
+    }
   }
   return files;
 }
@@ -83,7 +87,7 @@ function main() {
   console.log(`fix-esm: rewrote specifiers in ${changed} files, marked dist/esm as ESM.`);
 }
 
-module.exports = { rewriteSpecifier, rewriteSource };
+module.exports = { rewriteSpecifier, rewriteSource, walk };
 
 if (require.main === module) {
   main();

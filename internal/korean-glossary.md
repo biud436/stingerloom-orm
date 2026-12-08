@@ -157,6 +157,10 @@
 | remote code execution | 원격 코드 실행 | RCE | |
 | prototype pollution | 프로토타입 오염 | | 처음 나올 때 원어를 붙입니다. |
 | vulnerability | 취약점 | 취약성 | |
+| type declaration | 타입 선언 | 타입 정의 | `.d.ts` 파일에 담긴 선언입니다. |
+| default import | default import | 기본 가져오기, 디폴트 임포트 | `import orm from "..."`처럼 이름 없이 받는 import입니다. |
+| default export | default export | 기본 내보내기, 디폴트 익스포트 | 모듈이 `export default`로 내보내는 값입니다. default import가 받는 값입니다. |
+| runtime | 런타임 | | 코드가 실제로 실행되는 단계입니다. 컴파일과 구분할 때 씁니다. 훅이 언제 실행되는지를 말하는 "실행 시점"과 걸린 시간을 말하는 "실행 시간"은 다른 말입니다. |
 
 ## 동작을 나타내는 말
 

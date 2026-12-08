@@ -4,7 +4,7 @@ import * as path from "path";
 
 // Plain CJS build tool — imported with require so ts-jest does not transform it.
 // eslint-disable-next-line @typescript-eslint/no-var-requires
-const { rewriteSpecifier, rewriteSource } = require("../../scripts/fix-esm.js");
+const { rewriteSpecifier, rewriteSource, walk } = require("../../scripts/fix-esm.js");
 
 describe("fix-esm specifier rewriting", () => {
   let dir: string;
@@ -93,6 +93,43 @@ describe("fix-esm specifier rewriting", () => {
     it("does not touch dynamic imports of bare packages", () => {
       const source = 'const mod = await import("better-sqlite3");';
       expect(rewriteSource(source, dir)).toBe(source);
+    });
+
+    it("rewrites the specifiers of a declaration file", () => {
+      const source = [
+        'import type { Sql } from "sql-template-tag";',
+        'export type { A } from "./DatabaseClient";',
+        "export declare function f(): import(\"./core\").B;",
+      ].join("\n");
+
+      expect(rewriteSource(source, dir)).toBe(
+        [
+          'import type { Sql } from "sql-template-tag";',
+          'export type { A } from "./DatabaseClient.js";',
+          "export declare function f(): import(\"./core/index.js\").B;",
+        ].join("\n"),
+      );
+    });
+  });
+
+  describe("walk", () => {
+    it("collects .js and .d.ts files and skips other files", () => {
+      const tree = fs.mkdtempSync(path.join(os.tmpdir(), "fix-esm-walk-"));
+      try {
+        fs.mkdirSync(path.join(tree, "core"));
+        fs.writeFileSync(path.join(tree, "index.js"), "");
+        fs.writeFileSync(path.join(tree, "index.d.ts"), "");
+        fs.writeFileSync(path.join(tree, "core", "index.d.ts"), "");
+        fs.writeFileSync(path.join(tree, "package.json"), "{}");
+        fs.writeFileSync(path.join(tree, "core", "notes.ts"), "");
+
+        const files = (walk(tree) as string[])
+          .map((f) => path.relative(tree, f).split(path.sep).join("/"))
+          .sort();
+        expect(files).toEqual(["core/index.d.ts", "index.d.ts", "index.js"]);
+      } finally {
+        fs.rmSync(tree, { recursive: true, force: true });
+      }
     });
   });
 });
