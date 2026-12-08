@@ -6,6 +6,7 @@ import {
   EntityScanner,
 } from "../scanner";
 import { getScannerInstance } from "../scanner/ScannerContainer";
+import { MetadataLayerRegistry } from "../scanner/MetadataScanner";
 import { PostgresDriver } from "../dialects/postgres/PostgresDriver";
 import { SchemaGenerator, SchemaDialect } from "./generators/SchemaGenerator";
 import { describeSynchronizeGaps } from "./generators/uncomparedSchemaChanges";
@@ -162,6 +163,8 @@ export class SchemaRegistrar {
         );
         if (!reflectHas) reflectCols.push(makeColumn(proto));
         Reflect.defineMetadata(COLUMN_TOKEN, reflectCols, proto);
+        // Both appends edit metadata in place, outside the layers.
+        MetadataLayerRegistry.getInstance().noteMetadataChanged();
       }
       if (!existing || isInjectedTenantColumn(existing)) {
         if (!this.injectedTenantEntities.has(TargetEntity)) {

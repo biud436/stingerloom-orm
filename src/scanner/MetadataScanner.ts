@@ -34,6 +34,11 @@ export class MetadataLayerRegistry {
   // resetScannerContainer(), so neither side leaks across tests.
   private scanners: Set<MetadataScanner> = new Set();
 
+  // Counts metadata changes in any layer, plus the in-place edits to
+  // decorator metadata that register() makes (see noteMetadataChanged()).
+  // Caches derived from the merged view check it — see generation().
+  private changeCount = 0;
+
   private constructor() {
     // Default lower layer (writable — decorators need to record metadata into it)
     this.layers.set("public", new MetadataLayer("public", false));
@@ -129,6 +134,7 @@ export class MetadataLayerRegistry {
     }
     const layer = new MetadataLayer(name, readOnly);
     this.layers.set(name, layer);
+    this.changeCount++;
     return layer;
   }
 
@@ -147,6 +153,7 @@ export class MetadataLayerRegistry {
     const cloned = source.clone(targetName, false);
     this.layers.set(targetName, cloned);
     this.dirtyContexts.add(targetName);
+    this.changeCount++;
     return cloned;
   }
 
@@ -170,6 +177,7 @@ export class MetadataLayerRegistry {
     this.dirtyContexts.delete(name);
     const removed = this.layers.delete(name);
     if (removed) this.invalidateScannerCaches();
+    this.changeCount++;
     return removed;
   }
 
@@ -279,10 +287,31 @@ export class MetadataLayerRegistry {
   }
 
   /**
+   * A number that changes whenever metadata may have changed: a layer
+   * written, added, copied or removed, or {@link noteMetadataChanged}
+   * called. A cache derived from the merged view holds its result only while
+   * this value stays the same.
+   */
+  generation(): number {
+    return this.changeCount;
+  }
+
+  /**
+   * Records an edit made to metadata objects in place, outside the layers:
+   * register() renames columns through the naming strategy and appends
+   * injected columns to the decorator metadata. Caches that check
+   * {@link generation} drop what they derived from the old values.
+   */
+  noteMetadataChanged(): void {
+    this.changeCount++;
+  }
+
+  /**
    * Invalidates the resolveAll cache for the given context.
    * When "public" is dirtied, every context cache is invalidated.
    */
   markDirty(context: string): void {
+    this.changeCount++;
     if (context === "public") {
       this.resolveAllCache.clear();
       for (const key of this.layers.keys()) {

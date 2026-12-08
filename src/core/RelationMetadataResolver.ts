@@ -10,6 +10,7 @@ import {
   OneToOneScanner,
 } from "../scanner";
 import { getScannerInstance } from "../scanner/ScannerContainer";
+import { MetadataLayerRegistry } from "../scanner/MetadataScanner";
 import {
   ENTITY_TOKEN,
   MANY_TO_ONE_TOKEN,
@@ -29,6 +30,9 @@ import {
   RelationColumnMetadata,
 } from "../decorators";
 import { MetadataContext } from "../metadata/MetadataContext";
+
+/** The relation kinds {@link RelationMetadataResolver} caches lookups for. */
+type RelationKind = "ManyToOne" | "OneToMany" | "ManyToMany" | "OneToOne";
 
 /**
  * A relation whose foreign key is a column of the declaring entity's table —
@@ -76,9 +80,50 @@ export class RelationMetadataResolver {
    * Dedup keys (`${entity}.${property}`) for @ManyToOne relations whose
    * foreign-key column could not be resolved. Keeps the
    * "FK will not be persisted" warning to one emission per relation instead
-   * of one per query, since the resolver is not memoized.
+   * of one per query; the relation cache alone would repeat it whenever
+   * metadata changes.
    */
   private readonly warnedUnresolvedManyToOneFk = new Set<string>();
+
+  /**
+   * The relation lookups' results, per merged metadata view. A save asks for
+   * the same entity's relations a dozen times (validation, cascades, join
+   * columns), and each lookup walks the class chain and reads decorator
+   * metadata. The view is the map `resolveAll()` returns for the current
+   * context, so each tenant gets its own entries; an entry also records the
+   * registry's {@link MetadataLayerRegistry.generation} and is dropped once
+   * metadata changes.
+   */
+  private readonly relationCache = new WeakMap<
+    Map<string, unknown>,
+    { generation: number; byKind: Map<RelationKind, Map<Function, readonly unknown[]>> }
+  >();
+
+  /**
+   * `compute()` for `entity`, cached per metadata view — see
+   * {@link relationCache}. The result is a frozen copy: callers share it.
+   */
+  private cachedRelations<R>(kind: RelationKind, entity: Function, compute: () => R[]): R[] {
+    const registry = MetadataLayerRegistry.getInstance();
+    const view = registry.resolveAll<unknown>();
+    const generation = registry.generation();
+    let cache = this.relationCache.get(view);
+    if (!cache || cache.generation !== generation) {
+      cache = { generation, byKind: new Map() };
+      this.relationCache.set(view, cache);
+    }
+    let byEntity = cache.byKind.get(kind);
+    if (!byEntity) {
+      byEntity = new Map();
+      cache.byKind.set(kind, byEntity);
+    }
+    let result = byEntity.get(entity);
+    if (!result) {
+      result = Object.freeze([...compute()]);
+      byEntity.set(entity, result);
+    }
+    return result as R[];
+  }
 
   /**
    * Looks up entity metadata through the layered metadata system.
@@ -197,6 +242,12 @@ export class RelationMetadataResolver {
    * 2. Reflect.getMetadata() — static metadata attached directly by decorators (fallback)
    */
   resolveManyToOneMetadata<T>(
+    entity: ClazzType<T>,
+  ): ManyToOneMetadata<any>[] {
+    return this.cachedRelations("ManyToOne", entity, () => this.computeManyToOneMetadata(entity));
+  }
+
+  private computeManyToOneMetadata<T>(
     entity: ClazzType<T>,
   ): ManyToOneMetadata<any>[] {
     // 1. Lookup through the layered metadata system (multi-tenant support)
@@ -364,6 +415,12 @@ export class RelationMetadataResolver {
   resolveOneToManyMetadata<T>(
     entity: ClazzType<T>,
   ): OneToManyMetadata<any>[] {
+    return this.cachedRelations("OneToMany", entity, () => this.computeOneToManyMetadata(entity));
+  }
+
+  private computeOneToManyMetadata<T>(
+    entity: ClazzType<T>,
+  ): OneToManyMetadata<any>[] {
     // 1. Lookup through the layered metadata system (multi-tenant support)
     const allRelations = this.withInherited<OneToManyMetadata<any>>(
       getScannerInstance(OneToManyScanner),
@@ -404,6 +461,12 @@ export class RelationMetadataResolver {
   resolveManyToManyMetadata<T>(
     entity: ClazzType<T>,
   ): ManyToManyMetadata<any>[] {
+    return this.cachedRelations("ManyToMany", entity, () => this.computeManyToManyMetadata(entity));
+  }
+
+  private computeManyToManyMetadata<T>(
+    entity: ClazzType<T>,
+  ): ManyToManyMetadata<any>[] {
     // 1. Lookup through the layered metadata system (multi-tenant support)
     const allRelations = this.withInherited<ManyToManyMetadata<any>>(
       getScannerInstance(ManyToManyScanner),
@@ -442,6 +505,12 @@ export class RelationMetadataResolver {
    * 2. Reflect.getMetadata() — static metadata attached directly by decorators (fallback)
    */
   resolveOneToOneMetadata<T>(
+    entity: ClazzType<T>,
+  ): OneToOneMetadata<any>[] {
+    return this.cachedRelations("OneToOne", entity, () => this.computeOneToOneMetadata(entity));
+  }
+
+  private computeOneToOneMetadata<T>(
     entity: ClazzType<T>,
   ): OneToOneMetadata<any>[] {
     // 1. Lookup through the layered metadata system (multi-tenant support)
