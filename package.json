@@ -3,82 +3,158 @@
   "version": "4.0.0",
   "description": "A standalone, framework-agnostic TypeScript ORM that can be used with any Node.js framework",
   "main": "dist/index.js",
+  "type": "commonjs",
   "types": "dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/esm/index.js",
-      "require": "./dist/index.js"
+      "import": {
+        "types": "./dist/esm/index.d.ts",
+        "default": "./dist/esm/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
     },
     "./core": {
-      "types": "./dist/core/index.d.ts",
-      "import": "./dist/esm/core/index.js",
-      "require": "./dist/core/index.js"
+      "import": {
+        "types": "./dist/esm/core/index.d.ts",
+        "default": "./dist/esm/core/index.js"
+      },
+      "require": {
+        "types": "./dist/core/index.d.ts",
+        "default": "./dist/core/index.js"
+      }
     },
     "./decorators": {
-      "types": "./dist/decorators/index.d.ts",
-      "import": "./dist/esm/decorators/index.js",
-      "require": "./dist/decorators/index.js"
+      "import": {
+        "types": "./dist/esm/decorators/index.d.ts",
+        "default": "./dist/esm/decorators/index.js"
+      },
+      "require": {
+        "types": "./dist/decorators/index.d.ts",
+        "default": "./dist/decorators/index.js"
+      }
     },
     "./mysql": {
-      "types": "./dist/dialects/mysql/index.d.ts",
-      "import": "./dist/esm/dialects/mysql/index.js",
-      "require": "./dist/dialects/mysql/index.js"
+      "import": {
+        "types": "./dist/esm/dialects/mysql/index.d.ts",
+        "default": "./dist/esm/dialects/mysql/index.js"
+      },
+      "require": {
+        "types": "./dist/dialects/mysql/index.d.ts",
+        "default": "./dist/dialects/mysql/index.js"
+      }
     },
     "./postgres": {
-      "types": "./dist/dialects/postgres/index.d.ts",
-      "import": "./dist/esm/dialects/postgres/index.js",
-      "require": "./dist/dialects/postgres/index.js"
+      "import": {
+        "types": "./dist/esm/dialects/postgres/index.d.ts",
+        "default": "./dist/esm/dialects/postgres/index.js"
+      },
+      "require": {
+        "types": "./dist/dialects/postgres/index.d.ts",
+        "default": "./dist/dialects/postgres/index.js"
+      }
     },
     "./sqlite": {
-      "types": "./dist/dialects/sqlite/index.d.ts",
-      "import": "./dist/esm/dialects/sqlite/index.js",
-      "require": "./dist/dialects/sqlite/index.js"
+      "import": {
+        "types": "./dist/esm/dialects/sqlite/index.d.ts",
+        "default": "./dist/esm/dialects/sqlite/index.js"
+      },
+      "require": {
+        "types": "./dist/dialects/sqlite/index.d.ts",
+        "default": "./dist/dialects/sqlite/index.js"
+      }
     },
     "./metadata": {
-      "types": "./dist/metadata/index.d.ts",
-      "import": "./dist/esm/metadata/index.js",
-      "require": "./dist/metadata/index.js"
+      "import": {
+        "types": "./dist/esm/metadata/index.d.ts",
+        "default": "./dist/esm/metadata/index.js"
+      },
+      "require": {
+        "types": "./dist/metadata/index.d.ts",
+        "default": "./dist/metadata/index.js"
+      }
     },
     "./migration": {
-      "types": "./dist/migration/index.d.ts",
-      "import": "./dist/esm/migration/index.js",
-      "require": "./dist/migration/index.js"
+      "import": {
+        "types": "./dist/esm/migration/index.d.ts",
+        "default": "./dist/esm/migration/index.js"
+      },
+      "require": {
+        "types": "./dist/migration/index.d.ts",
+        "default": "./dist/migration/index.js"
+      }
     },
     "./seeding": {
-      "types": "./dist/seeding/index.d.ts",
-      "import": "./dist/esm/seeding/index.js",
-      "require": "./dist/seeding/index.js"
+      "import": {
+        "types": "./dist/esm/seeding/index.d.ts",
+        "default": "./dist/esm/seeding/index.js"
+      },
+      "require": {
+        "types": "./dist/seeding/index.d.ts",
+        "default": "./dist/seeding/index.js"
+      }
     },
     "./introspection": {
-      "types": "./dist/introspection/index.d.ts",
-      "import": "./dist/esm/introspection/index.js",
-      "require": "./dist/introspection/index.js"
+      "import": {
+        "types": "./dist/esm/introspection/index.d.ts",
+        "default": "./dist/esm/introspection/index.js"
+      },
+      "require": {
+        "types": "./dist/introspection/index.d.ts",
+        "default": "./dist/introspection/index.js"
+      }
     },
     "./schema": {
-      "types": "./dist/schema/index.d.ts",
-      "import": "./dist/esm/schema/index.js",
-      "require": "./dist/schema/index.js"
+      "import": {
+        "types": "./dist/esm/schema/index.d.ts",
+        "default": "./dist/esm/schema/index.js"
+      },
+      "require": {
+        "types": "./dist/schema/index.d.ts",
+        "default": "./dist/schema/index.js"
+      }
     },
     "./errors": {
-      "types": "./dist/errors/index.d.ts",
-      "import": "./dist/esm/errors/index.js",
-      "require": "./dist/errors/index.js"
+      "import": {
+        "types": "./dist/esm/errors/index.d.ts",
+        "default": "./dist/esm/errors/index.js"
+      },
+      "require": {
+        "types": "./dist/errors/index.d.ts",
+        "default": "./dist/errors/index.js"
+      }
     },
     "./plugin": {
-      "types": "./dist/core/plugin/index.d.ts",
-      "import": "./dist/esm/core/plugin/index.js",
-      "require": "./dist/core/plugin/index.js"
+      "import": {
+        "types": "./dist/esm/core/plugin/index.d.ts",
+        "default": "./dist/esm/core/plugin/index.js"
+      },
+      "require": {
+        "types": "./dist/core/plugin/index.d.ts",
+        "default": "./dist/core/plugin/index.js"
+      }
     },
     "./nestjs": {
-      "types": "./dist/integration/nestjs/index.d.ts",
-      "import": "./dist/esm/integration/nestjs/index.js",
-      "require": "./dist/integration/nestjs/index.js"
+      "import": {
+        "types": "./dist/esm/integration/nestjs/index.d.ts",
+        "default": "./dist/esm/integration/nestjs/index.js"
+      },
+      "require": {
+        "types": "./dist/integration/nestjs/index.d.ts",
+        "default": "./dist/integration/nestjs/index.js"
+      }
     },
     "./testing": {
-      "types": "./dist/testing/index.d.ts",
-      "import": "./dist/esm/testing/index.js",
-      "require": "./dist/testing/index.js"
+      "import": {
+        "types": "./dist/esm/testing/index.d.ts",
+        "default": "./dist/esm/testing/index.js"
+      },
+      "require": {
+        "types": "./dist/testing/index.d.ts",
+        "default": "./dist/testing/index.js"
+      }
     }
   },
   "typesVersions": {
@@ -163,6 +239,7 @@
   ],
   "scripts": {
     "build": "node scripts/clean-dist.js && tsc && tsc -p tsconfig.esm.json && node scripts/fix-esm.js",
+    "check:package": "attw --pack . && publint",
     "prepublishOnly": "pnpm run build",
     "test": "jest",
     "test:stress": "STRESS_TEST=true jest --testPathPattern \"__tests__/stress\" --runInBand --no-coverage",
@@ -210,6 +287,7 @@
     }
   },
   "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
     "@mdit-vue/shared": "^2.1.4",
     "@nestjs/common": "^11.1.28",
     "@nestjs/core": "^11.1.28",
@@ -223,6 +301,7 @@
     "jest": "^29.7.0",
     "mysql2": "^3.26.1",
     "pg": "^8.23.1",
+    "publint": "^0.3.25",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
     "ts-jest": "^29.4.15",
@@ -232,7 +311,7 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/biud436/stingerloom-orm"
+    "url": "git+https://github.com/biud436/stingerloom-orm.git"
   },
   "bugs": {
     "url": "https://github.com/biud436/stingerloom-orm/issues"

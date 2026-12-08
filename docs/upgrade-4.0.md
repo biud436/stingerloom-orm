@@ -191,5 +191,6 @@ An entity without `@DeletedAt` reads the same rows as before ([Soft-Deleted Rows
 - `saveMany()` writes a batch of stored rows with batched UPDATE statements. All `beforeUpdate` hooks run before the statement and all `afterUpdate` hooks after it, instead of alternating per row ([Updating existing rows](./entity-manager-writes.md#updating-existing-rows)).
 - The `timezone` connection option is applied. 3.x warned that it was unknown and ignored it, so a configuration that already sets it now changes the session's time zone ([Dates and Timezones](./timezone.md#the-timezone-option)).
 - A `type: "mysql"` connection to a MariaDB server logs a warning once per server version. It keeps MySQL's feature set; declare `type: "mariadb"` for MariaDB ([MySQL / MariaDB](./configuration.md#mysql-mariadb)).
+- An ESM project (`"type": "module"` with `moduleResolution` `node16`, `nodenext` or `bundler`) is type-checked against declarations built from the ESM output. The declared API is the same. A default import such as `import orm from "@stingerloom/orm"` is now a compile error; under Node it already failed at runtime, because the ESM build has no default export.
 
 The [changelog](https://github.com/biud436/stingerloom-orm/blob/main/CHANGELOG.md) has the full list, with the reason for each change.

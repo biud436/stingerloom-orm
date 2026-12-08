@@ -33,6 +33,33 @@ jobs:
           # outgrew the default heap (JavaScript heap out of memory, exit 134).
           NODE_OPTIONS: --max-old-space-size=6144
 
+  package:
+    name: Package Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+
+      # Type declarations each resolution mode (node10, node16 CJS/ESM,
+      # bundler) receives, and the package.json fields Node reads.
+      - run: pnpm check:package
+
+      # The build config must keep compiling on the TypeScript 7 compiler,
+      # which removed moduleResolution "node10".
+      - name: Type check with TypeScript 7
+        run: |
+          pnpm dlx --package=typescript@7.0.2 tsc -p tsconfig.json --noEmit
+          pnpm dlx --package=typescript@7.0.2 tsc -p tsconfig.esm.json --noEmit
+
   stress:
     name: Stress Tests
     runs-on: ubuntu-latest

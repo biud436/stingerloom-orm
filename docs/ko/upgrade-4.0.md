@@ -204,5 +204,6 @@ em.pipe(User, { withDeleted: true });
 - `saveMany()`는 저장된 행만 담은 배치를 배치 UPDATE로 갱신합니다. 이때 모든 `beforeUpdate` 훅은 UPDATE 전에 실행되고 모든 `afterUpdate` 훅은 UPDATE 뒤에 실행됩니다. 3.x에서는 행마다 `beforeUpdate`와 `afterUpdate`가 번갈아 실행됐습니다. 자세한 내용은 [기존 행 갱신](./entity-manager-writes.md#기존-행-갱신)에 있습니다.
 - 연결 옵션 `timezone`이 이제 적용됩니다. 3.x는 이 옵션을 알 수 없는 옵션이라고 경고하고 무시했습니다. 그래서 이미 `timezone`을 지정한 설정에서는 세션 타임존이 바뀝니다. 자세한 내용은 [날짜와 타임존](./timezone.md#timezone-옵션)에 있습니다.
 - `type: "mysql"`로 MariaDB 서버에 연결하면 ORM이 서버 버전마다 한 번 경고를 남깁니다. 동작은 MySQL 기준 그대로입니다. 그래서 MariaDB에는 `type: "mariadb"`를 지정하세요. 자세한 내용은 [MySQL / MariaDB](./configuration.md#mysql-mariadb)에 있습니다.
+- ESM 프로젝트의 타입 검사는 ESM 빌드에서 생성한 타입 선언을 기준으로 합니다. 대상은 `"type": "module"`이고 `moduleResolution`이 `node16`, `nodenext`, `bundler` 중 하나인 프로젝트입니다. 선언된 API는 이전과 같습니다. 다만 `import orm from "@stingerloom/orm"` 같은 default import는 이제 컴파일 에러가 납니다. ESM 빌드에는 default export가 없습니다. 그래서 이 코드는 Node에서 예전에도 런타임에 실패했습니다.
 
 변경 사항 전체와 각각의 이유는 [변경 이력](https://github.com/biud436/stingerloom-orm/blob/main/CHANGELOG.md)에 있습니다.

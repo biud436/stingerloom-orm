@@ -51,7 +51,8 @@ function entryFiles() {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf-8"));
   const entries = new Map();
   for (const [subpath, target] of Object.entries(pkg.exports)) {
-    const types = typeof target === "string" ? target : target.types;
+    // `{ import: { types }, require: { types } }`: both name the same src/ module.
+    const types = typeof target === "string" ? target : (target.require?.types ?? target.types);
     if (!types) continue;
     const file = path.join(ROOT, types.replace(/^\.\/dist\//, "src/").replace(/\.d\.ts$/, ".ts"));
     entries.set(subpath === "." ? PKG : `${PKG}${subpath.slice(1)}`, file);
