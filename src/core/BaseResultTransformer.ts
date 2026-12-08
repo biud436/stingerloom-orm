@@ -11,11 +11,13 @@ export interface BaseResultTransformer {
     result: QueryResult<any> | undefined,
   ): T | undefined;
   /**
-   * Convert SQL results into an entity array.
+   * Convert SQL results into an entity array. Keys in `omit` (bookkeeping
+   * columns the query added) are left out, as if the rows did not have them.
    */
   toEntities<T>(
     entityClass: MyClassConstructor<T>,
     result: QueryResult<any> | undefined,
+    omit?: readonly string[],
   ): T[];
   /**
    * Convert SQL results into an entity or an entity array.

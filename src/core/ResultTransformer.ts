@@ -4,6 +4,8 @@ import { MyClassConstructor } from "./MyClassConstructor";
 import type { QueryResult } from "../types/QueryResult";
 import { BaseResultTransformer } from "./BaseResultTransformer";
 import { deserializeEntity } from "./deserializer/DeserializeEntity";
+import { DeserializerRegistry } from "./deserializer/DeserializerRegistry";
+import { ClassTransformerDeserializer } from "./deserializer/ClassTransformerDeserializer";
 import {
   ENTITY_TOKEN,
   COLUMN_TOKEN,
@@ -263,6 +265,14 @@ function remapRowToPropertyKeys(
   return remapped;
 }
 
+/** `row` without the keys in `omit`. */
+function withoutKeys(row: any, omit: readonly string[]): any {
+  if (!row || typeof row !== "object") return row;
+  const copy = { ...row };
+  for (const key of omit) delete copy[key];
+  return copy;
+}
+
 export class ResultTransformer implements BaseResultTransformer {
   private static PropertySeparator = "_";
 
@@ -375,6 +385,7 @@ export class ResultTransformer implements BaseResultTransformer {
   public toEntities<T>(
     entityClass: MyClassConstructor<T>,
     result: QueryResult<any> | undefined,
+    omit?: readonly string[],
   ): T[] {
     if (this.hasNoResults(result)) {
       return this.buildEmptyEntities<T>();
@@ -382,6 +393,21 @@ export class ResultTransformer implements BaseResultTransformer {
 
     const r = result!;
     const info = getCachedColumnInfo(entityClass);
+
+    // The default deserializer reads each row in one pass: rename, clone,
+    // transform. A deserializer set through the registry gets the rows as
+    // below, renamed first.
+    const deserializer = DeserializerRegistry.getInstance().getDeserializer();
+    if (
+      deserializer instanceof ClassTransformerDeserializer &&
+      deserializer.deserialize === ClassTransformerDeserializer.prototype.deserialize
+    ) {
+      const read = deserializer.readRows(entityClass, r.results, info, omit);
+      if (read) return read;
+    }
+    if (omit && omit.length > 0) {
+      return this.toEntities(entityClass, { ...r, results: r.results.map((row) => withoutKeys(row, omit)) });
+    }
 
     // Fast path — no remap + no transformers → batch-deserialize the raw rows.
     if (!info.remapMap && !info.hasTransformers) {

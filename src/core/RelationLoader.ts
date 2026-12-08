@@ -115,7 +115,8 @@ export class RelationLoader {
     alias?: string;
     /** The name the statement qualifies the related entity's columns by. */
     qualifier: string;
-    toEntities: (rows: any[]) => any[];
+    /** The rows as entities, leaving out the keys in `omit`. */
+    toEntities: (rows: any[], omit?: readonly string[]) => any[];
   } {
     const transformer = ResultTransformerFactory.create();
     const inheritanceResolver = this.ctx.getInheritanceResolver();
@@ -129,11 +130,16 @@ export class RelationLoader {
         from: sql`(${buildTpcUnionSource(tpcContext, RelatedEntity)})`,
         alias: this.ctx.wrap(TPC_UNION_ALIAS),
         qualifier: TPC_UNION_ALIAS,
-        toEntities: (rows) =>
+        toEntities: (rows, omit) =>
           transformer.toPolymorphicEntities(
             RelatedEntity,
             {
-              results: pruneTpcSiblingColumns(tpcContext, RelatedEntity, rows, discColumn),
+              results: pruneTpcSiblingColumns(
+                tpcContext,
+                RelatedEntity,
+                omit ? rows.map((row) => RelationLoader.withoutAliases(row, omit)) : rows,
+                discColumn,
+              ),
             } as QueryResult,
             discMap,
             discColumn,
@@ -147,7 +153,7 @@ export class RelationLoader {
       ),
       ...this.relatedTable(RelatedEntity, tableName, subclasses),
       qualifier: tableName,
-      toEntities: (rows) => this.hydrateRelated(RelatedEntity, rows),
+      toEntities: (rows, omit) => this.hydrateRelated(RelatedEntity, rows, omit),
     };
   }
 
@@ -220,13 +226,14 @@ export class RelationLoader {
    * holding that class's columns, as a `find(Root)` row does (see
    * {@link polymorphicRowClassifier}). Anything else hydrates as the class.
    */
-  private hydrateRelated(RelatedEntity: ClazzType<any>, rows: any[]): any[] {
+  private hydrateRelated(RelatedEntity: ClazzType<any>, rows: any[], omit?: readonly string[]): any[] {
     const transformer = ResultTransformerFactory.create();
     const classify = polymorphicRowClassifier(
       { inheritanceResolver: this.ctx.getInheritanceResolver(), resolver: this.resolver },
       RelatedEntity,
     );
-    if (!classify) return transformer.toEntities(RelatedEntity, { results: rows } as QueryResult);
+    if (!classify) return transformer.toEntities(RelatedEntity, { results: rows } as QueryResult, omit);
+    if (omit) rows = rows.map((row) => RelationLoader.withoutAliases(row, omit));
     return rows.map((row) => {
       const { entityClass, row: classRow } = classify(row);
       return transformer.toEntity(entityClass, { results: [classRow] } as QueryResult);
@@ -676,10 +683,7 @@ export class RelationLoader {
       const relatedByPk = new Map<unknown, unknown>();
       const rows = queryResult.results ?? [];
       if (rows.length > 0) {
-        const related = this.hydrateRelated(
-          RelatedEntity,
-          keyAlias ? rows.map((row) => RelationLoader.withoutAliases(row, [keyAlias])) : rows,
-        );
+        const related = this.hydrateRelated(RelatedEntity, rows, keyAlias ? [keyAlias] : undefined);
         for (let i = 0; i < related.length; i++) {
           relatedByPk.set(rows[i][keyAlias ?? relatedPk.name], related[i]);
         }
@@ -803,13 +807,10 @@ export class RelationLoader {
     const rows = queryResult.results ?? [];
     if (rows.length === 0) return byFk;
 
-    // Strip the bookkeeping aliases before hydration, then bulk-deserialize.
-    // The query has no JOINs, so toEntities() is 1:1 and order-preserving with
-    // rows — letting us read each child's FK from the raw row by index.
-    const entityRows = rows.map((row) =>
-      RelationLoader.withoutAliases(row, [fkAlias, ROW_NUMBER_ALIAS]),
-    );
-    const children = source.toEntities(entityRows);
+    // Hydrate without the bookkeeping aliases. The query has no JOINs, so
+    // toEntities() is 1:1 and order-preserving with rows — letting us read
+    // each child's FK from the raw row by index.
+    const children = source.toEntities(rows, [fkAlias, ROW_NUMBER_ALIAS]);
     for (let i = 0; i < children.length; i++) {
       const fkValue = rows[i][fkAlias];
       if (fkValue === undefined || fkValue === null) continue;
@@ -1068,10 +1069,7 @@ export class RelationLoader {
 
       if (queryResult.results && queryResult.results.length > 0) {
         const rows = queryResult.results;
-        const entityRows = rows.map((row) =>
-          RelationLoader.withoutAliases(row, [fkAlias, ROW_NUMBER_ALIAS]),
-        );
-        const entities = this.hydrateRelated(RelatedEntity, entityRows);
+        const entities = this.hydrateRelated(RelatedEntity, rows, [fkAlias, ROW_NUMBER_ALIAS]);
         for (let i = 0; i < entities.length; i++) {
           const fkValue = rows[i][fkAlias];
           let group = childrenByParentId.get(fkValue);
