@@ -63,7 +63,8 @@ module.exports = {
 
   // Setup files
   setupFiles: ["reflect-metadata"],
-  setupFilesAfterEnv: [],
+  // Opt-in: STINGERLOOM_TEST_SQLITE_MODULE=node:sqlite runs SQLite suites on node:sqlite.
+  setupFilesAfterEnv: ["<rootDir>/__tests__/helpers/sqlite-module-from-env.ts"],
 
   // Coverage configuration
   collectCoverageFrom: [

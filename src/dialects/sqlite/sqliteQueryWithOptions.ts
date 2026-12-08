@@ -4,14 +4,15 @@ import type { DriverQueryOptions } from "../../types/DriverQueryOptions";
 import { planSafeIntegers, normalizeSafeIntegerRows } from "./SqliteSafeIntegers";
 import { sanitizeSqliteBindValues } from "./SqliteBindValues";
 import { toConstraintViolation } from "../constraintViolation";
+import type { SqliteHandle } from "./SqliteHandle";
 
 /**
- * Runs `query` on the better-sqlite3 database `db` with the result format
+ * Runs `query` on the SQLite database `db` with the result format
  * `options` asks for, binding values the way the connector's own query path
  * does.
  */
 export function sqliteQueryWithOptions(
-  db: any,
+  db: SqliteHandle,
   query: Sql,
   options: DriverQueryOptions,
 ): any[] {
@@ -22,7 +23,7 @@ export function sqliteQueryWithOptions(
   }
 }
 
-function runWithOptions(db: any, query: Sql, options: DriverQueryOptions): any[] {
+function runWithOptions(db: SqliteHandle, query: Sql, options: DriverQueryOptions): any[] {
   const sanitized = sanitizeSqliteBindValues(query.values);
   const stmt = db.prepare(query.sql);
 

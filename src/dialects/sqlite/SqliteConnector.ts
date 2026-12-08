@@ -17,19 +17,28 @@ import { planSafeIntegers, normalizeSafeIntegerRows } from "./SqliteSafeIntegers
 import { sanitizeSqliteBindValues } from "./SqliteBindValues";
 import { DEFAULT_SQLITE_WAIT_MS, SqliteTransactionGate } from "./SqliteTransactionGate";
 import { toConstraintViolation } from "../constraintViolation";
+import type { SqliteHandle, SqliteStatementHandle } from "./SqliteHandle";
+import {
+  missingNodeSqliteFeatures,
+  openNodeSqlite,
+  type NodeSqliteModule,
+} from "./NodeSqliteHandle";
+
+/** The `timezone` warning is logged once per process. */
+let warnedTimezoneIgnored = false;
 
 /**
  * SQLite connector implementation.
- * Wraps synchronous SQLite access via the better-sqlite3 package behind an async interface.
+ * Wraps synchronous SQLite access behind an async interface. The database is
+ * opened with the better-sqlite3 package, or with Node's built-in
+ * `node:sqlite` when `sqliteModule: "node:sqlite"` is set.
  *
  * Since SQLite is a file-based database, specify the file path in the database field
  * instead of host/port/username/password. Use ":memory:" to create an in-memory database.
  */
-/** The `timezone` warning is logged once per process. */
-let warnedTimezoneIgnored = false;
 
 export class SqliteConnector extends IConnector {
-  private db?: Database.Database;
+  private db?: SqliteHandle;
   private isDebug = false;
   private readonly logger = new Logger("SqliteConnector");
   private _dbVersion: DbVersion = DbVersion.UNKNOWN;
@@ -44,28 +53,16 @@ export class SqliteConnector extends IConnector {
    * on execution with the same error a fresh `prepare()` would raise.
    */
   private readonly stmtCaches = new WeakMap<
-    Database.Database,
-    Map<string, Database.Statement>
+    SqliteHandle,
+    Map<string, SqliteStatementHandle>
   >();
   private static readonly STMT_CACHE_MAX = 128;
 
   async connect(options: DatabaseClientOptions): Promise<void> {
     try {
-      let DatabaseConstructor: typeof Database;
-      try {
-        // import() works in both builds: transpiled to require() in CJS,
-        // kept as a real dynamic import in ESM (where require() does not exist).
-        const sqliteModule: any = await import("better-sqlite3");
-        DatabaseConstructor = sqliteModule.default ?? sqliteModule;
-      } catch {
-        throw new OrmError(
-          OrmErrorCode.MISSING_DEPENDENCY,
-          "The better-sqlite3 package is required.",
-          "Run: npm install better-sqlite3",
-        );
-      }
-
       const { database, logging } = options;
+      const sqliteModule =
+        options.type === "sqlite" ? options.sqliteModule : undefined;
 
       if (options.timezone && !warnedTimezoneIgnored) {
         warnedTimezoneIgnored = true;
@@ -74,7 +71,10 @@ export class SqliteConnector extends IConnector {
         );
       }
 
-      this.db = new DatabaseConstructor(database);
+      this.db =
+        sqliteModule === "node:sqlite"
+          ? await this.openWithNodeSqlite(database)
+          : await this.openWithBetterSqlite3(database);
       this.isDebug = !!logging;
       // Work waits for the one connection while another flow's transaction
       // holds it, as long as a pool waits for a free connection.
@@ -82,9 +82,9 @@ export class SqliteConnector extends IConnector {
         options.pool?.acquireTimeoutMs ?? DEFAULT_SQLITE_WAIT_MS;
 
       // Enable WAL mode for better performance
-      this.db.pragma("journal_mode = WAL");
+      this.db.exec("PRAGMA journal_mode = WAL");
       // Enable foreign key constraints
-      this.db.pragma("foreign_keys = ON");
+      this.db.exec("PRAGMA foreign_keys = ON");
       // Register the `regexp` UDF so `col REGEXP pattern` (emitted by
       // `ColumnExpression.matches()`) works — better-sqlite3 reserves the
       // operator but ships no engine. SQLite invokes `regexp(pattern, value)`.
@@ -107,6 +107,55 @@ export class SqliteConnector extends IConnector {
         { cause: e },
       );
     }
+  }
+
+  /** Opens `database` with the better-sqlite3 package. */
+  private async openWithBetterSqlite3(database: string): Promise<SqliteHandle> {
+    let DatabaseConstructor: typeof Database;
+    try {
+      // import() works in both builds: transpiled to require() in CJS,
+      // kept as a real dynamic import in ESM (where require() does not exist).
+      const imported: any = await import("better-sqlite3");
+      DatabaseConstructor = imported.default ?? imported;
+    } catch {
+      throw new OrmError(
+        OrmErrorCode.MISSING_DEPENDENCY,
+        "The better-sqlite3 package is required.",
+        "Run: npm install better-sqlite3, or set sqliteModule: \"node:sqlite\" to use the SQLite built into Node.js",
+      );
+    }
+    return new DatabaseConstructor(database);
+  }
+
+  /**
+   * Opens `database` with Node's built-in `node:sqlite`, after checking
+   * that this Node.js release has the members the ORM uses.
+   */
+  private async openWithNodeSqlite(database: string): Promise<SqliteHandle> {
+    let sqlite: NodeSqliteModule;
+    try {
+      // The specifier is a variable because the Node.js type declarations
+      // the package builds against predate node:sqlite; NodeSqliteModule
+      // declares the members used.
+      const specifier = "node:sqlite";
+      sqlite = (await import(specifier)) as NodeSqliteModule;
+    } catch (e: unknown) {
+      throw new OrmError(
+        OrmErrorCode.MISSING_DEPENDENCY,
+        `sqliteModule "node:sqlite" is not available in Node.js ${process.version}.`,
+        "Use Node.js 22.16 or later on the 22 line, or 24 or later. Or install better-sqlite3 and remove sqliteModule.",
+        { cause: e },
+      );
+    }
+    const missing = missingNodeSqliteFeatures(sqlite);
+    if (missing.length > 0) {
+      throw new OrmError(
+        OrmErrorCode.MISSING_DEPENDENCY,
+        `node:sqlite in Node.js ${process.version} lacks ${missing.join(", ")}, which the ORM uses.`,
+        "Use Node.js 22.16 or later on the 22 line, or 24 or later. Or install better-sqlite3 and remove sqliteModule.",
+      );
+    }
+    return openNodeSqlite(sqlite, database);
   }
 
   /**
@@ -143,7 +192,7 @@ export class SqliteConnector extends IConnector {
   /**
    * Since SQLite has no connection pool, returns the database instance itself.
    */
-  async getConnection(): Promise<Database.Database> {
+  async getConnection(): Promise<SqliteHandle> {
     if (!this.db) {
       throw new ConnectionNotFound();
     }
@@ -151,7 +200,7 @@ export class SqliteConnector extends IConnector {
     return this.db;
   }
 
-  async acquireConnection(): Promise<IConnection<Database.Database>> {
+  async acquireConnection(): Promise<IConnection<SqliteHandle>> {
     const raw = await this.getConnection();
     return new SqliteConnection(raw);
   }
@@ -240,9 +289,9 @@ export class SqliteConnector extends IConnector {
    * cannot grow the cache without bound.
    */
   private prepareCached(
-    db: Database.Database,
+    db: SqliteHandle,
     sql: string,
-  ): Database.Statement {
+  ): SqliteStatementHandle {
     let cache = this.stmtCaches.get(db);
     if (!cache) {
       cache = new Map();
@@ -269,11 +318,11 @@ export class SqliteConnector extends IConnector {
    * Runs the statement on `db` now, or in its turn when another flow's
    * transaction holds the connection (see {@link SqliteTransactionGate}).
    */
-  private execute(db: Database.Database, sql: string, values?: any[]): any {
+  private execute(db: SqliteHandle, sql: string, values?: any[]): any {
     return SqliteTransactionGate.of(db).run(() => this.executeRaw(db, sql, values));
   }
 
-  private executeRaw(db: Database.Database, sql: string, values?: any[]): any {
+  private executeRaw(db: SqliteHandle, sql: string, values?: any[]): any {
     const sanitized = this.sanitizeValues(values);
     const stmt = this.prepareCached(db, sql);
 
@@ -319,7 +368,7 @@ export class SqliteConnector extends IConnector {
     connection: any,
     _level?: TRANSACTION_ISOLATION_LEVEL,
   ): Promise<void> {
-    const db = connection as Database.Database;
+    const db = connection as SqliteHandle;
     if (!db) {
       throw new ConnectionNotFound();
     }
@@ -328,7 +377,7 @@ export class SqliteConnector extends IConnector {
   }
 
   async rollback(connection: any): Promise<void> {
-    const db = connection as Database.Database;
+    const db = connection as SqliteHandle;
     if (!db) {
       throw new ConnectionNotFound();
     }
@@ -337,7 +386,7 @@ export class SqliteConnector extends IConnector {
   }
 
   async commit(connection: any): Promise<void> {
-    const db = connection as Database.Database;
+    const db = connection as SqliteHandle;
     if (!db) {
       throw new ConnectionNotFound();
     }

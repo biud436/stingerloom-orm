@@ -72,6 +72,8 @@ npm install better-sqlite3  # or pnpm add better-sqlite3 / yarn add better-sqlit
 
 :::
 
+On Node.js 22.16 or later (24 or later outside the 22 line), SQLite also works without a package: see [Using `node:sqlite`](./configuration.md#using-node-sqlite).
+
 For example, a PostgreSQL project needs:
 
 ::: code-group

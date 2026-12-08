@@ -99,12 +99,30 @@ await em.register({
 
 SQLite는 모든 데이터를 파일 하나에 저장합니다. 연결할 서버가 없으므로 host, port, username, password는 비워 둡니다. 그래서 테스트, 프로토타이핑, 임베디드 애플리케이션에 잘 맞습니다.
 
+#### `node:sqlite` 사용
+
+ORM은 기본으로 `better-sqlite3` 패키지로 파일을 엽니다. `sqliteModule: "node:sqlite"`를 지정하면 Node.js에 내장된 SQLite를 사용합니다. 설치할 패키지가 없습니다. Node.js를 업그레이드할 때 네이티브 바이너리를 다시 빌드할 필요도 없습니다.
+
+```typescript
+await em.register({
+  type: "sqlite",
+  database: "./mydb.sqlite",
+  sqliteModule: "node:sqlite", // 기본값: "better-sqlite3"
+  entities: [User],
+  synchronize: true,
+});
+```
+
+- **Node.js 버전.** 22 계열은 22.16 이상이 필요합니다. 그 외 계열은 24 이상이 필요합니다. ORM이 사용하는 기능이 없는 버전에서는 `register()`가 `MISSING_DEPENDENCY`로 실패합니다. 23.x도 여기에 해당합니다. Node.js 22는 모듈을 처음 불러올 때 `ExperimentalWarning`을 출력합니다.
+- **동작.** SQL, 스키마 동기화, 트랜잭션, 조회 결과는 better-sqlite3와 같습니다. 다른 연결이 잡은 잠금은 better-sqlite3와 마찬가지로 최대 5초까지 기다립니다.
+- **에러.** 드라이버 에러의 `code`에는 `SQLITE_CONSTRAINT_UNIQUE` 같은 SQLite 결과 코드 이름이 들어갑니다. better-sqlite3가 쓰는 이름과 같습니다. 고유 키나 외래 키 위반에서는 이 에러가 ORM 에러의 `cause`입니다. `node:sqlite`가 넣는 `errcode`와 `errstr`도 그대로 남습니다.
+
 ### 옵션 검증
 
 `register()`는 연결하기 전에 옵션을 검증합니다. 문제가 있으면 모든 문제를 나열한 `INVALID_CONFIG` 에러 하나를 던집니다. 여러 연결을 쓰는 구성에서는 실패한 연결의 이름도 함께 알려 줍니다.
 
 - **필수 필드.** `type`, `database`, `entities`가 필요합니다. MySQL, MariaDB, PostgreSQL에는 `host`, `port`, `username`, `password`도 필요합니다.
-- **값.** 지정한 옵션은 모두 허용된 값이어야 합니다. 값 목록이 정해진 옵션은 목록 밖의 값을 거부하고 가장 가까운 값을 알려 줍니다. 해당 옵션은 `synchronize`와 그 `mode`, `tenantStrategy`, `tenantOnMissingContext`, `publicTenantBehavior`, `tenantColumnType`, `unknownWriteKeys`, `replication.strategy`입니다. 예를 들어 `tenantStrategy: "tenant-column"`은 테넌트 격리 없이 부팅되는 대신 `Did you mean "tenant_column"?`과 함께 실패합니다. `pool.max`, `connectionLimit`, `retry.maxAttempts` 같은 개수는 양의 정수여야 합니다. `queryTimeout`, `pool.idleTimeoutMs` 같은 시간은 0 이상의 유한한 수여야 합니다. 그래서 `NaN`이나 `"10"`은 거부합니다. `namingStrategy`, `plugins`의 각 원소, `cache.store`는 해당 인터페이스의 메서드를 갖춰야 합니다. 그래서 `namingStrategy: "snake"`는 엔티티를 설정하다가 `TypeError`를 던지지 않고 이 단계에서 실패합니다.
+- **값.** 지정한 옵션은 모두 허용된 값이어야 합니다. 값 목록이 정해진 옵션은 목록 밖의 값을 거부하고 가장 가까운 값을 알려 줍니다. 해당 옵션은 `synchronize`와 그 `mode`, `tenantStrategy`, `tenantOnMissingContext`, `publicTenantBehavior`, `tenantColumnType`, `unknownWriteKeys`, `replication.strategy`, `sqliteModule`입니다. 예를 들어 `tenantStrategy: "tenant-column"`은 테넌트 격리 없이 부팅되는 대신 `Did you mean "tenant_column"?`과 함께 실패합니다. `pool.max`, `connectionLimit`, `retry.maxAttempts` 같은 개수는 양의 정수여야 합니다. `queryTimeout`, `pool.idleTimeoutMs` 같은 시간은 0 이상의 유한한 수여야 합니다. 그래서 `NaN`이나 `"10"`은 거부합니다. `namingStrategy`, `plugins`의 각 원소, `cache.store`는 해당 인터페이스의 메서드를 갖춰야 합니다. 그래서 `namingStrategy: "snake"`는 엔티티를 설정하다가 `TypeError`를 던지지 않고 이 단계에서 실패합니다.
 - **중첩 객체.** `pool`, `retry`, `cache`, `logging`, `synchronize`, `replication`은 선언하지 않은 키를 거부하고 가장 가까운 키를 알려 줍니다. `pool: { maxx: 10 }`은 `Did you mean 'max'?`와 함께 실패합니다. `ssl`은 데이터베이스 드라이버에 그대로 넘기므로 ORM이 나열하지 않은 키도 유지합니다.
 - **알 수 없는 최상위 키.** 실패하지 않고 가장 가까운 유효 키를 제안하는 경고를 남깁니다. `synchronise`라고 쓰면 `Did you mean 'synchronize'?` 경고가 나옵니다. ConfigService에서 옵션을 넘겨받아 TypeScript가 오타를 잡지 못할 때 특히 유용합니다. 설정 객체 하나에 다른 소비자의 필드가 함께 들어 있을 수 있습니다. 그래서 에러가 아니라 경고로 둡니다.
 

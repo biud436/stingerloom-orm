@@ -519,6 +519,17 @@ export interface SqliteDatabaseClientOptions extends BaseDatabaseClientOptions {
 
   /** Not required for SQLite. Ignored if provided. */
   password?: string;
+
+  /**
+   * The module that opens the database file.
+   *
+   * - `"better-sqlite3"` (default): the `better-sqlite3` package, which must be installed.
+   * - `"node:sqlite"`: the SQLite built into Node.js. Needs no package and no native
+   *   build; requires Node.js 22.16 or later on the 22 line, or 24 or later.
+   *
+   * SQL, schema sync and transactions are the same with either module.
+   */
+  sqliteModule?: "better-sqlite3" | "node:sqlite";
 }
 
 /**
@@ -780,6 +791,7 @@ const DATABASE_OPTION_RULES: ObjectShape = {
   ssl: sslRule,
   allowPublicKeyRetrieval: isBoolean,
   serverPublicKey: pemKeyRule,
+  sqliteModule: isOneOf(["better-sqlite3", "node:sqlite"]),
 };
 
 /** Keys SQLite ignores, so their values are only checked for server types. */
@@ -849,6 +861,11 @@ export function validateDatabaseClientOptions(
     errors.push(`'database' must not be empty for ${options.type}.`);
   }
   if (!options.entities) errors.push("'entities' is required.");
+  if (isServer && values.sqliteModule != null) {
+    errors.push(
+      `'sqliteModule' applies only to type "sqlite", not ${options.type}.`,
+    );
+  }
   if (options.type === "sqlite" && values.replication != null) {
     errors.push(
       "'replication' is not supported for sqlite: read replicas route to PostgreSQL, MySQL or MariaDB nodes.",
