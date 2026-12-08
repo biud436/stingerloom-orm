@@ -82,7 +82,11 @@ export class ClassTransformerDeserializer implements Deserializer {
     this._plainToClass = ct.plainToClass;
 
     try {
-      const storageModule: any = await import("class-transformer/cjs/storage");
+      // The file name, extension included: class-transformer has no
+      // `exports` map, so Node's ESM loader resolves a deep import only by
+      // its full path ("class-transformer/cjs/storage" is ERR_MODULE_NOT_FOUND
+      // there, which left the ESM build without the fast path).
+      const storageModule: any = await import("class-transformer/cjs/storage.js");
       this._ctStorage = this.validateCtStorage(
         (storageModule.default ?? storageModule)?.defaultMetadataStorage,
       );
@@ -114,7 +118,7 @@ export class ClassTransformerDeserializer implements Deserializer {
     if (this._ctStorage !== undefined) return this._ctStorage;
     try {
       // eslint-disable-next-line @typescript-eslint/no-var-requires
-      const storageModule = require("class-transformer/cjs/storage");
+      const storageModule = require("class-transformer/cjs/storage.js");
       this._ctStorage = this.validateCtStorage(
         storageModule?.defaultMetadataStorage,
       );
