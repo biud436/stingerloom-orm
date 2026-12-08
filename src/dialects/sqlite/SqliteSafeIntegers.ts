@@ -1,8 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import type Database from "better-sqlite3";
+import type { SqliteStatementHandle } from "./SqliteHandle";
 
 /**
- * Lossless 64-bit integer reads for better-sqlite3.
+ * Lossless 64-bit integer reads for better-sqlite3 and `node:sqlite`.
  *
  * better-sqlite3 converts every INTEGER to a JS number unless a statement
  * opts into `safeIntegers()`, which then returns *all* integers as BigInt —
@@ -27,7 +27,7 @@ export interface SafeIntegerPlan {
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
 const MIN_SAFE = -MAX_SAFE;
 
-const plans = new WeakMap<Database.Statement, SafeIntegerPlan | null>();
+const plans = new WeakMap<SqliteStatementHandle, SafeIntegerPlan | null>();
 
 function needsSafeIntegers(declaredType: string | null): boolean {
   if (declaredType === null) return true;
@@ -42,7 +42,7 @@ function needsSafeIntegers(declaredType: string | null): boolean {
  * number path). Non-reader statements never get a plan.
  */
 export function planSafeIntegers(
-  stmt: Database.Statement,
+  stmt: SqliteStatementHandle,
 ): SafeIntegerPlan | null {
   const cached = plans.get(stmt);
   if (cached !== undefined) return cached;

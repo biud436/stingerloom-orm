@@ -72,6 +72,8 @@ npm install better-sqlite3  # 또는 pnpm add better-sqlite3 / yarn add better-s
 
 :::
 
+22 계열의 Node.js 22.16 이상과 Node.js 24 이상에서는 패키지 없이도 SQLite를 사용합니다. 자세한 내용은 [`node:sqlite` 사용](./configuration.md#node-sqlite-사용)에 있습니다.
+
 예를 들어 PostgreSQL 프로젝트는 한 줄로 설치합니다.
 
 ::: code-group

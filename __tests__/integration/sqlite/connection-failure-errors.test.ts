@@ -84,7 +84,9 @@ describe("[SQLite] connection failure errors", () => {
 
     expect(error).toBeInstanceOf(OrmError);
     expect(error.code).toBe(OrmErrorCode.CONNECTION_FAILED);
-    expect(error.cause).toBeInstanceOf(Error);
+    // An error a native or built-in module creates is not an instance of the
+    // Error class inside Jest's VM context, so check its tag instead.
+    expect(Object.prototype.toString.call(error.cause)).toBe("[object Error]");
     expect(error.message).toContain((error.cause as Error).message);
   });
 

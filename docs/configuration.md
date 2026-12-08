@@ -99,12 +99,30 @@ await em.register({
 
 SQLite stores everything in a single file. There is no server to connect to, which is why host/port/username/password are empty. This makes it perfect for testing, prototyping, and embedded applications.
 
+#### Using `node:sqlite`
+
+By default the ORM opens the file with the `better-sqlite3` package. With `sqliteModule: "node:sqlite"` it uses the SQLite built into Node.js instead, so there is no package to install and no native binary to rebuild when Node.js is upgraded.
+
+```typescript
+await em.register({
+  type: "sqlite",
+  database: "./mydb.sqlite",
+  sqliteModule: "node:sqlite", // default: "better-sqlite3"
+  entities: [User],
+  synchronize: true,
+});
+```
+
+- **Node.js version.** It needs Node.js 22.16 or later on the 22 line, or 24 or later. On a release without the parts the ORM uses (23.x included), `register()` fails with `MISSING_DEPENDENCY`. Node.js 22 prints an `ExperimentalWarning` when the module first loads.
+- **Behavior.** SQL, schema sync, transactions and results are the same as with better-sqlite3. A statement waits up to 5 seconds for a lock another connection holds, as with better-sqlite3.
+- **Errors.** The driver error carries SQLite's result code name in `code`, such as `SQLITE_CONSTRAINT_UNIQUE`, the same names better-sqlite3 uses. For a unique or foreign key violation it is the `cause` of the ORM's error. `node:sqlite`'s own `errcode` and `errstr` stay on it.
+
 ### Option validation
 
 `register()` validates the options before connecting and throws one `INVALID_CONFIG` error that lists every problem at once — naming the connection that failed in multi-connection setups.
 
 - **Required fields.** `type`, `database` and `entities`, plus `host`, `port`, `username` and `password` for MySQL, MariaDB and PostgreSQL.
-- **Values.** Every option that is set must hold a value it accepts. An option with a fixed list of values (`synchronize` and its `mode`, `tenantStrategy`, `tenantOnMissingContext`, `publicTenantBehavior`, `tenantColumnType`, `unknownWriteKeys`, `replication.strategy`) rejects anything else and names the closest value, so `tenantStrategy: "tenant-column"` fails with `Did you mean "tenant_column"?` instead of booting with no tenant scoping. Counts such as `pool.max`, `connectionLimit` and `retry.maxAttempts` must be positive integers; durations such as `queryTimeout` and `pool.idleTimeoutMs` must be finite numbers of zero or more, so `NaN` and `"10"` are rejected. `namingStrategy`, each `plugins` entry and `cache.store` must have their interface's methods: `namingStrategy: "snake"` fails here rather than as a `TypeError` while entities are set up.
+- **Values.** Every option that is set must hold a value it accepts. An option with a fixed list of values (`synchronize` and its `mode`, `tenantStrategy`, `tenantOnMissingContext`, `publicTenantBehavior`, `tenantColumnType`, `unknownWriteKeys`, `replication.strategy`, `sqliteModule`) rejects anything else and names the closest value, so `tenantStrategy: "tenant-column"` fails with `Did you mean "tenant_column"?` instead of booting with no tenant scoping. Counts such as `pool.max`, `connectionLimit` and `retry.maxAttempts` must be positive integers; durations such as `queryTimeout` and `pool.idleTimeoutMs` must be finite numbers of zero or more, so `NaN` and `"10"` are rejected. `namingStrategy`, each `plugins` entry and `cache.store` must have their interface's methods: `namingStrategy: "snake"` fails here rather than as a `TypeError` while entities are set up.
 - **Nested objects.** `pool`, `retry`, `cache`, `logging`, `synchronize` and `replication` reject a key they do not declare and name the closest one: `pool: { maxx: 10 }` fails with `Did you mean 'max'?`. `ssl` is handed to the database driver as is, so it keeps keys the ORM does not list.
 - **Unknown top-level keys.** These log a warning with the closest valid key instead of failing: `synchronise` logs `Did you mean 'synchronize'?`. This matters when the options come from a ConfigService and TypeScript cannot catch the typo. It is a warning, not an error, because one config object may also carry fields for another consumer.
 
