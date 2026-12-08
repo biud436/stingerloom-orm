@@ -61,6 +61,7 @@ import {
   withDeclaredSize,
 } from "./generators/SchemaDiff";
 import { InheritanceResolver } from "./InheritanceResolver";
+import { isTpcPolymorphicRoot } from "./TpcUnionSource";
 import { EntityMetadata } from "../decorators/Entity";
 import {
   getTenantColumnMetadata,
@@ -169,6 +170,35 @@ export class SchemaRegistrar {
         }
       }
     }
+  }
+
+  /** TABLE_PER_CLASS roots already warned about an auto-increment key. */
+  private readonly tpcAutoIncrementWarned = new Set<ClazzType<any>>();
+
+  /**
+   * Once per root: a TABLE_PER_CLASS root with subclasses whose primary key
+   * is auto-increment. Each concrete table numbers its own rows, so two
+   * subtypes can hold the same key and a lookup by key on the root is
+   * ambiguous. The ORM does not change the key; it only says so at boot.
+   */
+  private warnIfTpcAutoIncrementKey(
+    TargetEntity: ClazzType<any>,
+    metadata: EntityScannerMetadata,
+  ): void {
+    if (this.tpcAutoIncrementWarned.has(TargetEntity)) return;
+    if (!isTpcPolymorphicRoot(this.inheritanceResolver, TargetEntity)) return;
+    const pk = metadata.columns.find(
+      (column: ColumnMetadata) =>
+        column.options?.primary && column.options?.autoIncrement === true,
+    );
+    if (!pk) return;
+    this.tpcAutoIncrementWarned.add(TargetEntity);
+    this.logger.warn(
+      `[Inheritance] TABLE_PER_CLASS root "${TargetEntity.name}" uses an auto-increment primary key ` +
+        `("${String(pk.propertyKey ?? pk.name)}"). Each concrete table generates its own keys, so two ` +
+        `subtypes can share a key and findOne(${TargetEntity.name}) by key returns the first match. ` +
+        `Use @PrimaryGeneratedColumn("uuid") or ("uuid-v7") for keys that are unique across the hierarchy.`,
+    );
   }
 
   /** Entities whose injected tenant column this connection holds. */
@@ -489,6 +519,7 @@ export class SchemaRegistrar {
       // Inheritance root: add the discriminator column + merge STI child columns
       if (this.inheritanceResolver.isRootEntity(TargetEntity)) {
         const strategy = this.inheritanceResolver.getStrategy(TargetEntity);
+        this.warnIfTpcAutoIncrementKey(TargetEntity, metadata);
         const entityMeta = Reflect.getMetadata(ENTITY_TOKEN, TargetEntity) as EntityMetadata | undefined;
         if (entityMeta) {
           // STI/TPT: add the discriminator column (on the root table)

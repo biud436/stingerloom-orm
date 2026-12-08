@@ -573,6 +573,8 @@ TPC does not guarantee primary-key uniqueness across subtypes, and the ORM does 
 
 Query the concrete subclass when the key alone must identify one row.
 
+When a TPC root with subclasses has an auto-increment primary key, `register()` logs a warning once that names the root and the key column. The key is still created as declared.
+
 If your application needs globally unique IDs across the hierarchy, use `@PrimaryGeneratedColumn("uuid")` instead of auto-increment:
 
 ```typescript
