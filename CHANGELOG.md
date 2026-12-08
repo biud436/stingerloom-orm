@@ -80,6 +80,7 @@ A major release. Failures that reached the caller as the driver's own errors are
 ### Performance
 
 - **Relation metadata is resolved once per entity.** A `save()` reads the entity's relations about a dozen times (unknown-key validation, both cascade directions, foreign key columns), and each read walked the class chain and the decorator metadata again. The lookups are now cached per entity and per tenant metadata view, and the cache is dropped whenever metadata changes. On a SQLite benchmark a transaction of 10 inserts runs about 25% faster, and `saveMany()` of 1,000 rows about 17%.
+- **Saves skip the cascade steps an entity does not use.** Each save entered the cascade bookkeeping, two AsyncLocalStorage contexts per direction, even for an entity with no relation that cascades on insert or update, and `saveMany()` did so for every item. The ORM now checks the entity's relations first. Together with the cached relation metadata, `saveMany()` of 1,000 rows runs about 1.6 times as fast on the same benchmark, a transaction of 10 inserts about 1.4 times, and a single insert about 1.2 times.
 
 ### Deprecated
 
