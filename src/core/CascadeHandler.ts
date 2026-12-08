@@ -54,6 +54,11 @@ export interface UnwrittenRelationPayload {
  */
 const cascadeChain = new AsyncLocalStorage<ReadonlySet<object>>();
 
+/** Whether a relation's cascade saves the related row ("insert" | "update"). */
+function savesThrough(cascade: Parameters<typeof hasCascade>[0]): boolean {
+  return hasCascade(cascade, "insert") || hasCascade(cascade, "update");
+}
+
 /**
  * Handler for cascade save/delete operations and lifecycle hooks.
  * Invoked on behalf of EntityManager.
@@ -123,10 +128,43 @@ export class CascadeHandler {
     savedParentId: any,
     session?: TransactionSessionManager,
   ): Promise<void> {
+    // Most entities cascade nothing; skip the chain and scope wrappers,
+    // which each enter an AsyncLocalStorage context, on every save.
+    if (!this.savesDependentRows(entity)) return;
     return CascadeHandler.withinChain(item, () =>
       runScopeExempt(() =>
         this.cascadeSaveOneToManyInner(entity, item, savedParentId, session),
       ),
+    );
+  }
+
+  /**
+   * Whether saving `entity` can save a row that depends on it: a OneToMany,
+   * an inverse-side OneToOne or a ManyToMany whose cascade includes
+   * "insert" | "update". Without one, {@link cascadeSaveOneToMany} writes
+   * nothing.
+   */
+  private savesDependentRows(entity: ClazzType<any>): boolean {
+    return (
+      this.resolver.resolveOneToManyMetadata(entity).some((rel) => savesThrough(rel.cascade)) ||
+      this.resolver
+        .resolveOneToOneMetadata(entity)
+        .some((rel) => !rel.joinColumn && !!rel.inverseSide && savesThrough(rel.option?.cascade)) ||
+      this.resolver.resolveManyToManyMetadata(entity).some((rel) => savesThrough(rel.cascade))
+    );
+  }
+
+  /**
+   * Whether saving `entity` can save a row it references: a ManyToOne or an
+   * owning-side OneToOne whose cascade includes "insert" | "update". Without
+   * one, {@link cascadeSaveManyToOne} writes nothing.
+   */
+  savesReferencedRows(entity: ClazzType<any>): boolean {
+    return (
+      this.resolver.resolveManyToOneMetadata(entity).some((rel) => savesThrough(rel.option?.cascade)) ||
+      this.resolver
+        .resolveOneToOneMetadata(entity)
+        .some((rel) => !!rel.joinColumn && savesThrough(rel.option?.cascade))
     );
   }
 
@@ -417,6 +455,8 @@ export class CascadeHandler {
     entity: ClazzType<T>,
     item: Partial<T>,
   ): Promise<void> {
+    // See cascadeSaveOneToMany.
+    if (!this.savesReferencedRows(entity)) return;
     return CascadeHandler.withinChain(item, () =>
       runScopeExempt(() => this.cascadeSaveManyToOneInner(entity, item)),
     );

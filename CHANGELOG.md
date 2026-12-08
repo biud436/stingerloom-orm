@@ -77,6 +77,11 @@ A major release. Failures that reached the caller as the driver's own errors are
 
 - **`sqliteModule: "node:sqlite"` opens SQLite with the module built into Node.js.** A SQLite connection needed the `better-sqlite3` package, a native binary that has to match the Node.js release it runs on. The new option `sqliteModule` (`"better-sqlite3"` by default, or `"node:sqlite"`) picks the module that opens the file; SQL, schema sync, transactions and results are the same with either. `node:sqlite` needs Node.js 22.16 or later on the 22 line, or 24 or later; on other releases `register()` fails with `MISSING_DEPENDENCY`. Its errors carry SQLite's result code name in `code` (`SQLITE_CONSTRAINT_UNIQUE`, …), as better-sqlite3's do, so unique and foreign key violations become `UniqueConstraintViolationError` / `ForeignKeyViolationError` the same way. `sqliteModule` on a MySQL, MariaDB or PostgreSQL connection fails with `INVALID_CONFIG`. `SqliteConnector.getConnection()` now returns the ORM's handle type for either module instead of better-sqlite3's `Database` type.
 
+### Performance
+
+- **Relation metadata is resolved once per entity.** A `save()` reads the entity's relations about a dozen times (unknown-key validation, both cascade directions, foreign key columns), and each read walked the class chain and the decorator metadata again. The lookups are now cached per entity and per tenant metadata view, and the cache is dropped whenever metadata changes. On a SQLite benchmark a transaction of 10 inserts runs about 25% faster, and `saveMany()` of 1,000 rows about 17%.
+- **Saves skip the cascade steps an entity does not use.** Each save entered the cascade bookkeeping, two AsyncLocalStorage contexts per direction, even for an entity with no relation that cascades on insert or update, and `saveMany()` did so for every item. The ORM now checks the entity's relations first. Together with the cached relation metadata, `saveMany()` of 1,000 rows runs about 1.6 times as fast on the same benchmark, a transaction of 10 inserts about 1.4 times, and a single insert about 1.2 times.
+
 ### Deprecated
 
 - **`OrmErrorCode.QUERY_ERROR` and `OrmErrorCode.VALIDATION_ERROR`** are aliases of `INVALID_QUERY` and `VALIDATION_FAILED` with the same values, so a check against either name keeps matching. Use the canonical names.

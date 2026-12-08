@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { ClazzType } from "../../utils";
-import { ColumnMetadata } from "../../scanner";
+import { ColumnMetadata, MetadataLayerRegistry } from "../../scanner";
 import { DefaultNamingStrategy, NamingStrategy } from "../generators/NamingStrategy";
 import { ENTITY_TOKEN, EntityMetadata } from "../../decorators/Entity";
 import { COLUMN_TOKEN } from "../../decorators/Column";
@@ -80,4 +80,6 @@ export function applyNamingStrategyToEntities(
     Reflect.defineMetadata(ENTITY_TOKEN, meta, entity);
     Reflect.defineMetadata(COLUMN_TOKEN, columns, entity.prototype);
   }
+  // The renames above edit metadata objects in place, outside the layers.
+  MetadataLayerRegistry.getInstance().noteMetadataChanged();
 }

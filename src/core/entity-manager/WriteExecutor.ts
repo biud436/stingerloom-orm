@@ -543,10 +543,14 @@ export class WriteExecutor {
     // saves through the public ctx.save, so publish this session via ALS
     // for it to join — otherwise the parent commits in its own transaction
     // (and nested-BEGINs SQLite when saveInternal runs under an existing
-    // session, e.g. the saveMany fallback or an O2M cascade child).
-    await runInSession(session, () =>
-      this.cascadeHandler.cascadeSaveManyToOne(entity, item),
-    );
+    // session, e.g. the saveMany fallback or an O2M cascade child). Without
+    // a cascading relation nothing saves through it, so the session is not
+    // published.
+    const cascadeReferenced = () =>
+      this.cascadeHandler.cascadeSaveManyToOne(entity, item);
+    await (this.cascadeHandler.savesReferencedRows(entity)
+      ? runInSession(session, cascadeReferenced)
+      : cascadeReferenced());
 
     const op = this.saveOperation(entity, item, metadata, session);
     const {
