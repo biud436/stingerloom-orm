@@ -34,6 +34,36 @@ function missingClassTransformer(cause: unknown): OrmError {
  * path, so decorator semantics (e.g. `@Exclude` stripping a column on load)
  * are unchanged.
  */
+/**
+ * How the columns of a driver row become an entity's properties: the
+ * columns whose property name differs, and the read transform of each
+ * property that has one. `ResultTransformer` builds it once per class.
+ */
+export interface RowColumns {
+  readonly remapMap: ReadonlyMap<string, string> | null;
+  readonly transformColumns: ReadonlyArray<{ key: string; from: (raw: any) => any }>;
+}
+
+/** What {@link ClassTransformerDeserializer.readRows} does with one row key. */
+interface RowSlot {
+  /** The property the value goes to. */
+  readonly prop: string;
+  /** Never assigned: `__proto__` / `constructor`, or a prototype getter without a setter. */
+  readonly skip: boolean;
+  /** The property's read transform, if it has one. */
+  readonly from: ((raw: any) => any) | undefined;
+  /** The transform's bit in the per-row mask of transformed properties, 0 without one. */
+  readonly bit: number;
+}
+
+/** A class's compiled row reader for one {@link RowColumns}. */
+interface RowReader {
+  readonly columns: RowColumns;
+  readonly slots: Map<string, RowSlot>;
+  readonly transforms: ReadonlyArray<{ prop: string; from: (raw: any) => any; bit: number }>;
+  readonly allTransformed: number;
+}
+
 export class ClassTransformerDeserializer implements Deserializer {
   private _plainToClass: Function | undefined;
 
@@ -53,6 +83,9 @@ export class ClassTransformerDeserializer implements Deserializer {
     Function,
     Record<string, PropertyDescriptor>
   >();
+
+  /** Per-class row reader for {@link readRows}. */
+  private readonly rowReaderCache = new WeakMap<Function, RowReader>();
 
   constructor(options?: { fastPath?: boolean }) {
     this.fastPathEnabled = options?.fastPath !== false;
@@ -269,6 +302,105 @@ export class ClassTransformerDeserializer implements Deserializer {
       return out;
     }
     return this.hydrateOne(cls as any, plain);
+  }
+
+  /**
+   * Driver rows as instances of `cls`, one pass per row. Each key is renamed
+   * to its property, its value cloned, the property's read transform
+   * applied, and the result assigned. Renaming the rows, `deserialize()` and
+   * the transform pass did the same with an intermediate object per row and
+   * a second loop. Keys in `omit` are left out, as if the rows did not have
+   * them.
+   *
+   * Returns null when `cls` needs `plainToClass` (it carries
+   * class-transformer metadata, or the fast path is off), so the caller
+   * takes the general path.
+   */
+  readRows<T>(
+    cls: MyClassConstructor<T>,
+    rows: readonly unknown[],
+    columns: RowColumns,
+    omit?: readonly string[],
+  ): T[] | null {
+    if (!this.fastPathEnabled || typeof cls !== "function" || !this.canFastPath(cls)) {
+      return null;
+    }
+    const reader = this.rowReaderFor(cls, columns);
+    if (!reader) return null;
+
+    const out = new Array<T>(rows.length);
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i] as any;
+      // The shapes fastDeserialize() passes through as they are.
+      if (row === null || typeof row !== "object") {
+        out[i] = row;
+        continue;
+      }
+      if (row instanceof Date) {
+        out[i] = new Date(row.valueOf()) as unknown as T;
+        continue;
+      }
+      const instance = new (cls as any)();
+      let transformed = 0;
+      for (const key of Object.keys(row)) {
+        if (omit && omit.includes(key)) continue;
+        const slot = reader.slots.get(key) ?? this.addRowSlot(cls, reader, key);
+        if (slot.skip || typeof instance[slot.prop] === "function") continue;
+        let value = this.cloneValue(row[key]);
+        if (slot.from && value !== undefined && value !== null) value = slot.from(value);
+        instance[slot.prop] = value;
+        transformed |= slot.bit;
+      }
+      // A transformed property the row did not set keeps the value the
+      // class gave it, and the transform pass converted that value too.
+      if (transformed !== reader.allTransformed) {
+        for (const { prop, from, bit } of reader.transforms) {
+          if (transformed & bit) continue;
+          const value = instance[prop];
+          if (value !== undefined && value !== null) instance[prop] = from(value);
+        }
+      }
+      out[i] = instance;
+    }
+    return out;
+  }
+
+  /** The reader of `cls` for `columns`, or null past 31 transformed properties. */
+  private rowReaderFor(cls: Function, columns: RowColumns): RowReader | null {
+    const cached = this.rowReaderCache.get(cls);
+    if (cached && cached.columns === columns) return cached;
+    if (columns.transformColumns.length > 31) return null;
+    const transforms = columns.transformColumns.map(({ key, from }, i) => ({
+      prop: key,
+      from,
+      bit: 1 << i,
+    }));
+    const reader: RowReader = {
+      columns,
+      slots: new Map(),
+      transforms,
+      allTransformed: transforms.reduce((mask, t) => mask | t.bit, 0),
+    };
+    this.rowReaderCache.set(cls, reader);
+    return reader;
+  }
+
+  /** Builds and records the slot for a row key seen for the first time. */
+  private addRowSlot(cls: Function, reader: RowReader, key: string): RowSlot {
+    const prop = reader.columns.remapMap?.get(key) ?? key;
+    const descriptor = this.getProtoDescriptors(cls)[prop];
+    const transform = reader.transforms.find((t) => t.prop === prop);
+    const slot: RowSlot = {
+      prop,
+      skip:
+        prop === "__proto__" ||
+        prop === "constructor" ||
+        (descriptor !== undefined && !descriptor.set),
+      from: transform?.from,
+      bit: transform?.bit ?? 0,
+    };
+    reader.slots.set(key, slot);
+    return slot;
   }
 
   deserialize<T, V extends object>(
