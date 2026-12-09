@@ -2699,12 +2699,14 @@ export class WriteExecutor {
       session,
     );
 
-    // OneToMany cascade per item
+    // Per item, as save() does: the OneToMany cascade, then the generated
+    // key written back onto the caller's object before afterInsert runs.
     for (let i = 0; i < items.length; i++) {
       const cascadeId = results[i] ? fieldsOf(results[i])[this.ctx.propKey(pk)] : undefined;
       if (cascadeId !== undefined) {
         await this.cascadeHandler.cascadeSaveOneToMany(entity, items[i], cascadeId, session);
       }
+      this.assignGeneratedPk(items[i], this.ctx.propKey(pk), cascadeId);
     }
 
     await this.emitBatchAfterInsert(entity, items);
