@@ -86,6 +86,11 @@ export class EntityEventEmitter {
     }
   }
 
+  /** Whether any listener is registered for `event`. */
+  hasListeners(event: EntityEventType): boolean {
+    return (this.listeners.get(event)?.size ?? 0) > 0;
+  }
+
   /**
    * Remove every registered event listener.
    */

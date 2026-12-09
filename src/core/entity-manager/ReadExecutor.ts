@@ -1693,6 +1693,8 @@ export class ReadExecutor {
     entityResult: EntityResult<T>,
   ): Promise<void> {
     if (!entityResult) return;
+    // Asked once per read rather than once per entity.
+    if (!this.ctx.hasSubscriberFor(op.entity, "afterLoad")) return;
     const loadedEntities = Array.isArray(entityResult) ? entityResult : [entityResult];
     for (const loadedEntity of loadedEntities) {
       await this.ctx.notifySubscribers(op.entity, "afterLoad", loadedEntity);

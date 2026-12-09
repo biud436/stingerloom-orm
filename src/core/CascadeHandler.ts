@@ -7,6 +7,7 @@ import { ColumnMetadata } from "../scanner";
 import { OrmError } from "../errors/OrmError";
 import { OrmErrorCode } from "../errors/OrmErrorCode";
 import { hasCascade } from "../types/CascadeType";
+import { cachedClassMetadata } from "./cachedClassMetadata";
 import { RelationMetadataResolver } from "./RelationMetadataResolver";
 import { EntityManagerInternals } from "./EntityManagerInternals";
 import { EntityMetadataNotFoundError } from "../errors/EntityMetadataNotFoundError";
@@ -78,9 +79,7 @@ export class CascadeHandler {
     item: Partial<T> | WhereClause<T>,
     event: HookEvent,
   ): Promise<void> {
-    const hooks = Reflect.getMetadata(HOOK_TOKEN, entity) as
-      | HookMetadata[]
-      | undefined;
+    const hooks = cachedClassMetadata<HookMetadata[]>(HOOK_TOKEN, entity);
     if (!hooks || hooks.length === 0) return;
 
     for (const hook of hooks) {
@@ -94,6 +93,12 @@ export class CascadeHandler {
         await method.call(item, item);
       }
     }
+  }
+
+  /** Whether `entity` has a lifecycle hook for `event`. */
+  hasHooks(entity: ClazzType<any>, event: HookEvent): boolean {
+    const hooks = cachedClassMetadata<HookMetadata[]>(HOOK_TOKEN, entity);
+    return !!hooks && hooks.some((hook) => hook.event === event);
   }
 
   /**

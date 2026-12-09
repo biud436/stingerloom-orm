@@ -96,6 +96,7 @@ export class SubscriberRegistry {
     ) => Promise<void>,
   ): Promise<void> {
     if (!entities) return;
+    if (!this.hasSubscriberFor(entityClass as any, "afterLoad")) return;
     const list = Array.isArray(entities) ? entities : [entities];
     for (const loadedEntity of list) {
       if (loadedEntity == null) continue;

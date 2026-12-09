@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { ClazzType } from "../utils";
+import { cachedClassMetadata } from "./cachedClassMetadata";
 import {
   ENTITY_TOKEN,
   EntityMetadata,
@@ -20,9 +21,7 @@ export class InheritanceResolver {
    * Returns the inheritance strategy for an entity, or null if not in a hierarchy.
    */
   getStrategy(entity: ClazzType<any>): InheritanceStrategy | null {
-    const meta = Reflect.getMetadata(ENTITY_TOKEN, entity) as
-      | EntityMetadata
-      | undefined;
+    const meta = cachedClassMetadata<EntityMetadata>(ENTITY_TOKEN, entity);
     return meta?.inheritanceStrategy ?? null;
   }
 

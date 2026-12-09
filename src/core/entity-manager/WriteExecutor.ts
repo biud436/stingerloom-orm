@@ -2315,14 +2315,7 @@ export class WriteExecutor {
     entity: ClazzType<T>,
     items: Partial<T>[],
   ): Promise<void> {
-    for (const item of items) {
-      await this.cascadeHandler.runHooks(entity, item, "beforeInsert");
-      await this.eventEmitter.emit("beforeInsert", { entity, data: item });
-      await this.ctx.notifySubscribers(entity, "beforeInsert", {
-        entity: item,
-        manager: this.ctx.getManager(),
-      } as InsertEvent<T>);
-    }
+    await this.emitPerItem(entity, items, "beforeInsert");
 
     if (this.ctx.getTenantColumnConfig()) {
       for (const item of items) {
@@ -2635,13 +2628,32 @@ export class WriteExecutor {
     entity: ClazzType<T>,
     items: Partial<T>[],
   ): Promise<void> {
+    await this.emitPerItem(entity, items, "afterInsert");
+  }
+
+  /**
+   * For each item in turn: its `event` hooks, the `event` listeners, then
+   * the subscribers. Which of the three exist is asked once for the batch,
+   * so a batch with none of them does no per-item work.
+   */
+  private async emitPerItem<T>(
+    entity: ClazzType<T>,
+    items: Partial<T>[],
+    event: "beforeInsert" | "afterInsert",
+  ): Promise<void> {
+    const hooks = this.cascadeHandler.hasHooks(entity, event);
+    const listeners = this.eventEmitter.hasListeners(event);
+    const subscribers = this.ctx.hasSubscriberFor(entity, event);
+    if (!hooks && !listeners && !subscribers) return;
     for (const item of items) {
-      await this.cascadeHandler.runHooks(entity, item, "afterInsert");
-      await this.eventEmitter.emit("afterInsert", { entity, data: item });
-      await this.ctx.notifySubscribers(entity, "afterInsert", {
-        entity: item,
-        manager: this.ctx.getManager(),
-      } as InsertEvent<T>);
+      if (hooks) await this.cascadeHandler.runHooks(entity, item, event);
+      if (listeners) await this.eventEmitter.emit(event, { entity, data: item });
+      if (subscribers) {
+        await this.ctx.notifySubscribers(entity, event, {
+          entity: item,
+          manager: this.ctx.getManager(),
+        } as InsertEvent<T>);
+      }
     }
   }
 

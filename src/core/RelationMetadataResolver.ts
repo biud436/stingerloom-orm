@@ -11,6 +11,7 @@ import {
 } from "../scanner";
 import { getScannerInstance } from "../scanner/ScannerContainer";
 import { MetadataLayerRegistry } from "../scanner/MetadataScanner";
+import { cachedClassMetadata } from "./cachedClassMetadata";
 import {
   ENTITY_TOKEN,
   MANY_TO_ONE_TOKEN,
@@ -169,40 +170,28 @@ export class RelationMetadataResolver {
    * Returns the name of the column marked with the @DeletedAt decorator, or null if none.
    */
   getDeletedAtColumn<T>(entity: ClazzType<T>): string | null {
-    const column = Reflect.getMetadata(DELETED_AT_TOKEN, entity) as
-      | string
-      | undefined;
-    return column ?? null;
+    return cachedClassMetadata<string>(DELETED_AT_TOKEN, entity) ?? null;
   }
 
   /**
    * Returns the name of the column marked with the @CreateTimestamp decorator.
    */
   getCreateTimestampColumn<T>(entity: ClazzType<T>): string | null {
-    const column = Reflect.getMetadata(CREATE_TIMESTAMP_TOKEN, entity) as
-      | string
-      | undefined;
-    return column ?? null;
+    return cachedClassMetadata<string>(CREATE_TIMESTAMP_TOKEN, entity) ?? null;
   }
 
   /**
    * Returns the name of the column marked with the @UpdateTimestamp decorator.
    */
   getUpdateTimestampColumn<T>(entity: ClazzType<T>): string | null {
-    const column = Reflect.getMetadata(UPDATE_TIMESTAMP_TOKEN, entity) as
-      | string
-      | undefined;
-    return column ?? null;
+    return cachedClassMetadata<string>(UPDATE_TIMESTAMP_TOKEN, entity) ?? null;
   }
 
   /**
    * Returns the name of the column marked with the @Version decorator, or null if none.
    */
   getVersionColumn<T>(entity: ClazzType<T>): string | null {
-    const column = Reflect.getMetadata(VERSION_TOKEN, entity) as
-      | string
-      | undefined;
-    return column ?? null;
+    return cachedClassMetadata<string>(VERSION_TOKEN, entity) ?? null;
   }
 
   /**
