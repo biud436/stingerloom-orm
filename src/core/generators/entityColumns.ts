@@ -1,4 +1,5 @@
 import { ClazzType } from "../../utils";
+import { cachedClassMetadata } from "../cachedClassMetadata";
 import { COLUMN_TOKEN, ColumnOption, ColumnType } from "../../decorators/Column";
 import { ColumnMetadata } from "../../scanner/ColumnScanner";
 import {
@@ -191,11 +192,7 @@ function collectDeclaredTableColumns<T>(
 export function declaredComputedColumns<T>(
   entity: ClazzType<T>,
 ): ComputedColumnMetadata[] {
-  return (
-    (Reflect.getMetadata(COMPUTED_COLUMN_TOKEN, entity.prototype) as
-      | ComputedColumnMetadata[]
-      | undefined) ?? []
-  );
+  return cachedClassMetadata<ComputedColumnMetadata[]>(COMPUTED_COLUMN_TOKEN, entity.prototype) ?? [];
 }
 
 /**

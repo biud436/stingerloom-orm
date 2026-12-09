@@ -1,6 +1,7 @@
 import { ClazzType } from "../utils";
 import { VALIDATION_TOKEN, ValidationMetadata } from "../decorators/Validation";
 import { ValidationError } from "../errors/ValidationError";
+import { cachedClassMetadata } from "./cachedClassMetadata";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -14,7 +15,7 @@ export class EntityValidator {
    */
   static validate<T>(entity: ClazzType<T>, item: Partial<T>): void {
     const validations: ValidationMetadata[] =
-      Reflect.getMetadata(VALIDATION_TOKEN, entity) ?? [];
+      cachedClassMetadata<ValidationMetadata[]>(VALIDATION_TOKEN, entity) ?? [];
 
     for (const meta of validations) {
       const value = (item as any)[meta.propertyKey];
