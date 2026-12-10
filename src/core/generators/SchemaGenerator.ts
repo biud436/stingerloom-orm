@@ -6,25 +6,7 @@ import {
   EntityMetadata,
   getEntitySchema,
 } from "../../decorators/Entity";
-import {
-  INDEX_TOKEN,
-  IndexMetadata,
-  COMPOSITE_INDEX_TOKEN,
-  CompositeIndexMetadata,
-  AdvancedIndexOptions,
-} from "../../decorators/Indexer";
-import {
-  UNIQUE_INDEX_TOKEN,
-  UniqueIndexMetadata,
-} from "../../decorators/UniqueIndex";
-import {
-  FULLTEXT_INDEX_TOKEN,
-  FullTextIndexMetadata,
-} from "../../decorators/FullTextIndex";
-import {
-  JSON_INDEX_TOKEN,
-  JsonIndexMetadata,
-} from "../../decorators/JsonIndex";
+import { AdvancedIndexOptions } from "../../decorators/Indexer";
 import { referentialActionClause } from "../../types/ReferentialAction";
 import {
   MANY_TO_MANY_TOKEN,
@@ -50,6 +32,13 @@ import {
   TableForeignKey,
 } from "./tableRelations";
 import { oneToOneUniqueColumns } from "../oneToOneUniqueColumns";
+import {
+  tableCompositeIndexes,
+  tableFullTextIndexes,
+  tableJsonIndexes,
+  tableSingleIndexes,
+  tableUniqueIndexes,
+} from "./tableIndexes";
 import {
   buildCreateTableDefinitions,
   buildInlineForeignKeyClause,
@@ -81,6 +70,25 @@ export interface SchemaGeneratorOptions {
 }
 
 type ColumnDef = EntityColumnDef;
+
+/**
+ * A named object a table carries besides its columns (an index or a foreign
+ * key constraint), with the statement that creates it and the one that drops
+ * it.
+ */
+export interface TableObjectDef {
+  /** The index or constraint name. */
+  name: string;
+  /** The table it belongs to. */
+  table: string;
+  /**
+   * The columns, in order: an index's key columns, a foreign key's column.
+   * Absent for an index on an expression, a full-text or a JSON index.
+   */
+  columns?: string[];
+  ddl: string;
+  drop: string;
+}
 
 type ForeignKeyDef = TableForeignKey & { constraintName: string };
 
@@ -154,19 +162,65 @@ export class SchemaGenerator {
    * this method resolves it to the actual DB column name via @Column({ name }) (#176).
    */
   generateCreateIndexDDL<T>(entity: ClazzType<T>): string[] {
+    return this.singleIndexDefs(entity).map((def) => def.ddl);
+  }
+
+  /** {@link generateCreateIndexDDL}, with each index's name and DROP. */
+  private singleIndexDefs<T>(entity: ClazzType<T>): TableObjectDef[] {
     const tableName = this.getTableName(entity);
     const schema = this.schemaOf(entity);
-    const indexes = this.getIndexes(entity);
+    const indexes = tableSingleIndexes(entity);
     const propColMap = this.buildPropertyToColumnMap(entity);
     return indexes.map((idx) => {
       // idx.name is the property key; resolve to actual DB column name
       const columnName = propColMap.get(idx.name) ?? idx.name;
       const indexName = this.namingStrategy.indexName(tableName, columnName);
-      if (this.dialect === "postgres" || this.dialect === "sqlite") {
-        return `CREATE INDEX IF NOT EXISTS ${this.wrapId(indexName)} ON ${this.wrapTable(tableName, schema)} (${this.wrapId(columnName)})`;
-      }
-      return `CREATE INDEX ${this.wrapId(indexName)} ON ${this.wrapTable(tableName, schema)} (${this.wrapId(columnName)})`;
+      const ifNotExists = this.dialect === "mysql" ? "" : "IF NOT EXISTS ";
+      return this.indexDef(
+        indexName,
+        tableName,
+        schema,
+        `CREATE INDEX ${ifNotExists}${this.wrapId(indexName)} ON ${this.wrapTable(tableName, schema)} (${this.wrapId(columnName)})`,
+        [columnName],
+      );
     });
+  }
+
+  /**
+   * Every index the entity declares on its table, by name: `@Index()`,
+   * class-level `@Index([...])`, `@FullTextIndex`, `@JsonIndex`,
+   * `@UniqueIndex` and the unique index of an owning `@OneToOne`, in the
+   * order a new table creates them. A SINGLE_TABLE child's indexes are on its
+   * root's table and come from the child.
+   */
+  generateIndexDefs<T>(entity: ClazzType<T>): TableObjectDef[] {
+    return [
+      ...this.singleIndexDefs(entity),
+      ...this.generateCompositeIndexDefs(entity),
+      ...this.generateFullTextIndexDefs(entity),
+      ...this.jsonIndexDefs(entity),
+      ...this.uniqueIndexDefs(entity),
+    ];
+  }
+
+  /** An index created by `ddl`, with the statement that drops it. */
+  private indexDef(
+    name: string,
+    tableName: string,
+    schema: string | undefined,
+    ddl: string,
+    columns?: string[],
+  ): TableObjectDef {
+    let drop: string;
+    if (this.dialect === "mysql") {
+      drop = `DROP INDEX ${this.wrapId(name)} ON ${this.wrapTable(tableName, schema)}`;
+    } else if (this.dialect === "postgres") {
+      // A PostgreSQL index lives in its table's schema.
+      drop = `DROP INDEX IF EXISTS ${this.wrapTable(name, schema)}`;
+    } else {
+      drop = `DROP INDEX IF EXISTS ${this.wrapId(name)}`;
+    }
+    return { name, table: tableName, ...(columns ? { columns } : {}), ddl, drop };
   }
 
   /**
@@ -176,9 +230,18 @@ export class SchemaGenerator {
    * {@link generateCreateTableDDL} declares the foreign keys inline there.
    */
   generateForeignKeyDDL<T>(entity: ClazzType<T>): string[] {
+    return this.generateForeignKeyDefs(entity).map((def) => def.ddl);
+  }
+
+  /**
+   * {@link generateForeignKeyDDL}, with each constraint's name and the
+   * statement that drops it. Empty on SQLite.
+   */
+  generateForeignKeyDefs<T>(entity: ClazzType<T>): TableObjectDef[] {
     if (this.dialect === "sqlite") return [];
     const tableName = this.getTableName(entity);
     const schema = this.schemaOf(entity);
+    const table = this.wrapTable(tableName, schema);
     return this.getForeignKeys(entity).map((fk) => {
       const onDelete = referentialActionClause(
         "ON DELETE",
@@ -188,7 +251,17 @@ export class SchemaGenerator {
         "ON UPDATE",
         fk.onUpdate ?? "NO ACTION",
       );
-      return `ALTER TABLE ${this.wrapTable(tableName, schema)} ADD CONSTRAINT ${this.wrapId(fk.constraintName)} FOREIGN KEY (${this.wrapId(fk.columnName)}) REFERENCES ${this.wrapTable(fk.referencedTable, this.schemaOf(fk.referencedEntity))}(${this.wrapId(fk.referencedColumn)})${onDelete}${onUpdate}`;
+      const name = this.wrapId(fk.constraintName);
+      return {
+        name: fk.constraintName,
+        table: tableName,
+        columns: [fk.columnName],
+        ddl: `ALTER TABLE ${table} ADD CONSTRAINT ${name} FOREIGN KEY (${this.wrapId(fk.columnName)}) REFERENCES ${this.wrapTable(fk.referencedTable, this.schemaOf(fk.referencedEntity))}(${this.wrapId(fk.referencedColumn)})${onDelete}${onUpdate}`,
+        drop:
+          this.dialect === "mysql"
+            ? `ALTER TABLE ${table} DROP FOREIGN KEY ${name}`
+            : `ALTER TABLE ${table} DROP CONSTRAINT IF EXISTS ${name}`,
+      };
     });
   }
 
@@ -204,11 +277,16 @@ export class SchemaGenerator {
    * Generates the array of CREATE UNIQUE INDEX DDL statements for a single entity.
    */
   generateUniqueIndexDDL<T>(entity: ClazzType<T>): string[] {
+    return this.uniqueIndexDefs(entity).map((def) => def.ddl);
+  }
+
+  /** {@link generateUniqueIndexDDL}, with each index's name and DROP. */
+  private uniqueIndexDefs<T>(entity: ClazzType<T>): TableObjectDef[] {
     const tableName = this.getTableName(entity);
     const schema = this.schemaOf(entity);
     const propColMap = this.buildPropertyToColumnMap(entity);
     // Resolve property keys to actual DB column names (#176)
-    const declared = this.getUniqueIndexes(entity).map((uq) => ({
+    const declared = tableUniqueIndexes(entity).map((uq) => ({
       columns: uq.columns.map((col) => propColMap.get(col) ?? col),
       name: uq.name,
     }));
@@ -228,10 +306,14 @@ export class SchemaGenerator {
       const columnList = resolvedColumns
         .map((col) => this.wrapId(col))
         .join(", ");
-      if (this.dialect === "postgres" || this.dialect === "sqlite") {
-        return `CREATE UNIQUE INDEX IF NOT EXISTS ${this.wrapId(indexName)} ON ${this.wrapTable(tableName, schema)} (${columnList})`;
-      }
-      return `CREATE UNIQUE INDEX ${this.wrapId(indexName)} ON ${this.wrapTable(tableName, schema)} (${columnList})`;
+      const ifNotExists = this.dialect === "mysql" ? "" : "IF NOT EXISTS ";
+      return this.indexDef(
+        indexName,
+        tableName,
+        schema,
+        `CREATE UNIQUE INDEX ${ifNotExists}${this.wrapId(indexName)} ON ${this.wrapTable(tableName, schema)} (${columnList})`,
+        resolvedColumns,
+      );
     });
   }
 
@@ -248,12 +330,10 @@ export class SchemaGenerator {
    * each statement creates — the synchronize pass needs the name to decide
    * whether the index is already there.
    */
-  generateCompositeIndexDefs<T>(
-    entity: ClazzType<T>,
-  ): Array<{ name: string; ddl: string }> {
+  generateCompositeIndexDefs<T>(entity: ClazzType<T>): TableObjectDef[] {
     const tableName = this.getTableName(entity);
     const schema = this.schemaOf(entity);
-    const compositeIndexes = this.getCompositeIndexes(entity);
+    const compositeIndexes = tableCompositeIndexes(entity);
     const propColMap = this.buildPropertyToColumnMap(entity);
     return compositeIndexes.map((ci) => {
       const opts = ci.options;
@@ -268,16 +348,19 @@ export class SchemaGenerator {
         opts?.name ??
         this.namingStrategy.compositeIndexName(tableName, resolvedColumns);
 
-      return {
-        name: indexName,
-        ddl: this.buildAdvancedIndexDDL(
+      return this.indexDef(
+        indexName,
+        tableName,
+        schema,
+        this.buildAdvancedIndexDDL(
           tableName,
           indexName,
           resolvedColumns,
           opts,
           schema,
         ),
-      };
+        opts?.expression ? undefined : resolvedColumns,
+      );
     });
   }
 
@@ -347,11 +430,16 @@ export class SchemaGenerator {
    * - SQLite: not supported (returns empty array).
    */
   generateFullTextIndexDDL<T>(entity: ClazzType<T>): string[] {
+    return this.generateFullTextIndexDefs(entity).map((def) => def.ddl);
+  }
+
+  /** {@link generateFullTextIndexDDL}, with each index's name and DROP. */
+  generateFullTextIndexDefs<T>(entity: ClazzType<T>): TableObjectDef[] {
     if (this.dialect === "sqlite") return [];
 
     const tableName = this.getTableName(entity);
     const schema = this.schemaOf(entity);
-    const ftIndexes = this.getFullTextIndexes(entity);
+    const ftIndexes = tableFullTextIndexes(entity);
     return ftIndexes.map((ft) => {
       const indexName =
         ft.name ?? `fts_${tableName}_${ft.columns.join("_")}`;
@@ -366,14 +454,24 @@ export class SchemaGenerator {
         const expr = ft.columns.length === 1
           ? `to_tsvector('${lang}', ${this.wrapId(ft.columns[0])})`
           : `to_tsvector('${lang}', ${ft.columns.map((c) => this.wrapId(c)).join(" || ' ' || ")})`;
-        return `CREATE INDEX IF NOT EXISTS ${this.wrapId(indexName)} ON ${this.wrapTable(tableName, schema)} USING gin (${expr})`;
+        return this.indexDef(
+          indexName,
+          tableName,
+          schema,
+          `CREATE INDEX IF NOT EXISTS ${this.wrapId(indexName)} ON ${this.wrapTable(tableName, schema)} USING gin (${expr})`,
+        );
       }
 
       // MySQL: FULLTEXT INDEX
       const columnList = ft.columns
         .map((c) => this.wrapId(c))
         .join(", ");
-      return `CREATE FULLTEXT INDEX ${this.wrapId(indexName)} ON ${this.wrapTable(tableName, schema)} (${columnList})`;
+      return this.indexDef(
+        indexName,
+        tableName,
+        schema,
+        `CREATE FULLTEXT INDEX ${this.wrapId(indexName)} ON ${this.wrapTable(tableName, schema)} (${columnList})`,
+      );
     });
   }
 
@@ -389,6 +487,11 @@ export class SchemaGenerator {
    *   has no GIN equivalent at all.
    */
   generateJsonIndexDDL<T>(entity: ClazzType<T>): string[] {
+    return this.jsonIndexDefs(entity).map((def) => def.ddl);
+  }
+
+  /** {@link generateJsonIndexDDL}, with each index's name and DROP. */
+  private jsonIndexDefs<T>(entity: ClazzType<T>): TableObjectDef[] {
     if (this.dialect !== "postgres") {
       // Stay silent here. Users who adopt @JsonIndex for MySQL / SQLite
       // portability should be told once at startup (handled outside this
@@ -397,7 +500,7 @@ export class SchemaGenerator {
     }
 
     const tableName = this.getTableName(entity);
-    const jsonIndexes = this.getJsonIndexes(entity);
+    const jsonIndexes = tableJsonIndexes(entity);
     if (jsonIndexes.length === 0) return [];
 
     const propertyToColumnMap = this.buildPropertyToColumnMap(entity);
@@ -433,7 +536,12 @@ export class SchemaGenerator {
 
       const whereClause = ji.options.where ? ` WHERE ${ji.options.where}` : "";
 
-      return `CREATE INDEX IF NOT EXISTS ${this.wrapId(indexName)} ON ${this.wrapTable(tableName, this.schemaOf(entity))} USING ${using} (${columnExpr}${opclass})${whereClause}`;
+      return this.indexDef(
+        indexName,
+        tableName,
+        this.schemaOf(entity),
+        `CREATE INDEX IF NOT EXISTS ${this.wrapId(indexName)} ON ${this.wrapTable(tableName, this.schemaOf(entity))} USING ${using} (${columnExpr}${opclass})${whereClause}`,
+      );
     });
   }
 
@@ -736,46 +844,6 @@ export class SchemaGenerator {
     return buildKeyColumnMap(
       { target: entity, columns },
       this.relationResolver,
-    );
-  }
-
-  private getIndexes<T>(entity: ClazzType<T>): IndexMetadata[] {
-    return (
-      (Reflect.getMetadata(INDEX_TOKEN, entity.prototype) as
-        | IndexMetadata[]
-        | undefined) ?? []
-    );
-  }
-
-  private getCompositeIndexes<T>(entity: ClazzType<T>): CompositeIndexMetadata[] {
-    return (
-      (Reflect.getMetadata(COMPOSITE_INDEX_TOKEN, entity) as
-        | CompositeIndexMetadata[]
-        | undefined) ?? []
-    );
-  }
-
-  private getUniqueIndexes<T>(entity: ClazzType<T>): UniqueIndexMetadata[] {
-    return (
-      (Reflect.getMetadata(UNIQUE_INDEX_TOKEN, entity) as
-        | UniqueIndexMetadata[]
-        | undefined) ?? []
-    );
-  }
-
-  private getFullTextIndexes<T>(entity: ClazzType<T>): FullTextIndexMetadata[] {
-    return (
-      (Reflect.getMetadata(FULLTEXT_INDEX_TOKEN, entity) as
-        | FullTextIndexMetadata[]
-        | undefined) ?? []
-    );
-  }
-
-  private getJsonIndexes<T>(entity: ClazzType<T>): JsonIndexMetadata[] {
-    return (
-      (Reflect.getMetadata(JSON_INDEX_TOKEN, entity) as
-        | JsonIndexMetadata[]
-        | undefined) ?? []
     );
   }
 

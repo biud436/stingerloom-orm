@@ -108,15 +108,16 @@ export function JsonIndex(options: JsonIndexOptions = {}): PropertyDecorator {
       );
     }
     const cls = target.constructor;
+    // getMetadata reads a parent's list through the prototype chain: copy it,
+    // so a subclass's index is not appended to its parent's (and siblings').
     const existing: JsonIndexMetadata[] =
       Reflect.getMetadata(JSON_INDEX_TOKEN, cls) ?? [];
 
     const pathSegments = options.path ? parseJsonPath(options.path) : [];
-    existing.push({
-      propertyKey,
-      pathSegments,
-      options,
-    });
-    Reflect.defineMetadata(JSON_INDEX_TOKEN, existing, cls);
+    Reflect.defineMetadata(
+      JSON_INDEX_TOKEN,
+      [...existing, { propertyKey, pathSegments, options }],
+      cls,
+    );
   };
 }

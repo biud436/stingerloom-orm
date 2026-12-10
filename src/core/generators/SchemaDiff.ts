@@ -12,7 +12,9 @@ import {
   MANY_TO_MANY_TOKEN,
   ManyToManyMetadata,
 } from "../../decorators/ManyToMany";
-import { SchemaDialect } from "./SchemaGenerator";
+import { SchemaDialect, SchemaGenerator } from "./SchemaGenerator";
+import { NamingStrategy } from "./NamingStrategy";
+import { tableIndexEntities } from "./tableIndexes";
 import {
   collectTableColumns,
   collectTableComputedColumns,
@@ -154,6 +156,35 @@ export interface ComputedColumnChange {
   column: ComputedColumnMetadata;
 }
 
+/**
+ * An index an entity declares on an existing table that the database does
+ * not have under that name.
+ */
+export interface IndexChange {
+  tableName: string;
+  /** See {@link ColumnChange.schema}. */
+  schema?: string;
+  indexName: string;
+  /**
+   * The entity that declares the index. For a SINGLE_TABLE child it is the
+   * child, while the table is its root's.
+   */
+  entity: ClazzType<any>;
+}
+
+/**
+ * A foreign key constraint an entity's relations call for on an existing
+ * table that the database does not have under that name.
+ */
+export interface ForeignKeyChange {
+  tableName: string;
+  /** See {@link ColumnChange.schema}. */
+  schema?: string;
+  constraintName: string;
+  /** The entity whose table holds the constraint. */
+  entity: ClazzType<any>;
+}
+
 /** A `@ManyToMany` join table that does not exist in the database. */
 export interface JoinTableChange {
   tableName: string;
@@ -188,6 +219,16 @@ export interface SchemaDiffResult {
    * {@link SchemaDiffOptions.detectJoinTables}.
    */
   addJoinTables?: JoinTableChange[];
+  /**
+   * Indexes to create on tables that already exist — reported only under
+   * {@link SchemaDiffOptions.detectIndexes}.
+   */
+  addIndexes?: IndexChange[];
+  /**
+   * Foreign key constraints to add to tables that already exist — reported
+   * only under {@link SchemaDiffOptions.detectForeignKeys}.
+   */
+  addForeignKeys?: ForeignKeyChange[];
 }
 
 /**
@@ -240,6 +281,34 @@ export interface SchemaDiffOptions {
   detectJoinTables?: boolean;
 
   /**
+   * If true, report in `addIndexes` the indexes the entities declare on a
+   * table that already exists and that the database does not have, matched
+   * by name: `@Index()`, `@Index([...])`, `@UniqueIndex`, `@FullTextIndex`,
+   * `@JsonIndex` and the unique index of an owning `@OneToOne`.
+   * `migrate:generate` turns it on; `synchronize` creates its indexes in a
+   * pass of its own and leaves it off.
+   *
+   * An index the database has but no entity declares is not reported.
+   */
+  detectIndexes?: boolean;
+
+  /**
+   * If true, report in `addForeignKeys` the foreign key constraints of the
+   * entities' relations that a table which already exists lacks, matched by
+   * name. Never reported on SQLite, which cannot add a constraint to an
+   * existing table. `migrate:generate` turns it on; `synchronize` leaves it
+   * off.
+   */
+  detectForeignKeys?: boolean;
+
+  /**
+   * Names the declared indexes and constraints for
+   * {@link detectIndexes} / {@link detectForeignKeys}. Pass the one the
+   * application runs with. Default: `DefaultNamingStrategy`.
+   */
+  namingStrategy?: NamingStrategy;
+
+  /**
    * The connected driver's column definition builder — the single source of
    * truth for declared column types. Supplying it makes the diff's ADD/ALTER
    * COLUMN types identical to the ones CREATE TABLE renders on that exact
@@ -254,6 +323,33 @@ export interface SchemaDiffOptions {
 
 interface QueryRunner {
   query: (sql: string | import("sql-template-tag").Sql) => Promise<any>;
+}
+
+/** PostgreSQL's identifier limit, in bytes (NAMEDATALEN - 1). */
+const POSTGRES_MAX_IDENTIFIER_BYTES = 63;
+
+/**
+ * An index or constraint name the way the database's catalog reports it, for
+ * comparing a declared name with the ones a table has.
+ *
+ * - PostgreSQL cuts a longer name to 63 bytes (on a character boundary) when
+ *   it creates the object, and keeps the case of a quoted name.
+ * - MySQL / MariaDB and SQLite compare index and constraint names without
+ *   regard to case.
+ */
+function catalogName(name: string, dialect: SchemaDialect): string {
+  if (dialect !== "postgres") return name.toLowerCase();
+  if (Buffer.byteLength(name, "utf8") <= POSTGRES_MAX_IDENTIFIER_BYTES) {
+    return name;
+  }
+  let bytes = 0;
+  let cut = "";
+  for (const char of name) {
+    bytes += Buffer.byteLength(char, "utf8");
+    if (bytes > POSTGRES_MAX_IDENTIFIER_BYTES) break;
+    cut += char;
+  }
+  return cut;
 }
 
 /** Character types whose declared width the diff compares against the DB. */
@@ -480,6 +576,24 @@ export class SchemaDiff {
     const columnBuilder =
       options?.columnBuilder ?? createColumnDefinitionBuilder(dialect, schema);
 
+    // Index and constraint names come from the generator that writes their
+    // DDL, so a name compared here is the name the migration creates.
+    const detectForeignKeys =
+      options?.detectForeignKeys === true && dialect !== "sqlite";
+    const tableObjects =
+      options?.detectIndexes || detectForeignKeys
+        ? {
+            generator: new SchemaGenerator({
+              dialect,
+              namingStrategy: options?.namingStrategy,
+            }),
+            indexes: options?.detectIndexes === true,
+            foreignKeys: detectForeignKeys,
+          }
+        : undefined;
+    if (tableObjects?.indexes) result.addIndexes = [];
+    if (tableObjects?.foreignKeys) result.addForeignKeys = [];
+
     for (const entity of entities) {
       const tableName = this.getTableName(entity);
       entityTableNames.add(tableName.toLowerCase());
@@ -656,6 +770,19 @@ export class SchemaDiff {
           });
         }
       }
+
+      if (tableObjects) {
+        await this.detectMissingTableObjects(
+          result,
+          entity,
+          tableName,
+          pinnedSchema,
+          pinnedSchema ?? schema,
+          tableObjects,
+          queryRunner,
+          dialect,
+        );
+      }
     }
 
     if (options?.detectJoinTables) {
@@ -687,6 +814,120 @@ export class SchemaDiff {
     }
 
     return result;
+  }
+
+  /**
+   * Adds to `addIndexes` / `addForeignKeys` what the entities declare on an
+   * existing table that the database lacks, compared by name the way the
+   * catalog stores it (see {@link catalogName}).
+   */
+  private async detectMissingTableObjects(
+    result: SchemaDiffResult,
+    entity: ClazzType<any>,
+    tableName: string,
+    pinnedSchema: string | undefined,
+    lookupSchema: string | undefined,
+    tableObjects: {
+      generator: SchemaGenerator;
+      indexes: boolean;
+      foreignKeys: boolean;
+    },
+    queryRunner: QueryRunner,
+    dialect: SchemaDialect,
+  ): Promise<void> {
+    const pin = pinnedSchema ? { schema: pinnedSchema } : {};
+
+    if (tableObjects.indexes) {
+      const existing = new Set(
+        (await this.getDbIndexNames(queryRunner, tableName, dialect, lookupSchema))
+          .map((name) => catalogName(name, dialect)),
+      );
+      for (const declaring of tableIndexEntities(entity)) {
+        for (const def of tableObjects.generator.generateIndexDefs(declaring)) {
+          const key = catalogName(def.name, dialect);
+          if (existing.has(key)) continue;
+          // A SINGLE_TABLE child sees the indexes its root declares too.
+          existing.add(key);
+          result.addIndexes!.push({
+            tableName,
+            ...pin,
+            indexName: def.name,
+            entity: declaring,
+          });
+        }
+      }
+    }
+
+    if (tableObjects.foreignKeys) {
+      const existing = new Set(
+        (
+          await this.getDbForeignKeyNames(
+            queryRunner,
+            tableName,
+            dialect,
+            lookupSchema,
+          )
+        ).map((name) => catalogName(name, dialect)),
+      );
+      for (const def of tableObjects.generator.generateForeignKeyDefs(entity)) {
+        const key = catalogName(def.name, dialect);
+        if (existing.has(key)) continue;
+        existing.add(key);
+        result.addForeignKeys!.push({
+          tableName,
+          ...pin,
+          constraintName: def.name,
+          entity,
+        });
+      }
+    }
+  }
+
+  /** The names of the indexes on a table, the primary key's included. */
+  private async getDbIndexNames(
+    queryRunner: QueryRunner,
+    tableName: string,
+    dialect: SchemaDialect,
+    schema?: string,
+  ): Promise<string[]> {
+    let rawResult: any;
+    if (dialect === "sqlite") {
+      const escaped = tableName.replace(/"/g, '""');
+      rawResult = await queryRunner.query(`PRAGMA index_list("${escaped}")`);
+    } else if (dialect === "mysql") {
+      rawResult = await queryRunner.query(
+        sql`SELECT DISTINCT INDEX_NAME AS name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName}`,
+      );
+    } else {
+      rawResult = await queryRunner.query(
+        sql`SELECT indexname AS name FROM pg_indexes WHERE schemaname = ${schema ?? "public"} AND tablename = ${tableName}`,
+      );
+    }
+    return this.normalizeRows(rawResult)
+      .map((row: any) => row.name ?? row.NAME)
+      .filter((name: unknown): name is string => typeof name === "string");
+  }
+
+  /** The names of the foreign key constraints on a table (not SQLite). */
+  private async getDbForeignKeyNames(
+    queryRunner: QueryRunner,
+    tableName: string,
+    dialect: SchemaDialect,
+    schema?: string,
+  ): Promise<string[]> {
+    let rawResult: any;
+    if (dialect === "mysql") {
+      rawResult = await queryRunner.query(
+        sql`SELECT CONSTRAINT_NAME AS name FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName} AND CONSTRAINT_TYPE = 'FOREIGN KEY'`,
+      );
+    } else {
+      rawResult = await queryRunner.query(
+        sql`SELECT con.conname AS name FROM pg_constraint con JOIN pg_class rel ON rel.oid = con.conrelid JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace WHERE con.contype = 'f' AND nsp.nspname = ${schema ?? "public"} AND rel.relname = ${tableName}`,
+      );
+    }
+    return this.normalizeRows(rawResult)
+      .map((row: any) => row.name ?? row.NAME)
+      .filter((name: unknown): name is string => typeof name === "string");
   }
 
   /**

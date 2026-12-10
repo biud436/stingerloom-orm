@@ -8,13 +8,17 @@ import {
   EnumChange,
   withDeclaredSize,
 } from "./SchemaDiff";
-import { SchemaGenerator, SchemaDialect } from "./SchemaGenerator";
+import {
+  SchemaGenerator,
+  SchemaDialect,
+  TableObjectDef,
+} from "./SchemaGenerator";
 import { createColumnDefinitionBuilder } from "../../dialects/ColumnDefinitionBuilder";
 import { addColumnDefaultClause } from "../../dialects/columnDefault";
 import { getEntitySchema } from "../../decorators/Entity";
-import { InheritanceResolver } from "../InheritanceResolver";
 import { DefaultNamingStrategy, NamingStrategy } from "./NamingStrategy";
-import { collectTableColumns } from "./entityColumns";
+import { collectTableColumns, tableOwnerEntity } from "./entityColumns";
+import { tableIndexEntities } from "./tableIndexes";
 import {
   collectTableForeignKeys,
   generatorRelationResolver,
@@ -25,7 +29,6 @@ import { OrmErrorCode } from "../../errors/OrmErrorCode";
 import type { CommonCapabilities } from "../../dialects/DialectCapabilities";
 import { UnsupportedFeatureError } from "../../errors/UnsupportedFeatureError";
 
-const INHERITANCE = new InheritanceResolver();
 const DEPENDENCY_NAMING = new DefaultNamingStrategy();
 
 /**
@@ -55,6 +58,14 @@ function escapeEnumValue(val: string): string {
  */
 function pgEnumLiteral(val: string): string {
   return `E'${escapeEnumValue(val)}'`;
+}
+
+/** An index or foreign key constraint to add to a table that exists. */
+interface ExistingTableObject {
+  kind: "index" | "foreignKey";
+  /** The entity the diff entry names. */
+  entity: ClazzType<any>;
+  def: TableObjectDef;
 }
 
 /**
@@ -181,18 +192,6 @@ export class SchemaDiffMigrationGenerator {
     });
   }
 
-  /**
-   * The entities whose indexes belong to a new table: the entity itself and,
-   * for a SINGLE_TABLE root, the children stored in the same table.
-   */
-  private tableEntities(entity: ClazzType<any>): ClazzType<any>[] {
-    if (INHERITANCE.getStrategy(entity) !== "SINGLE_TABLE") return [entity];
-    return [
-      entity,
-      ...INHERITANCE.getConcreteEntities(entity).filter((e) => e !== entity),
-    ];
-  }
-
   /** The join tables to create, by owning entity. */
   private newJoinTables(diff: SchemaDiffResult): {
     owners: ClazzType<any>[];
@@ -221,7 +220,7 @@ export class SchemaDiffMigrationGenerator {
       sg.generateCreateTableDDL(entity),
     );
     for (const entity of entities) {
-      for (const indexed of this.tableEntities(entity)) {
+      for (const indexed of tableIndexEntities(entity)) {
         sqls.push(
           ...sg.generateCreateIndexDDL(indexed),
           ...sg.generateCompositeIndexDDL(indexed),
@@ -240,6 +239,50 @@ export class SchemaDiffMigrationGenerator {
       ...sg.generateManyToManyForeignKeyDDL(joinTables.owners, joinTables.names),
     );
     return [...new Set(sqls)];
+  }
+
+  /**
+   * Reverse of the existing-table part of up(): the constraints, then the
+   * indexes, each in reverse order.
+   *
+   * MySQL / MariaDB keep an index for every foreign key. When a new index can
+   * serve a constraint the table already had, the server drops the index it
+   * made for the constraint and uses the new one, and then refuses to drop
+   * the new one ("needed in a foreign key constraint"). Such an index is
+   * dropped with the constraint taken off and put back around it; the
+   * constraint gets its own index again, as before up().
+   */
+  private existingTableDownSql(
+    diff: SchemaDiffResult,
+    dialect: SchemaDialect,
+  ): string[] {
+    const objects = this.existingTableObjects(diff, dialect).reverse();
+    if (dialect !== "mysql") return objects.map((object) => object.def.drop);
+
+    const sg = this.schemaGenerator(dialect);
+    const added = new Set(
+      (diff.addForeignKeys ?? []).map((change) => change.constraintName),
+    );
+    const sqls: string[] = [];
+    for (const object of objects) {
+      const leading = object.def.columns?.[0]?.toLowerCase();
+      const constraints =
+        object.kind === "index" && leading !== undefined
+          ? sg
+              .generateForeignKeyDefs(tableOwnerEntity(object.entity))
+              .filter(
+                (fk) =>
+                  !added.has(fk.name) &&
+                  fk.columns?.[0]?.toLowerCase() === leading,
+              )
+          : [];
+      sqls.push(
+        ...constraints.map((fk) => fk.drop),
+        object.def.drop,
+        ...constraints.map((fk) => fk.ddl),
+      );
+    }
+    return sqls;
   }
 
   /**
@@ -283,6 +326,76 @@ export class SchemaDiffMigrationGenerator {
     return sqls;
   }
 
+  /**
+   * The indexes and foreign key constraints the diff found missing on tables
+   * that already exist (`addIndexes`, `addForeignKeys`), in the order a new
+   * table gets them: the indexes, then the constraints.
+   */
+  private existingTableObjects(
+    diff: SchemaDiffResult,
+    dialect: SchemaDialect,
+  ): ExistingTableObject[] {
+    const sg = this.schemaGenerator(dialect);
+    const objects: ExistingTableObject[] = [];
+    for (const change of diff.addIndexes ?? []) {
+      objects.push({
+        kind: "index",
+        entity: change.entity,
+        def: this.requireTableObject(
+          sg.generateIndexDefs(change.entity),
+          "index",
+          change.indexName,
+          change.tableName,
+          change.entity,
+        ),
+      });
+    }
+    for (const change of diff.addForeignKeys ?? []) {
+      if (dialect === "sqlite") {
+        throw new OrmError(
+          OrmErrorCode.UNSUPPORTED_OPERATION,
+          `Cannot add foreign key constraint "${change.constraintName}" to the existing SQLite table "${change.tableName}"`,
+          `SQLite declares foreign keys only in CREATE TABLE. SchemaDiff.diff() never reports one for SQLite; remove it from addForeignKeys, or recreate the table by hand.`,
+        );
+      }
+      objects.push({
+        kind: "foreignKey",
+        entity: change.entity,
+        def: this.requireTableObject(
+          sg.generateForeignKeyDefs(change.entity),
+          "foreign key constraint",
+          change.constraintName,
+          change.tableName,
+          change.entity,
+        ),
+      });
+    }
+    return objects;
+  }
+
+  /**
+   * The definition named in a diff entry. The diff only names the index or
+   * constraint, so the generator renders it again from the entity, under its
+   * own naming strategy.
+   */
+  private requireTableObject(
+    defs: TableObjectDef[],
+    kind: string,
+    name: string,
+    tableName: string,
+    entity: ClazzType<any>,
+  ): TableObjectDef {
+    const def = defs.find((candidate) => candidate.name === name);
+    if (!def) {
+      throw new OrmError(
+        OrmErrorCode.SCHEMA_ERROR,
+        `Cannot generate ${kind} "${name}" on "${tableName}": ${entity.name} declares no ${kind} by that name`,
+        `SchemaDiff.diff() names indexes and constraints with the namingStrategy in its options. Pass the same naming strategy to SchemaDiffMigrationGenerator.`,
+      );
+    }
+    return def;
+  }
+
   private buildUpSql(
     diff: SchemaDiffResult,
     dialect: SchemaDialect,
@@ -316,6 +429,11 @@ export class SchemaDiffMigrationGenerator {
       sqls.push(this.buildRenameColumnSql(rename, dialect));
     }
 
+    // Indexes and foreign keys of existing tables, once their columns exist
+    sqls.push(
+      ...this.existingTableObjects(diff, dialect).map((object) => object.def.ddl),
+    );
+
     // Drop tables
     for (const table of diff.dropTables) {
       sqls.push(`DROP TABLE IF EXISTS ${this.escapeId(table, dialect)}`);
@@ -341,6 +459,10 @@ export class SchemaDiffMigrationGenerator {
     dialect: SchemaDialect,
   ): string[] {
     const sqls: string[] = [];
+
+    // Reverse of the indexes and foreign keys added to existing tables, first:
+    // a column cannot be dropped while a constraint uses it.
+    sqls.push(...this.existingTableDownSql(diff, dialect));
 
     // Reverse of enum changes
     for (const ec of diff.enumChanges ?? []) {
@@ -452,6 +574,11 @@ export class SchemaDiffMigrationGenerator {
       }
     }
 
+    // Indexes and foreign keys of existing tables, once their columns exist
+    for (const object of this.existingTableObjects(diff, dialect)) {
+      stmts.push(this.wrapSqlInQuery(object.def.ddl));
+    }
+
     // Drop columns (dangerous — commented out)
     for (const col of diff.dropColumns) {
       stmts.push(
@@ -478,6 +605,11 @@ export class SchemaDiffMigrationGenerator {
     dialect: SchemaDialect,
   ): string[] {
     const stmts: string[] = [];
+
+    // Reverse of the indexes and foreign keys added to existing tables
+    for (const sqlStr of this.existingTableDownSql(diff, dialect)) {
+      stmts.push(this.wrapSqlInQuery(sqlStr));
+    }
 
     // Reverse of enum changes
     for (const ec of diff.enumChanges ?? []) {

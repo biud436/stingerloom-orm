@@ -8,8 +8,8 @@
  * `@ComputedColumn` expression is left in the database as it was, and
  * nothing in the logs said so — a restart after such an edit looked like a
  * successful sync, and `migrate:generate` printed "No schema changes
- * detected". `migrate:generate` also never adds an index or a foreign key
- * constraint to an existing table, although `synchronize` does.
+ * detected". Neither adds a foreign key constraint to an existing SQLite
+ * table.
  *
  * Measured on SQLite, PostgreSQL and MariaDB before this notice was added;
  * the table in docs/migrations.md records the results.
@@ -168,7 +168,7 @@ describe("[Integration] SQLite: the schema diff says what it does not compare", 
   });
 
   describe("migrate:generate", () => {
-    it("adds that it writes no index or foreign key constraint for an existing table", async () => {
+    it("lists the same kinds as synchronize, SQLite's missing foreign key constraints included", async () => {
       await boot(fullEntities);
       lines.length = 0;
 
@@ -179,9 +179,10 @@ describe("[Integration] SQLite: the schema diff says what it does not compare", 
       );
       expect(notices(GENERATE_NOTICE)).toEqual([
         expect.stringContaining(
-          `${GENERATE_NOTICE}: new indexes and foreign key constraints, changed column defaults, ` +
+          `${GENERATE_NOTICE}: changed column defaults, ` +
             `changed foreign key onDelete/onUpdate, removed or redefined indexes, ` +
-            `changed computed column expressions. Add them to the migration by hand`,
+            `changed computed column expressions, ` +
+            `foreign key constraints for relations added to an existing table. Add them to the migration by hand`,
         ),
       ]);
     });

@@ -371,7 +371,7 @@ Available actions:
 
 These options work on both `@ManyToOne` and `@OneToOne`. Any other value throws when `synchronize` starts, before any DDL runs -- the action is written into the statement as given.
 
-The actions are part of the constraint, so they take effect when the constraint is created: in a `migrate:generate` CREATE TABLE, or when `synchronize` creates the table or adds the relation. Changing `onDelete` / `onUpdate` on a relation whose constraint already exists does nothing to the database -- see [What the Schema Diff Does Not Compare](./migrations.md#what-the-schema-diff-does-not-compare). Recreate the constraint in a migration:
+The actions are part of the constraint, so they take effect when the constraint is created: when `synchronize` or a generated migration creates the table or adds the relation. Changing `onDelete` / `onUpdate` on a relation whose constraint already exists does nothing to the database -- see [What the Schema Diff Does Not Compare](./migrations.md#what-the-schema-diff-does-not-compare). Recreate the constraint in a migration:
 
 ```sql
 -- PostgreSQL (MySQL: DROP FOREIGN KEY `fk_cat_owner_id_a1b2c3d4`)
@@ -709,7 +709,7 @@ profile!: Profile;
 
 Without the index nothing stops two owners from sharing a row. The inverse side (`profile.user`, below) then holds the last of them read, and the ORM logs a warning once per relation.
 
-A generated migration creates the index with a new table. For a table that already exists, `migrate:generate` writes no index; add it by hand ([Adding an Index](./migrations.md#adding-an-index)). Versions through 3.0.0 created no index for a `@OneToOne`.
+A generated migration creates the index too, both with a new table and on a table that already exists. Versions through 3.0.0 created no index for a `@OneToOne`.
 
 ### Saving the Owner Side
 
