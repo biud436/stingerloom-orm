@@ -19,9 +19,8 @@ export const UNCOMPARED_CHANGES_DOC =
  * change would go unnoticed. Index definitions are always listed — an index
  * removed from an entity leaves nothing behind to declare it.
  *
- * `synchronize` does create the indexes and foreign keys an entity adds;
- * `migrate:generate` adds neither to an existing table, which
- * {@link describeGenerateGaps} states on top of this list.
+ * Both do create the indexes and foreign keys an entity adds, except a
+ * foreign key on SQLite (see {@link sqliteForeignKeyGap}).
  */
 function uncomparedKinds(entities: ClazzType<unknown>[]): string[] {
   const columns = entities.flatMap((entity) => collectEntityColumns(entity));
@@ -70,18 +69,32 @@ function owningRelations(
 }
 
 /**
+ * SQLite cannot add a foreign key constraint to an existing table, so a
+ * relation added to one gets its column but not its constraint. Listed when
+ * some entity declares a relation.
+ */
+function sqliteForeignKeyGap(
+  entities: ClazzType<unknown>[],
+  dialect: SchemaDialect,
+): string[] {
+  return dialect === "sqlite" &&
+    entities.some((e) => owningRelations(e).length > 0)
+    ? ["foreign key constraints for relations added to an existing table"]
+    : [];
+}
+
+/**
  * The one-line notice `synchronize` logs once per boot when a table already
- * existed: what it leaves as it is on such a table. SQLite additionally
- * cannot add a foreign key constraint to an existing table.
+ * existed: what it leaves as it is on such a table.
  */
 export function describeSynchronizeGaps(
   entities: ClazzType<unknown>[],
   dialect: SchemaDialect,
 ): string {
-  const kinds = uncomparedKinds(entities);
-  if (dialect === "sqlite" && entities.some((e) => owningRelations(e).length > 0)) {
-    kinds.push("foreign key constraints for relations added to an existing table");
-  }
+  const kinds = [
+    ...uncomparedKinds(entities),
+    ...sqliteForeignKeyGap(entities, dialect),
+  ];
   return (
     `synchronize does not apply these to existing tables: ${kinds.join(", ")}. ` +
     `Write a migration for them (see ${UNCOMPARED_CHANGES_DOC}).`
@@ -90,16 +103,16 @@ export function describeSynchronizeGaps(
 
 /**
  * The one-line notice `migrate:generate` logs when it diffed an existing
- * table: what a generated migration leaves out. Unlike `synchronize`, it
- * never adds an index or a foreign key constraint to an existing table.
+ * table: what a generated migration leaves out. The same kinds as
+ * {@link describeSynchronizeGaps}.
  */
 export function describeGenerateGaps(
   entities: ClazzType<unknown>[],
-  _dialect: SchemaDialect,
+  dialect: SchemaDialect,
 ): string {
   const kinds = [
-    "new indexes and foreign key constraints",
     ...uncomparedKinds(entities),
+    ...sqliteForeignKeyGap(entities, dialect),
   ];
   return (
     `migrate:generate does not write these for existing tables: ${kinds.join(", ")}. ` +

@@ -60,16 +60,31 @@ describe("uncompared schema change notices", () => {
     );
   });
 
-  it("lists missing foreign key constraints for synchronize on SQLite only", () => {
-    expect(kindsOf(describeSynchronizeGaps([Owner, Pet], "sqlite"))).toBe(
-      "removed or redefined indexes, foreign key constraints for relations added to an existing table",
-    );
+  it("lists missing foreign key constraints on SQLite only, for synchronize and migrate:generate alike", () => {
+    const sqliteKinds =
+      "removed or redefined indexes, foreign key constraints for relations added to an existing table";
+    expect(kindsOf(describeSynchronizeGaps([Owner, Pet], "sqlite"))).toBe(sqliteKinds);
+    expect(kindsOf(describeGenerateGaps([Owner, Pet], "sqlite"))).toBe(sqliteKinds);
     expect(kindsOf(describeSynchronizeGaps([Owner, Pet], "postgres"))).toBe(
       "removed or redefined indexes",
     );
-    // migrate:generate adds no constraint to an existing table on any dialect.
-    expect(kindsOf(describeGenerateGaps([Owner, Pet], "postgres"))).toBe(
-      "new indexes and foreign key constraints, removed or redefined indexes",
+    expect(kindsOf(describeGenerateGaps([Owner, Pet], "mysql"))).toBe(
+      "removed or redefined indexes",
+    );
+  });
+
+  it("does not list foreign key constraints on SQLite when no entity declares a relation", () => {
+    expect(kindsOf(describeGenerateGaps([Ticket], "sqlite"))).toBe(
+      "removed or redefined indexes",
+    );
+  });
+
+  it("starts each notice with the command it describes", () => {
+    expect(describeSynchronizeGaps([Ticket], "mysql")).toMatch(
+      /^synchronize does not apply these to existing tables: /,
+    );
+    expect(describeGenerateGaps([Ticket], "mysql")).toMatch(
+      /^migrate:generate does not write these for existing tables: /,
     );
   });
 

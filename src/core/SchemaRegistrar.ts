@@ -20,19 +20,11 @@ import {
   DefaultNamingStrategy,
 } from "./generators/NamingStrategy";
 import {
-  COMPOSITE_INDEX_TOKEN,
-  CompositeIndexMetadata,
-  INDEX_TOKEN,
-  IndexMetadata,
-} from "../decorators/Indexer";
-import {
-  UNIQUE_INDEX_TOKEN,
-  UniqueIndexMetadata,
-} from "../decorators/UniqueIndex";
-import {
-  FULLTEXT_INDEX_TOKEN,
-  FullTextIndexMetadata,
-} from "../decorators/FullTextIndex";
+  tableCompositeIndexes,
+  tableFullTextIndexes,
+  tableSingleIndexes,
+  tableUniqueIndexes,
+} from "./generators/tableIndexes";
 import {
   ENTITY_TOKEN,
   MANY_TO_MANY_TOKEN,
@@ -1560,10 +1552,7 @@ export class SchemaRegistrar {
    * column of each owning `@OneToOne` (see {@link oneToOneUniqueColumns}).
    */
   async registerUniqueIndexes(TargetEntity: ClazzType<any>, tableName: string) {
-    const uniqueIndexes =
-      (Reflect.getMetadata(UNIQUE_INDEX_TOKEN, TargetEntity) as
-        | UniqueIndexMetadata[]
-        | undefined) ?? [];
+    const uniqueIndexes = tableUniqueIndexes(TargetEntity);
     // The join columns on this table: a JOINED child's table does not hold
     // the root's. The resolver may be a partial mock in unit tests.
     const oneToOnes =
@@ -2223,11 +2212,8 @@ export class SchemaRegistrar {
    * Resolves property keys to actual DB column names (#176).
    */
   async registerIndex(TargetEntity: ClazzType<any>, tableName: string) {
-    const indexer = Reflect.getMetadata(
-      INDEX_TOKEN,
-      TargetEntity.prototype,
-    ) as IndexMetadata[];
-    if (indexer) {
+    const indexer = tableSingleIndexes(TargetEntity);
+    if (indexer.length > 0) {
       const driver = this.driverForEntity(TargetEntity);
       // Build property-to-column name map to resolve @Index() property keys
       // (#176), including @RelationColumn FK shadow properties and relation
@@ -2310,11 +2296,7 @@ export class SchemaRegistrar {
     TargetEntity: ClazzType<any>,
     tableName: string,
   ) {
-    const compositeIndexes = Reflect.getMetadata(
-      COMPOSITE_INDEX_TOKEN,
-      TargetEntity,
-    ) as CompositeIndexMetadata[] | undefined;
-    if (!compositeIndexes || compositeIndexes.length === 0) return;
+    if (tableCompositeIndexes(TargetEntity).length === 0) return;
 
     const driver = this.driverForEntity(TargetEntity);
     if (!driver) return;
@@ -2352,12 +2334,7 @@ export class SchemaRegistrar {
     tableName: string,
   ) {
     if (this.ctx.getDialect() === "sqlite") return;
-
-    const ftIndexes = Reflect.getMetadata(
-      FULLTEXT_INDEX_TOKEN,
-      TargetEntity,
-    ) as FullTextIndexMetadata[] | undefined;
-    if (!ftIndexes || ftIndexes.length === 0) return;
+    if (tableFullTextIndexes(TargetEntity).length === 0) return;
 
     const driver = this.driverForEntity(TargetEntity);
     if (!driver) return;
@@ -2367,12 +2344,7 @@ export class SchemaRegistrar {
       schema: this.ctx.getSchema(),
       namingStrategy: this.namingStrategy,
     });
-    const ddls = generator.generateFullTextIndexDDL(TargetEntity);
-
-    // Names parallel to ddls (same iteration order as the metadata array).
-    const indexNames = ftIndexes.map(
-      (ft) => ft.name ?? `fts_${tableName}_${ft.columns.join("_")}`,
-    );
+    const defs = generator.generateFullTextIndexDefs(TargetEntity);
 
     const existingIndexes = (await driver.getIndexes(tableName)) as any[];
     const existingNames = new Set<string>();
@@ -2381,16 +2353,15 @@ export class SchemaRegistrar {
       if (typeof n === "string") existingNames.add(n);
     }
 
-    for (let i = 0; i < ddls.length; i++) {
-      const indexName = indexNames[i];
-      if (existingNames.has(indexName)) continue;
-      this.logDdl(`[sync] ${ddls[i]}`, this.activePolicy);
+    for (const def of defs) {
+      if (existingNames.has(def.name)) continue;
+      this.logDdl(`[sync] ${def.ddl}`, this.activePolicy);
       try {
-        await driver.executeRaw(ddls[i]);
+        await driver.executeRaw(def.ddl);
       } catch (err) {
         this.handleDdlError(
           err,
-          `Could not create full-text index ${indexName} on ${tableName}`,
+          `Could not create full-text index ${def.name} on ${tableName}`,
           this.activePolicy,
         );
       }

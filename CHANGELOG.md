@@ -8,6 +8,15 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
 
 ## [Unreleased]
 
+### Added
+
+- **`migrate:generate` adds the indexes and foreign key constraints an entity adds to an existing table.** It compared an existing table column by column only. A new `@Index()`, `@UniqueIndex`, `@FullTextIndex` or `@JsonIndex` printed "No schema changes detected", and a relation added to an entity became a column without its constraint or, for an owning `@OneToOne`, its unique index, while `synchronize` created both. The generated `up()` now creates every declared index and constraint the table lacks, matched by the name the naming strategy gives it, after the columns it needs; `down()` drops them before those columns. On MySQL / MariaDB, `down()` takes a constraint off and puts it back around an index the constraint came to use. SQLite gets the indexes only: it cannot add a constraint to an existing table, and the notice `migrate:generate` logs says so. A removed or redefined index and a changed `onDelete` are still not compared.
+
+### Fixed
+
+- **A JOINED child entity no longer takes its parent's indexes.** A child of `@Inheritance({ strategy: "JOINED" })` read the parent's `@Index`, `@UniqueIndex` and `@FullTextIndex` declarations as its own. `synchronize` tried to create them on the child's table, which does not hold the parent's columns, and logged "Could not create index" for each; a generated migration that created the child table failed on the same statements. Each index now goes on the table that holds its columns only.
+- **`@JsonIndex` on a subclass no longer adds the index to its parent.** The decorator appended to the list it read, which for a subclass is the parent's list, so the parent and every sibling subclass declared the index too.
+
 ## [4.0.0] — 2026-12-05
 
 A major release. Failures that reached the caller as the driver's own errors are typed `OrmError`s, relation declarations the schema cannot build are refused at `register()`, and paths that lost data in `save()` round trips and the write buffer are closed. The breaking changes are listed in the [4.0 upgrade guide](https://biud436.github.io/stingerloom-orm/upgrade-4.0). The short version: the Prisma schema importer is removed, unique and foreign key violations are `UniqueConstraintViolationError` / `ForeignKeyViolationError`, connection errors are `OrmError`s and `register()` fails when it cannot connect, each error concept has one code, a lost connection in a transaction reports `ORM_CONNECTION_LOST` or `ORM_TRANSACTION_OUTCOME_UNKNOWN`, `double` is a floating-point column, the owning side of a `@OneToOne` gets a unique index, MySQL / MariaDB `insertIgnore()` skips only a duplicate key, `em.pipe()` skips soft-deleted rows, the write buffer's `batchUpdate` runs validation and lifecycle hooks, and MySQL / MariaDB need `mysql2` 3.23.1 or later.

@@ -349,9 +349,12 @@ export class MigrationCli {
     const diff = await schemaDiff.diff(entities, queryRunner, dialect, undefined, {
       columnBuilder,
       detectJoinTables: true,
+      detectIndexes: true,
+      detectForeignKeys: true,
+      namingStrategy: this.options.namingStrategy,
     });
 
-    // Tables the diff did not create are compared column by column only.
+    // What the diff does not compare on a table that already existed.
     const created = new Set<unknown>(
       Object.values(diff.addTableEntityMap ?? {}),
     );
@@ -389,7 +392,8 @@ export class MigrationCli {
 
   /**
    * Whether the diff carries anything a migration would do. Renames, enum
-   * values, generated columns and join tables live outside the add/drop/alter lists, and a
+   * values, generated columns, join tables, and the indexes and foreign keys
+   * of existing tables live outside the add/drop/alter lists, and a
    * diff holding only one of them used to be reported as "no changes" —
    * while synchronize applied it.
    *
@@ -407,6 +411,8 @@ export class MigrationCli {
       (diff.renamedColumns?.length ?? 0) > 0 ||
       (diff.addComputedColumns?.length ?? 0) > 0 ||
       (diff.addJoinTables?.length ?? 0) > 0 ||
+      (diff.addIndexes?.length ?? 0) > 0 ||
+      (diff.addForeignKeys?.length ?? 0) > 0 ||
       (diff.enumChanges ?? []).some(
         (change) => change.isNew || change.addValues.length > 0,
       )
