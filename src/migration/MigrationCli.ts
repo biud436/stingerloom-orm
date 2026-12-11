@@ -345,8 +345,12 @@ export class MigrationCli {
       capabilities,
     );
 
+    // PostgreSQL: the schema the connection's search_path names, where
+    // synchronize creates unpinned tables. Without it the diff read `public`
+    // and found the tables missing.
+    const schema = dialect === "postgres" ? this.options.schema : undefined;
     const schemaDiff = new SchemaDiff();
-    const diff = await schemaDiff.diff(entities, queryRunner, dialect, undefined, {
+    const diff = await schemaDiff.diff(entities, queryRunner, dialect, schema, {
       columnBuilder,
       detectJoinTables: true,
       detectIndexes: true,
@@ -375,6 +379,7 @@ export class MigrationCli {
       capabilities,
       this.driver?.getVersion?.()?.raw,
       this.options.namingStrategy,
+      schema,
     );
     const content = generator.generate(diff, dialect);
     const sqlPreview = generator.dryRun(diff, dialect);
