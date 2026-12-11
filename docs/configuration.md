@@ -796,6 +796,8 @@ await em.register({
 | `compositeIndexName(table, columns)` | `@Index` on class | Name for a multi-column index. |
 | `jsonIndexName(table, column, path, using)` | `@JsonIndex` | Name for a JSON path expression index (PostgreSQL). |
 
+MySQL / MariaDB reject an identifier longer than 64 characters. When an index name the strategy returns is longer than that, the ORM cuts it to 55 characters and ends it with `_` and 8 hex characters of the full name's SHA-1, for example `INDEX_customer_subscription_billing_events_externalPaym_07717b0e`. `synchronize` and `migrate:generate` both use the shortened name. PostgreSQL stores a name longer than 63 bytes cut to 63 by itself, and SQLite has no limit, so names stay as returned there. A name you give an index yourself, with `@UniqueIndex(columns, name)` or `@Index(columns, { name })`, is used as written on every database.
+
 ### Subclassing `DefaultNamingStrategy`
 
 Extend the built-in strategy when you only need to override one or two methods:

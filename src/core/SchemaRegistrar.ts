@@ -26,7 +26,7 @@ import {
   tableSingleIndexes,
   tableUniqueIndexes,
 } from "./generators/tableIndexes";
-import { catalogName } from "./generators/catalogName";
+import { catalogName, fitGeneratedIndexName } from "./generators/catalogName";
 import {
   ENTITY_TOKEN,
   MANY_TO_MANY_TOKEN,
@@ -1606,7 +1606,11 @@ export class SchemaRegistrar {
     for (const uq of [...declared, ...implicit]) {
       const resolvedColumns = uq.columns;
       const indexName =
-        uq.name ?? this.namingStrategy.uniqueIndexName(tableName, resolvedColumns);
+        uq.name ??
+        fitGeneratedIndexName(
+          this.namingStrategy.uniqueIndexName(tableName, resolvedColumns),
+          this.dialect(),
+        );
 
       if (!existing.has(indexName)) {
         try {
@@ -2233,7 +2237,10 @@ export class SchemaRegistrar {
       for (const index of indexer) {
         // index.name is the property key; resolve to actual DB column name
         const columnName = propColMap.get(index.name) ?? index.name;
-        const indexName = this.namingStrategy.indexName(tableName, columnName);
+        const indexName = fitGeneratedIndexName(
+          this.namingStrategy.indexName(tableName, columnName),
+          this.dialect(),
+        );
 
         if (!existing.has(indexName)) {
           try {
@@ -2392,6 +2399,11 @@ export class SchemaRegistrar {
     }
   }
 
+  /** The connection's dialect; ctx may be a partial mock in unit tests. */
+  private dialect(): SchemaDialect {
+    return typeof this.ctx.getDialect === "function" ? this.ctx.getDialect() : "sqlite";
+  }
+
   /**
    * The indexes `tableName` has, by name, for the index passes to skip the
    * ones already there. Names are compared the way the catalog stores them
@@ -2407,9 +2419,7 @@ export class SchemaRegistrar {
     driver: ISqlDriver | undefined,
     tableName: string,
   ): Promise<{ has(name: string): boolean; add(name: string): void }> {
-    // ctx may be a partial mock in unit tests.
-    const dialect =
-      typeof this.ctx.getDialect === "function" ? this.ctx.getDialect() : "sqlite";
+    const dialect = this.dialect();
     const names = new Set<string>();
     for (const idx of ((await driver?.getIndexes(tableName)) ?? []) as any[]) {
       const name = idx["Key_name"] ?? idx["Field"] ?? idx["name"];

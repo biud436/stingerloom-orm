@@ -806,6 +806,8 @@ await em.register({
 | `compositeIndexName(table, columns)` | 클래스 수준 `@Index` | 다중 컬럼 인덱스 이름. |
 | `jsonIndexName(table, column, path, using)` | `@JsonIndex` | JSON 경로 표현식 인덱스 이름(PostgreSQL). |
 
+MySQL / MariaDB는 64자보다 긴 식별자를 거부합니다. 그래서 전략이 반환한 인덱스 이름이 64자를 넘으면 ORM이 이름을 줄입니다. 앞 55자를 남기고 그 뒤에 `_`와 전체 이름으로 계산한 SHA-1 해시의 16진수 앞 8자리를 붙입니다. `INDEX_customer_subscription_billing_events_externalPaym_07717b0e` 같은 형태입니다. `synchronize`와 `migrate:generate`는 모두 이렇게 줄인 이름을 씁니다. PostgreSQL은 63바이트보다 긴 이름을 63바이트로 잘라서 저장합니다. SQLite에는 길이 제한이 없습니다. 그래서 두 데이터베이스에서는 전략이 반환한 이름을 그대로 씁니다. `@UniqueIndex(columns, name)` 또는 `@Index(columns, { name })`로 직접 지정한 이름은 모든 데이터베이스에서 그대로 씁니다.
+
 ### `DefaultNamingStrategy` 상속
 
 메서드 한두 개만 재정의하려면 내장 전략을 상속하세요.

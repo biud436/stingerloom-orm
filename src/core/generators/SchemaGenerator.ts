@@ -39,6 +39,7 @@ import {
   tableSingleIndexes,
   tableUniqueIndexes,
 } from "./tableIndexes";
+import { fitGeneratedIndexName } from "./catalogName";
 import {
   buildCreateTableDefinitions,
   buildInlineForeignKeyClause,
@@ -174,7 +175,9 @@ export class SchemaGenerator {
     return indexes.map((idx) => {
       // idx.name is the property key; resolve to actual DB column name
       const columnName = propColMap.get(idx.name) ?? idx.name;
-      const indexName = this.namingStrategy.indexName(tableName, columnName);
+      const indexName = this.fitName(
+        this.namingStrategy.indexName(tableName, columnName),
+      );
       const ifNotExists = this.dialect === "mysql" ? "" : "IF NOT EXISTS ";
       return this.indexDef(
         indexName,
@@ -302,7 +305,9 @@ export class SchemaGenerator {
     ]).map((column) => ({ columns: [column], name: undefined as string | undefined }));
     return [...declared, ...implicit].map((uq) => {
       const resolvedColumns = uq.columns;
-      const indexName = uq.name ?? this.namingStrategy.uniqueIndexName(tableName, resolvedColumns);
+      const indexName =
+        uq.name ??
+        this.fitName(this.namingStrategy.uniqueIndexName(tableName, resolvedColumns));
       const columnList = resolvedColumns
         .map((col) => this.wrapId(col))
         .join(", ");
@@ -346,7 +351,7 @@ export class SchemaGenerator {
       const indexName =
         ci.name ??
         opts?.name ??
-        this.namingStrategy.compositeIndexName(tableName, resolvedColumns);
+        this.fitName(this.namingStrategy.compositeIndexName(tableName, resolvedColumns));
 
       return this.indexDef(
         indexName,
@@ -442,7 +447,7 @@ export class SchemaGenerator {
     const ftIndexes = tableFullTextIndexes(entity);
     return ftIndexes.map((ft) => {
       const indexName =
-        ft.name ?? `fts_${tableName}_${ft.columns.join("_")}`;
+        ft.name ?? this.fitName(`fts_${tableName}_${ft.columns.join("_")}`);
 
       if (this.dialect === "postgres") {
         // #285: validate + escape the text-search configuration name so it
@@ -937,6 +942,11 @@ export class SchemaGenerator {
    */
   private schemaOf<T>(entity: ClazzType<T>): string | undefined {
     return getEntitySchema(entity);
+  }
+
+  /** A generated index name, fitted to the dialect's identifier limit. */
+  private fitName(name: string): string {
+    return fitGeneratedIndexName(name, this.dialect);
   }
 
   private wrapTable(name: string, schema?: string): string {
