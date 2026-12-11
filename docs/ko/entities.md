@@ -846,7 +846,7 @@ profile!: UserProfile;
 | 드라이버 | 동작 |
 |---|---|
 | PostgreSQL | GIN에는 `CREATE INDEX ... USING gin ((col -> 'path') [jsonb_path_ops])`를 생성하고 btree에는 `((col #>> '{path}'))`를 생성합니다. |
-| MySQL | DDL을 생성하지 않습니다. MySQL 8은 가상 생성 컬럼으로만 JSON 함수형 인덱스를 지원합니다. 이는 인덱스 선언을 넘어서는 구조적 스키마 변경입니다. DDL을 생성할 때 경고가 남습니다. 필요하다면 생성 컬럼과 인덱스를 직접 작성하세요. |
+| MySQL | DDL을 생성하지 않습니다. MySQL 8은 가상 생성 컬럼으로만 JSON 함수형 인덱스를 지원합니다. 이는 인덱스 선언을 넘어서는 구조적 스키마 변경입니다. `synchronize`는 부팅할 때 `@JsonIndex` 하나에 경고를 한 번씩 남깁니다. 경고에는 인덱스를 선언한 엔티티와 속성 이름(`User.profile` 형식)이 들어갑니다. 필요하다면 생성 컬럼과 인덱스를 직접 작성하세요. |
 | SQLite | DDL을 생성하지 않습니다. SQLite에는 GIN에 해당하는 인덱스가 없습니다. |
 
 ### QueryDSL과 함께 쓰기

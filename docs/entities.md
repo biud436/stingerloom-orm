@@ -821,7 +821,7 @@ profile!: UserProfile;
 | Driver | Behavior |
 |---|---|
 | **PostgreSQL** | Emits `CREATE INDEX ... USING gin ((col -> 'path') [jsonb_path_ops])` for GIN; `((col #>> '{path}'))` for btree. |
-| **MySQL** | **No DDL is emitted.** MySQL 8 supports functional JSON indexes only via virtual generated columns — a structural schema change beyond an index declaration. A warning is logged at DDL generation. Create the generated column + index manually if you need one. |
+| **MySQL** | **No DDL is emitted.** MySQL 8 supports functional JSON indexes only via virtual generated columns — a structural schema change beyond an index declaration. `synchronize` logs one warning per `@JsonIndex` and boot, naming the entity and property that declare it (`User.profile`). Create the generated column + index manually if you need one. |
 | **SQLite** | **No DDL is emitted.** SQLite has no GIN equivalent. |
 
 ### Pairing with QueryDSL

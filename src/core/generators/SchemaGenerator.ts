@@ -198,7 +198,7 @@ export class SchemaGenerator {
       ...this.singleIndexDefs(entity),
       ...this.generateCompositeIndexDefs(entity),
       ...this.generateFullTextIndexDefs(entity),
-      ...this.jsonIndexDefs(entity),
+      ...this.generateJsonIndexDefs(entity),
       ...this.uniqueIndexDefs(entity),
     ];
   }
@@ -487,11 +487,11 @@ export class SchemaGenerator {
    *   has no GIN equivalent at all.
    */
   generateJsonIndexDDL<T>(entity: ClazzType<T>): string[] {
-    return this.jsonIndexDefs(entity).map((def) => def.ddl);
+    return this.generateJsonIndexDefs(entity).map((def) => def.ddl);
   }
 
   /** {@link generateJsonIndexDDL}, with each index's name and DROP. */
-  private jsonIndexDefs<T>(entity: ClazzType<T>): TableObjectDef[] {
+  generateJsonIndexDefs<T>(entity: ClazzType<T>): TableObjectDef[] {
     if (this.dialect !== "postgres") {
       // Stay silent here. Users who adopt @JsonIndex for MySQL / SQLite
       // portability should be told once at startup (handled outside this
