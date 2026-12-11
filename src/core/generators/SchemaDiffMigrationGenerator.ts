@@ -76,20 +76,29 @@ export class SchemaDiffMigrationGenerator {
   private readonly versionString?: string;
 
   private readonly namingStrategy?: NamingStrategy;
+  private readonly schema?: string;
 
   /**
    * @param namingStrategy Names the indexes and foreign keys of new tables.
    *   Pass the one the application runs with, so a migration creates them
    *   under the names `synchronize` looks for.
    */
+  /**
+   * @param schema PostgreSQL: the connection's `schema` option, the schema an
+   *   unpinned table lives in. The statements SchemaGenerator renders (CREATE
+   *   TABLE, indexes, foreign keys) are qualified with it; without it they
+   *   name `public`.
+   */
   constructor(
     capabilities?: CommonCapabilities,
     versionString?: string,
     namingStrategy?: NamingStrategy,
+    schema?: string,
   ) {
     this.capabilities = capabilities;
     this.versionString = versionString;
     this.namingStrategy = namingStrategy;
+    this.schema = schema;
   }
 
   /**
@@ -187,6 +196,7 @@ export class SchemaDiffMigrationGenerator {
   private schemaGenerator(dialect: SchemaDialect): SchemaGenerator {
     return new SchemaGenerator({
       dialect,
+      schema: this.schema,
       capabilities: this.capabilities,
       namingStrategy: this.namingStrategy,
     });
@@ -464,11 +474,6 @@ export class SchemaDiffMigrationGenerator {
     // a column cannot be dropped while a constraint uses it.
     sqls.push(...this.existingTableDownSql(diff, dialect));
 
-    // Reverse of enum changes
-    for (const ec of diff.enumChanges ?? []) {
-      sqls.push(...this.buildEnumDownSql(ec, dialect));
-    }
-
     // Reverse of add columns
     for (const col of diff.addColumns) {
       sqls.push(
@@ -496,6 +501,12 @@ export class SchemaDiffMigrationGenerator {
 
     // Reverse of add tables
     sqls.push(...this.newTableDownSql(diff, dialect));
+
+    // Reverse of enum changes, last: up() creates a type before the columns
+    // and tables that use it, and PostgreSQL refuses to drop a type in use.
+    for (const ec of diff.enumChanges ?? []) {
+      sqls.push(...this.buildEnumDownSql(ec, dialect));
+    }
 
     return sqls;
   }
@@ -611,13 +622,6 @@ export class SchemaDiffMigrationGenerator {
       stmts.push(this.wrapSqlInQuery(sqlStr));
     }
 
-    // Reverse of enum changes
-    for (const ec of diff.enumChanges ?? []) {
-      for (const sqlStr of this.buildEnumDownSql(ec, dialect)) {
-        stmts.push(this.wrapSqlInQuery(sqlStr));
-      }
-    }
-
     // Reverse of add columns — drop them
     for (const col of diff.addColumns) {
       stmts.push(
@@ -654,6 +658,13 @@ export class SchemaDiffMigrationGenerator {
     // Reverse of new tables — drop them
     for (const ddl of this.newTableDownSql(diff, dialect)) {
       stmts.push(this.wrapSqlInQuery(ddl));
+    }
+
+    // Reverse of enum changes, after the columns and tables that use them
+    for (const ec of diff.enumChanges ?? []) {
+      for (const sqlStr of this.buildEnumDownSql(ec, dialect)) {
+        stmts.push(this.wrapSqlInQuery(sqlStr));
+      }
     }
 
     // Reverse of drop columns — cannot restore automatically

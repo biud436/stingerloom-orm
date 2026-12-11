@@ -74,7 +74,7 @@ describe.each(drivers)(
     async function generate(
       v1: () => any[],
       v2: () => any[],
-    ): Promise<{ up: string[]; filePath: string }> {
+    ): Promise<{ up: string[]; down: string[]; filePath: string }> {
       const booted = await createTestConnection(
         { ...options, synchronize: true, logging: false },
         () => ({ entities: v1() }),
@@ -92,7 +92,7 @@ describe.each(drivers)(
       cli.setGenerateOptions({ outputDir: path.join(dir, "migrations") });
       try {
         const result = (await cli.execute("migrate:generate")) as any;
-        return { up: result.sql.up, filePath: result.filePath };
+        return { up: result.sql.up, down: result.sql.down, filePath: result.filePath };
       } finally {
         await cli.close();
       }
@@ -216,6 +216,64 @@ describe.each(drivers)(
           return rows.map((r) => r.label);
         });
         expect(labels).toEqual(["open", "closed", "archived"]);
+      }, 60000);
+
+      // down() used to drop a new enum type before the column or table that
+      // has it, which PostgreSQL refuses ("other objects depend on it").
+      const enumType = async (conn: TestConnectionResult) =>
+        (
+          (await conn.em.query(
+            `SELECT typname FROM pg_type WHERE typname = 'mgck_d_enum_status_enum'`,
+          )) as unknown as unknown[]
+        ).length;
+
+      it("takes off an enum column and its new type in down()", async () => {
+        const tickets = (withStatus: boolean) => () => {
+          if (!withStatus) {
+            @Entity({ name: "mgck_d_enum" })
+            class Ticket {
+              @PrimaryGeneratedColumn() id!: number;
+            }
+            return [Ticket];
+          }
+          @Entity({ name: "mgck_d_enum" })
+          class Ticket {
+            @PrimaryGeneratedColumn() id!: number;
+            @Column({ type: "enum", enumValues: ["open", "closed"], nullable: true })
+            status!: string | null;
+          }
+          return [Ticket];
+        };
+
+        const { up, down } = await generate(tickets(false), tickets(true));
+        await apply(up, tickets(true), async () => undefined);
+
+        const after = await apply(down, tickets(false), async (conn) => ({
+          columns: await columnNames(conn, "mgck_d_enum"),
+          types: await enumType(conn),
+        }));
+        expect(after).toEqual({ columns: ["id"], types: 0 });
+      }, 60000);
+
+      it("takes off a new table with an enum column and its type in down()", async () => {
+        const tickets = () => {
+          @Entity({ name: "mgck_d_enum" })
+          class Ticket {
+            @PrimaryGeneratedColumn() id!: number;
+            @Column({ type: "enum", enumValues: ["open", "closed"] })
+            status!: string;
+          }
+          return [Ticket];
+        };
+
+        const { up, down } = await generate(() => [], tickets);
+        await apply(up, tickets, async () => undefined);
+
+        const after = await apply(down, () => [], async (conn) => ({
+          columns: await columnNames(conn, "mgck_d_enum"),
+          types: await enumType(conn),
+        }));
+        expect(after).toEqual({ columns: [], types: 0 });
       }, 60000);
     }
   },

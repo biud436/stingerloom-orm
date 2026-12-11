@@ -14,6 +14,8 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
 
 ### Fixed
 
+- **`migrate:generate` works in the schema a PostgreSQL connection's `schema` option names.** The connection sets its search_path to that schema, and `synchronize` creates tables there, but the diff read the catalog of `public` and the generated statements named `public`. On a database `synchronize` had built, `migrate:generate` found every table missing and wrote `CREATE TABLE "public"."..."`; with a table of the same name in `public`, it compared against that one. It now compares against the connection's schema and qualifies new tables, indexes and foreign keys with it. A table pinned with `@Entity({ schema })` keeps its own schema.
+- **A generated `down()` drops a new PostgreSQL enum type after the columns and tables that use it.** It dropped the type first, and PostgreSQL refused with "cannot drop type ... because other objects depend on it", so a migration that added an enum column or a table with one could not be rolled back.
 - **A JOINED child entity no longer takes its parent's indexes.** A child of `@Inheritance({ strategy: "JOINED" })` read the parent's `@Index`, `@UniqueIndex` and `@FullTextIndex` declarations as its own. `synchronize` tried to create them on the child's table, which does not hold the parent's columns, and logged "Could not create index" for each; a generated migration that created the child table failed on the same statements. Each index now goes on the table that holds its columns only.
 - **`@JsonIndex` on a subclass no longer adds the index to its parent.** The decorator appended to the list it read, which for a subclass is the parent's list, so the parent and every sibling subclass declared the index too.
 
