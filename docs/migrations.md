@@ -816,7 +816,7 @@ On a table that already exists, the diff compares columns: their presence, type,
 | PostgreSQL enum value added | Applied | Generated |
 | MySQL / MariaDB `ENUM` values added, removed or reordered | Applied (as the mode allows) | Generated |
 | `@Index`, `@UniqueIndex`, class-level `@Index([...])` or `@FullTextIndex` added | Created | Generated |
-| `@JsonIndex` added (PostgreSQL) | **Not created** | Generated |
+| `@JsonIndex` added (PostgreSQL) | Created | Generated |
 | Relation added (`@ManyToOne`, owning `@OneToOne`) | Column and constraint created, and an owning `@OneToOne`'s unique index -- SQLite: column and index only, it cannot add a constraint to an existing table | Generated, the same as `synchronize` |
 | `@ManyToMany` added (the join table does not exist) | Join table created | Generated |
 | Relation removed | Column dropped on PostgreSQL; on MySQL / MariaDB and SQLite the drop fails with a warning, because the constraint still uses the column | `DROP COLUMN` written commented out |

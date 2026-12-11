@@ -830,7 +830,7 @@ ALTER TABLE `users` MODIFY COLUMN `role` ENUM('admin','user','moderator') NOT NU
 | PostgreSQL enum 값 추가 | 적용 | 생성 |
 | MySQL / MariaDB `ENUM` 값 추가·제거·순서 변경 | 적용(모드가 허용하는 만큼) | 생성 |
 | `@Index`, `@UniqueIndex`, 클래스 레벨 `@Index([...])`, `@FullTextIndex` 추가 | 생성 | 생성 |
-| `@JsonIndex` 추가(PostgreSQL) | 생성 안 함 | 생성 |
+| `@JsonIndex` 추가(PostgreSQL) | 생성 | 생성 |
 | 관계 추가(`@ManyToOne`, 소유 측 `@OneToOne`) | 컬럼과 제약 조건 생성. 소유 측 `@OneToOne`은 고유 인덱스도 생성. SQLite는 기존 테이블에 제약 조건을 추가하지 못하므로 컬럼과 인덱스만 생성 | `synchronize`와 같음 |
 | `@ManyToMany` 추가(조인 테이블이 없는 경우) | 조인 테이블 생성 | 생성 |
 | 관계 제거 | PostgreSQL은 컬럼 삭제. MySQL / MariaDB와 SQLite는 제약 조건이 아직 컬럼을 참조하므로 삭제가 경고와 함께 실패 | `DROP COLUMN`을 주석 처리해서 작성 |

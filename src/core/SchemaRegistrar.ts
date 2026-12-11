@@ -22,9 +22,11 @@ import {
 import {
   tableCompositeIndexes,
   tableFullTextIndexes,
+  tableJsonIndexes,
   tableSingleIndexes,
   tableUniqueIndexes,
 } from "./generators/tableIndexes";
+import { catalogName } from "./generators/catalogName";
 import {
   ENTITY_TOKEN,
   MANY_TO_MANY_TOKEN,
@@ -93,6 +95,8 @@ interface SkippedSafeChange {
 export class SchemaRegistrar {
   private readonly namingStrategy: NamingStrategy;
   private readonly logger = new Logger(SchemaRegistrar.name);
+  /** `table.property` of each @JsonIndex MySQL was warned about this boot. */
+  private readonly warnedJsonIndexes = new Set<string>();
   private readonly inheritanceResolver = new InheritanceResolver();
 
   /**
@@ -740,6 +744,9 @@ export class SchemaRegistrar {
 
         // Create FULLTEXT (MySQL) / GIN+to_tsvector (PostgreSQL) indexes.
         await this.registerFullTextIndexes(TargetEntity, tableName);
+
+        // Create JSON path indexes (PostgreSQL).
+        await this.registerJsonIndexes(TargetEntity, tableName);
       }
 
       // SINGLE_TABLE children: their indexes go on the root's table, which
@@ -751,6 +758,7 @@ export class SchemaRegistrar {
         await this.registerUniqueIndexes(TargetEntity, tableName);
         await this.registerCompositeIndexes(TargetEntity, tableName);
         await this.registerFullTextIndexes(TargetEntity, tableName);
+        await this.registerJsonIndexes(TargetEntity, tableName);
       }
 
       // Pass 3: create ManyToMany join tables and their FKs.
@@ -1594,26 +1602,16 @@ export class SchemaRegistrar {
       ...declared.map((uq) => uq.columns),
     ]).map((column) => ({ columns: [column], name: undefined, oneToOne: true }));
 
+    const existing = await this.existingIndexes(driver, tableName);
     for (const uq of [...declared, ...implicit]) {
       const resolvedColumns = uq.columns;
       const indexName =
         uq.name ?? this.namingStrategy.uniqueIndexName(tableName, resolvedColumns);
 
-      // Check whether it already exists.
-      const indexes = (await driver?.getIndexes(tableName)) as any[];
-      let isExist = false;
-      for (const idx of indexes || []) {
-        const existingIndexName =
-          idx["Key_name"] ?? idx["Field"] ?? idx["name"];
-        if (existingIndexName === indexName) {
-          isExist = true;
-          break;
-        }
-      }
-
-      if (!isExist) {
+      if (!existing.has(indexName)) {
         try {
           await driver?.addCompositeUniqueIndex(tableName, resolvedColumns, indexName);
+          existing.add(indexName);
         } catch (err) {
           // A schema-drift state (e.g. snake/camel column rename mid-flight)
           // can leave a UniqueIndex pointing at a column that doesn't exist
@@ -2231,31 +2229,16 @@ export class SchemaRegistrar {
           : undefined,
       );
 
+      const existing = await this.existingIndexes(driver, tableName);
       for (const index of indexer) {
         // index.name is the property key; resolve to actual DB column name
         const columnName = propColMap.get(index.name) ?? index.name;
         const indexName = this.namingStrategy.indexName(tableName, columnName);
 
-        const indexes = (await driver?.getIndexes(tableName)) as any[];
-
-        let isExist = false;
-        for (const idx of indexes || []) {
-          // MySQL uses "Key_name"; PostgreSQL uses "Field" (aliased from
-          // indexname); SQLite's PRAGMA index_list exposes it as "name".
-          // Without the "name" fallback the existence check never matches on
-          // SQLite, so addIndex (CREATE INDEX, no IF NOT EXISTS) re-runs every
-          // boot and throws "index already exists" on the second start.
-          const existingIndexName =
-            idx["Key_name"] ?? idx["Field"] ?? idx["name"];
-          if (existingIndexName === indexName) {
-            isExist = true;
-            break;
-          }
-        }
-
-        if (!isExist) {
+        if (!existing.has(indexName)) {
           try {
             await driver?.addIndex(tableName, columnName, indexName);
+            existing.add(indexName);
           } catch (err) {
             // Same schema-drift tolerance as registerUniqueIndexes /
             // registerFullTextIndexes: a missing column is a deployment
@@ -2307,18 +2290,13 @@ export class SchemaRegistrar {
       namingStrategy: this.namingStrategy,
     });
 
-    const existingIndexes = (await driver.getIndexes(tableName)) as any[];
-    const existingNames = new Set<string>();
-    for (const idx of existingIndexes ?? []) {
-      const name = idx["Key_name"] ?? idx["Field"] ?? idx["name"];
-      if (typeof name === "string") existingNames.add(name);
-    }
-
+    const existing = await this.existingIndexes(driver, tableName);
     for (const def of generator.generateCompositeIndexDefs(TargetEntity)) {
-      if (existingNames.has(def.name)) continue;
+      if (existing.has(def.name)) continue;
       this.logDdl(`[sync] ${def.ddl}`, this.activePolicy);
       try {
         await driver.executeRaw(def.ddl);
+        existing.add(def.name);
       } catch (err) {
         this.handleDdlError(
           err,
@@ -2346,18 +2324,13 @@ export class SchemaRegistrar {
     });
     const defs = generator.generateFullTextIndexDefs(TargetEntity);
 
-    const existingIndexes = (await driver.getIndexes(tableName)) as any[];
-    const existingNames = new Set<string>();
-    for (const idx of existingIndexes ?? []) {
-      const n = idx["Key_name"] ?? idx["Field"] ?? idx["name"];
-      if (typeof n === "string") existingNames.add(n);
-    }
-
+    const existing = await this.existingIndexes(driver, tableName);
     for (const def of defs) {
-      if (existingNames.has(def.name)) continue;
+      if (existing.has(def.name)) continue;
       this.logDdl(`[sync] ${def.ddl}`, this.activePolicy);
       try {
         await driver.executeRaw(def.ddl);
+        existing.add(def.name);
       } catch (err) {
         this.handleDdlError(
           err,
@@ -2366,5 +2339,87 @@ export class SchemaRegistrar {
         );
       }
     }
+  }
+
+  /**
+   * Creates the JSON path indexes declared with `@JsonIndex` (PostgreSQL),
+   * the expression indexes a generated migration writes for the same entity.
+   *
+   * MySQL / MariaDB index a JSON path only through a generated column the
+   * table declares, so nothing is created there and a warning names the
+   * index once per boot. SQLite has no such index and stays silent.
+   */
+  async registerJsonIndexes(TargetEntity: ClazzType<any>, tableName: string) {
+    const declared = tableJsonIndexes(TargetEntity);
+    if (declared.length === 0) return;
+
+    const dialect = this.ctx.getDialect();
+    if (dialect !== "postgres") {
+      if (dialect !== "mysql") return;
+      for (const index of declared) {
+        const key = `${tableName}.${String(index.propertyKey)}`;
+        if (this.warnedJsonIndexes.has(key)) continue;
+        this.warnedJsonIndexes.add(key);
+        this.logger.warn(
+          `[sync] @JsonIndex on ${TargetEntity.name}.${String(index.propertyKey)} creates no index on MySQL / MariaDB: a JSON path index there needs a generated column on the table. Declare the generated column and index it instead.`,
+        );
+      }
+      return;
+    }
+
+    const driver = this.driverForEntity(TargetEntity);
+    if (!driver) return;
+
+    const generator = new SchemaGenerator({
+      dialect,
+      schema: this.ctx.getSchema(),
+      namingStrategy: this.namingStrategy,
+    });
+    const existing = await this.existingIndexes(driver, tableName);
+    for (const def of generator.generateJsonIndexDefs(TargetEntity)) {
+      if (existing.has(def.name)) continue;
+      this.logDdl(`[sync] ${def.ddl}`, this.activePolicy);
+      try {
+        await driver.executeRaw(def.ddl);
+        existing.add(def.name);
+      } catch (err) {
+        this.handleDdlError(
+          err,
+          `Could not create JSON index ${def.name} on ${tableName}`,
+          this.activePolicy,
+        );
+      }
+    }
+  }
+
+  /**
+   * The indexes `tableName` has, by name, for the index passes to skip the
+   * ones already there. Names are compared the way the catalog stores them
+   * (see {@link catalogName}): PostgreSQL keeps a name longer than 63 bytes
+   * cut short, so comparing the declared name as written missed it, and the
+   * next boot created the index again — "already exists" where the statement
+   * has no IF NOT EXISTS.
+   *
+   * MySQL reports `Key_name`, PostgreSQL `Field` (aliased from indexname) and
+   * SQLite's PRAGMA index_list `name`.
+   */
+  private async existingIndexes(
+    driver: ISqlDriver | undefined,
+    tableName: string,
+  ): Promise<{ has(name: string): boolean; add(name: string): void }> {
+    // ctx may be a partial mock in unit tests.
+    const dialect =
+      typeof this.ctx.getDialect === "function" ? this.ctx.getDialect() : "sqlite";
+    const names = new Set<string>();
+    for (const idx of ((await driver?.getIndexes(tableName)) ?? []) as any[]) {
+      const name = idx["Key_name"] ?? idx["Field"] ?? idx["name"];
+      if (typeof name === "string") names.add(catalogName(name, dialect));
+    }
+    return {
+      has: (name) => names.has(catalogName(name, dialect)),
+      add: (name) => {
+        names.add(catalogName(name, dialect));
+      },
+    };
   }
 }
