@@ -38,6 +38,9 @@ interface RecordedQuery {
   values: unknown[];
 }
 
+/** The MySQL / PostgreSQL index query, which names the constraint tables too. */
+const INDEX_QUERY = /information_schema\.STATISTICS|FROM pg_index /;
+
 /**
  * Answers the diff's catalog queries from `catalog`, keyed by
  * `table` (or `schema.table` on PostgreSQL).
@@ -81,7 +84,7 @@ function catalogRunner(dialect: SchemaDialect, catalog: Catalog) {
         is_nullable: "YES",
       }));
     }
-    if (/STATISTICS|pg_indexes/.test(text)) {
+    if (INDEX_QUERY.test(text)) {
       return (table.indexes ?? []).map((name) => ({ name }));
     }
     if (/TABLE_CONSTRAINTS|pg_constraint/.test(text)) {
@@ -93,9 +96,13 @@ function catalogRunner(dialect: SchemaDialect, catalog: Catalog) {
 }
 
 const indexQueries = (queries: RecordedQuery[]) =>
-  queries.filter((q) => /index_list|STATISTICS|pg_indexes/.test(q.text));
+  queries.filter((q) => /index_list/.test(q.text) || INDEX_QUERY.test(q.text));
 const foreignKeyQueries = (queries: RecordedQuery[]) =>
-  queries.filter((q) => /TABLE_CONSTRAINTS|pg_constraint|foreign_key_list/.test(q.text));
+  queries.filter(
+    (q) =>
+      /TABLE_CONSTRAINTS|pg_constraint|foreign_key_list/.test(q.text) &&
+      !INDEX_QUERY.test(q.text),
+  );
 
 @Entity({ name: "sdif_owner" })
 class Owner {
@@ -354,7 +361,7 @@ describe("SchemaDiff: indexes and foreign keys of existing tables", () => {
       });
 
       const [, itemIndexes] = indexQueries(queries);
-      expect(itemIndexes.text).toContain("pg_indexes");
+      expect(itemIndexes.text).toContain("FROM pg_index ");
       expect(itemIndexes.values).toEqual(["public", "sdif_item"]);
       const [, itemForeignKeys] = foreignKeyQueries(queries);
       expect(itemForeignKeys.text).toContain("con.contype = 'f'");

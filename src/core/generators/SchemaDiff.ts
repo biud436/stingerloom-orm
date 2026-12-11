@@ -12,10 +12,10 @@ import {
   MANY_TO_MANY_TOKEN,
   ManyToManyMetadata,
 } from "../../decorators/ManyToMany";
-import { SchemaDialect, SchemaGenerator } from "./SchemaGenerator";
-import { NamingStrategy } from "./NamingStrategy";
+import { SchemaDialect, SchemaGenerator, TableObjectDef } from "./SchemaGenerator";
+import { DefaultNamingStrategy, NamingStrategy } from "./NamingStrategy";
 import { tableIndexEntities } from "./tableIndexes";
-import { catalogName } from "./catalogName";
+import { catalogName, fitGeneratedIndexName } from "./catalogName";
 import {
   collectTableColumns,
   collectTableComputedColumns,
@@ -174,6 +174,49 @@ export interface IndexChange {
 }
 
 /**
+ * An index on an existing table that a migration drops, reported under
+ * {@link SchemaDiffOptions.detectIndexes}.
+ */
+export interface IndexDropChange {
+  tableName: string;
+  /** See {@link ColumnChange.schema}. */
+  schema?: string;
+  /** The name as the database stores it. */
+  indexName: string;
+  /**
+   * `"removed"`: the naming strategy named it after its own columns and no
+   * entity declares it any more. `"redefined"`: an entity declares an index
+   * by this name on other columns, or with other uniqueness, and
+   * `addIndexes` holds that one.
+   */
+  reason: "removed" | "redefined";
+  /** Its key columns, in order, as the database has them. */
+  columns: string[];
+  /** The statement that creates the index as the database has it. */
+  definition: string;
+  /** The entity whose table holds the index. */
+  entity: ClazzType<any>;
+}
+
+/** An index as the catalog describes it. */
+interface DbIndex {
+  name: string;
+  unique: boolean;
+  /**
+   * The index belongs to a constraint or one depends on it: a primary key, a
+   * UNIQUE constraint, the index of a MySQL foreign key, an index a
+   * PostgreSQL foreign key references. Never dropped.
+   */
+  constraint: boolean;
+  /** Key columns in order; null when a key part is an expression. */
+  columns: string[] | null;
+  /** A MySQL FULLTEXT or SPATIAL index rather than a B-tree one. */
+  special: boolean;
+  /** The statement that creates it, or null when it cannot be rebuilt. */
+  definition: string | null;
+}
+
+/**
  * A foreign key constraint an entity's relations call for on an existing
  * table that the database does not have under that name.
  */
@@ -225,6 +268,11 @@ export interface SchemaDiffResult {
    * {@link SchemaDiffOptions.detectIndexes}.
    */
   addIndexes?: IndexChange[];
+  /**
+   * Indexes to drop from tables that already exist — reported only under
+   * {@link SchemaDiffOptions.detectIndexes}.
+   */
+  dropIndexes?: IndexDropChange[];
   /**
    * Foreign key constraints to add to tables that already exist — reported
    * only under {@link SchemaDiffOptions.detectForeignKeys}.
@@ -289,7 +337,14 @@ export interface SchemaDiffOptions {
    * `migrate:generate` turns it on; `synchronize` creates its indexes in a
    * pass of its own and leaves it off.
    *
-   * An index the database has but no entity declares is not reported.
+   * It also reports in `dropIndexes`:
+   * - an index no entity declares whose name is the one the naming strategy
+   *   gives an index on its columns (`INDEX_`, `idx_`, `uq_` or `fts_` with
+   *   the default strategy). Any other index the database has is left alone.
+   * - an index an entity declares by name on other columns, or with other
+   *   uniqueness, than the database has. It is in `addIndexes` too.
+   * Expression indexes (PostgreSQL full-text, `@JsonIndex`, `expression`)
+   * are not compared, nor are an index's `where`, `using` or `include`.
    */
   detectIndexes?: boolean;
 
@@ -561,11 +616,15 @@ export class SchemaDiff {
               dialect,
               namingStrategy: options?.namingStrategy,
             }),
+            namingStrategy: options?.namingStrategy ?? new DefaultNamingStrategy(),
             indexes: options?.detectIndexes === true,
             foreignKeys: detectForeignKeys,
           }
         : undefined;
-    if (tableObjects?.indexes) result.addIndexes = [];
+    if (tableObjects?.indexes) {
+      result.addIndexes = [];
+      result.dropIndexes = [];
+    }
     if (tableObjects?.foreignKeys) result.addForeignKeys = [];
 
     for (const entity of entities) {
@@ -793,7 +852,8 @@ export class SchemaDiff {
   /**
    * Adds to `addIndexes` / `addForeignKeys` what the entities declare on an
    * existing table that the database lacks, compared by name the way the
-   * catalog stores it (see {@link catalogName}).
+   * catalog stores it (see {@link catalogName}), and to `dropIndexes` the
+   * indexes {@link SchemaDiffOptions.detectIndexes} describes.
    */
   private async detectMissingTableObjects(
     result: SchemaDiffResult,
@@ -803,6 +863,7 @@ export class SchemaDiff {
     lookupSchema: string | undefined,
     tableObjects: {
       generator: SchemaGenerator;
+      namingStrategy: NamingStrategy;
       indexes: boolean;
       foreignKeys: boolean;
     },
@@ -812,16 +873,38 @@ export class SchemaDiff {
     const pin = pinnedSchema ? { schema: pinnedSchema } : {};
 
     if (tableObjects.indexes) {
-      const existing = new Set(
-        (await this.getDbIndexNames(queryRunner, tableName, dialect, lookupSchema))
-          .map((name) => catalogName(name, dialect)),
+      const dbIndexes = await this.getDbIndexes(
+        queryRunner,
+        tableName,
+        dialect,
+        lookupSchema,
       );
+      const inDb = new Map(
+        dbIndexes.map((index) => [catalogName(index.name, dialect), index]),
+      );
+      const declared = new Set<string>();
+      const drop = (index: DbIndex, reason: IndexDropChange["reason"]) =>
+        result.dropIndexes!.push({
+          tableName,
+          ...pin,
+          indexName: index.name,
+          reason,
+          columns: index.columns!,
+          definition: index.definition!,
+          entity,
+        });
+
       for (const declaring of tableIndexEntities(entity)) {
         for (const def of tableObjects.generator.generateIndexDefs(declaring)) {
           const key = catalogName(def.name, dialect);
-          if (existing.has(key)) continue;
           // A SINGLE_TABLE child sees the indexes its root declares too.
-          existing.add(key);
+          if (declared.has(key)) continue;
+          declared.add(key);
+          const current = inDb.get(key);
+          if (current) {
+            if (!this.indexRedefined(def, current, dialect)) continue;
+            drop(current, "redefined");
+          }
           result.addIndexes!.push({
             tableName,
             ...pin,
@@ -829,6 +912,17 @@ export class SchemaDiff {
             entity: declaring,
           });
         }
+      }
+
+      for (const index of dbIndexes) {
+        if (declared.has(catalogName(index.name, dialect))) continue;
+        if (!this.droppable(index)) continue;
+        if (
+          !this.namedByStrategy(index, tableName, tableObjects.namingStrategy, dialect)
+        ) {
+          continue;
+        }
+        drop(index, "removed");
       }
     }
 
@@ -857,29 +951,175 @@ export class SchemaDiff {
     }
   }
 
-  /** The names of the indexes on a table, the primary key's included. */
-  private async getDbIndexNames(
+  /** Whether a migration may drop the index and create it again. */
+  private droppable(index: DbIndex): boolean {
+    return !index.constraint && index.columns !== null && index.definition !== null;
+  }
+
+  /**
+   * An entity declares `def` under the name of `current`, but on other key
+   * columns or with other uniqueness. Only an index on plain columns is
+   * compared.
+   */
+  private indexRedefined(
+    def: TableObjectDef,
+    current: DbIndex,
+    dialect: SchemaDialect,
+  ): boolean {
+    if (!def.columns || !this.droppable(current)) return false;
+    const fold = (name: string) => (dialect === "postgres" ? name : name.toLowerCase());
+    const columns = current.columns!;
+    return (
+      current.special ||
+      current.unique !== (def.unique === true) ||
+      columns.length !== def.columns.length ||
+      columns.some((column, i) => fold(column) !== fold(def.columns![i]))
+    );
+  }
+
+  /**
+   * The index's name is one the naming strategy gives an index on its
+   * columns: single, composite, unique or full-text. That marks an index
+   * the ORM created; an index named any other way was made by hand.
+   */
+  private namedByStrategy(
+    index: DbIndex,
+    tableName: string,
+    naming: NamingStrategy,
+    dialect: SchemaDialect,
+  ): boolean {
+    const columns = index.columns!;
+    const names = [
+      naming.compositeIndexName(tableName, columns),
+      naming.uniqueIndexName(tableName, columns),
+      `fts_${tableName}_${columns.join("_")}`,
+      ...(columns.length === 1 ? [naming.indexName(tableName, columns[0])] : []),
+    ];
+    const key = catalogName(index.name, dialect);
+    return names.some(
+      (name) => catalogName(fitGeneratedIndexName(name, dialect), dialect) === key,
+    );
+  }
+
+  /** The indexes on a table, the primary key's included. */
+  private async getDbIndexes(
     queryRunner: QueryRunner,
     tableName: string,
     dialect: SchemaDialect,
     schema?: string,
-  ): Promise<string[]> {
-    let rawResult: any;
-    if (dialect === "sqlite") {
-      const escaped = tableName.replace(/"/g, '""');
-      rawResult = await queryRunner.query(`PRAGMA index_list("${escaped}")`);
-    } else if (dialect === "mysql") {
-      rawResult = await queryRunner.query(
-        sql`SELECT DISTINCT INDEX_NAME AS name FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName}`,
-      );
-    } else {
-      rawResult = await queryRunner.query(
-        sql`SELECT indexname AS name FROM pg_indexes WHERE schemaname = ${schema ?? "public"} AND tablename = ${tableName}`,
-      );
+  ): Promise<DbIndex[]> {
+    if (dialect === "sqlite") return this.getSqliteIndexes(queryRunner, tableName);
+    if (dialect === "mysql") return this.getMySqlIndexes(queryRunner, tableName);
+
+    // indnkeyatts (PostgreSQL 11+) counts the key columns before INCLUDE
+    // ones; read through to_jsonb so an older server gets null, not an error.
+    const rows = this.normalizeRows(
+      await queryRunner.query(
+        sql`SELECT i.relname AS name, x.indisunique AS is_unique, (x.indisprimary OR EXISTS (SELECT 1 FROM pg_constraint c WHERE c.conindid = x.indexrelid)) AS is_constraint, (x.indexprs IS NOT NULL) AS is_expression, pg_get_indexdef(x.indexrelid) AS definition, (SELECT json_agg(a.attname ORDER BY k.ord) FROM unnest(x.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) JOIN pg_attribute a ON a.attrelid = x.indrelid AND a.attnum = k.attnum WHERE k.ord <= COALESCE((to_jsonb(x) ->> 'indnkeyatts')::int, x.indnatts)) AS columns FROM pg_index x JOIN pg_class i ON i.oid = x.indexrelid JOIN pg_class t ON t.oid = x.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = ${schema ?? "public"} AND t.relname = ${tableName}`,
+      ),
+    ) as any[];
+    return rows.map((row) => {
+      const columns =
+        typeof row.columns === "string" ? JSON.parse(row.columns) : row.columns;
+      return {
+        name: row.name,
+        unique: row.is_unique === true,
+        constraint: row.is_constraint === true,
+        columns: row.is_expression === true || !Array.isArray(columns) ? null : columns,
+        special: false,
+        definition: typeof row.definition === "string" ? row.definition : null,
+      };
+    });
+  }
+
+  /**
+   * MySQL / MariaDB indexes from `information_schema`, with the statement
+   * that creates each one rebuilt from its key parts. MariaDB has no
+   * functional key parts; on MySQL 8 one has no column name, and such an
+   * index is not rebuilt.
+   */
+  private async getMySqlIndexes(
+    queryRunner: QueryRunner,
+    tableName: string,
+  ): Promise<DbIndex[]> {
+    const rows = this.normalizeRows(
+      await queryRunner.query(
+        sql`SELECT s.INDEX_NAME AS name, s.NON_UNIQUE AS non_unique, s.INDEX_TYPE AS index_type, s.COLUMN_NAME AS column_name, s.SUB_PART AS sub_part, s.COLLATION AS sort_order, (SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS c WHERE c.TABLE_SCHEMA = s.TABLE_SCHEMA AND c.TABLE_NAME = s.TABLE_NAME AND c.CONSTRAINT_NAME = s.INDEX_NAME AND c.CONSTRAINT_TYPE = 'FOREIGN KEY') AS foreign_keys FROM information_schema.STATISTICS s WHERE s.TABLE_SCHEMA = DATABASE() AND s.TABLE_NAME = ${tableName} ORDER BY s.INDEX_NAME, s.SEQ_IN_INDEX`,
+      ),
+    ) as any[];
+    const wrap = (name: string) => `\`${name.replace(/`/g, "``")}\``;
+    const byName = new Map<string, any[]>();
+    for (const row of rows) {
+      const name = row.name ?? row.NAME;
+      if (typeof name !== "string") continue;
+      byName.set(name, [...(byName.get(name) ?? []), row]);
     }
-    return this.normalizeRows(rawResult)
-      .map((row: any) => row.name ?? row.NAME)
-      .filter((name: unknown): name is string => typeof name === "string");
+    return [...byName].map(([name, parts]) => {
+      const type = String(parts[0].index_type ?? "BTREE").toUpperCase();
+      const unique = Number(parts[0].non_unique) === 0;
+      const special = type === "FULLTEXT" || type === "SPATIAL";
+      const constraint = name === "PRIMARY" || Number(parts[0].foreign_keys) > 0;
+      if (parts.some((part) => typeof part.column_name !== "string")) {
+        return { name, unique, constraint, columns: null, special, definition: null };
+      }
+      const keys = parts.map(
+        (part) =>
+          `${wrap(part.column_name)}${part.sub_part != null ? `(${Number(part.sub_part)})` : ""}${part.sort_order === "D" ? " DESC" : ""}`,
+      );
+      const kind = special ? `${type} ` : unique ? "UNIQUE " : "";
+      const using = type === "HASH" ? " USING HASH" : "";
+      return {
+        name,
+        unique,
+        constraint,
+        columns: parts.map((part) => part.column_name),
+        special,
+        definition: `CREATE ${kind}INDEX ${wrap(name)} ON ${wrap(tableName)} (${keys.join(", ")})${using}`,
+      };
+    });
+  }
+
+  /**
+   * SQLite indexes. One a UNIQUE or PRIMARY KEY clause made (origin other
+   * than `c`) belongs to the table definition.
+   */
+  private async getSqliteIndexes(
+    queryRunner: QueryRunner,
+    tableName: string,
+  ): Promise<DbIndex[]> {
+    // PRAGMA takes no bound parameters: names go in as quoted identifiers.
+    const quote = (name: string) => `"${name.replace(/"/g, '""')}"`;
+    const list = this.normalizeRows(
+      await queryRunner.query(`PRAGMA index_list(${quote(tableName)})`),
+    ) as any[];
+    const definitions = new Map<string, string>();
+    for (const row of this.normalizeRows(
+      await queryRunner.query(
+        sql`SELECT name, sql AS definition FROM sqlite_master WHERE type = 'index' AND tbl_name = ${tableName}`,
+      ),
+    ) as any[]) {
+      if (typeof row.definition === "string") definitions.set(row.name, row.definition);
+    }
+    const indexes: DbIndex[] = [];
+    for (const row of list) {
+      const name = row.name;
+      if (typeof name !== "string") continue;
+      const info = this.normalizeRows(
+        await queryRunner.query(`PRAGMA index_info(${quote(name)})`),
+      ) as any[];
+      const parts = [...info].sort((a, b) => Number(a.seqno) - Number(b.seqno));
+      indexes.push({
+        name,
+        unique: Number(row.unique) === 1,
+        constraint: row.origin !== "c",
+        columns: parts.some((part) => typeof part.name !== "string")
+          ? null
+          : parts.map((part) => part.name),
+        special: false,
+        definition: definitions.get(name) ?? null,
+      });
+    }
+    return indexes;
   }
 
   /** The names of the foreign key constraints on a table (not SQLite). */

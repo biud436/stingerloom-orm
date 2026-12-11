@@ -87,6 +87,8 @@ export interface TableObjectDef {
    * Absent for an index on an expression, a full-text or a JSON index.
    */
   columns?: string[];
+  /** Set on a unique index. */
+  unique?: true;
   ddl: string;
   drop: string;
 }
@@ -213,6 +215,7 @@ export class SchemaGenerator {
     schema: string | undefined,
     ddl: string,
     columns?: string[],
+    unique = false,
   ): TableObjectDef {
     let drop: string;
     if (this.dialect === "mysql") {
@@ -223,7 +226,14 @@ export class SchemaGenerator {
     } else {
       drop = `DROP INDEX IF EXISTS ${this.wrapId(name)}`;
     }
-    return { name, table: tableName, ...(columns ? { columns } : {}), ddl, drop };
+    return {
+      name,
+      table: tableName,
+      ...(columns ? { columns } : {}),
+      ...(unique ? { unique: true as const } : {}),
+      ddl,
+      drop,
+    };
   }
 
   /**
@@ -318,6 +328,7 @@ export class SchemaGenerator {
         schema,
         `CREATE UNIQUE INDEX ${ifNotExists}${this.wrapId(indexName)} ON ${this.wrapTable(tableName, schema)} (${columnList})`,
         resolvedColumns,
+        true,
       );
     });
   }

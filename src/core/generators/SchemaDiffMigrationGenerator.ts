@@ -6,6 +6,7 @@ import {
   ColumnChange,
   RenamedColumn,
   EnumChange,
+  IndexDropChange,
   withDeclaredSize,
 } from "./SchemaDiff";
 import {
@@ -267,32 +268,69 @@ export class SchemaDiffMigrationGenerator {
     dialect: SchemaDialect,
   ): string[] {
     const objects = this.existingTableObjects(diff, dialect).reverse();
-    if (dialect !== "mysql") return objects.map((object) => object.def.drop);
+    return objects.flatMap((object) =>
+      object.kind === "index"
+        ? this.dropIndexAroundForeignKeys(
+            object.def.drop,
+            object.entity,
+            object.def.columns,
+            diff,
+            dialect,
+          )
+        : [object.def.drop],
+    );
+  }
 
-    const sg = this.schemaGenerator(dialect);
+  /**
+   * `drop` for an index, on MySQL with the declared foreign keys whose column
+   * leads the index taken off and put back around it (see
+   * {@link existingTableDownSql}). A constraint this migration adds is left
+   * out: it is not there yet when up() drops, and down() takes it off before.
+   */
+  private dropIndexAroundForeignKeys(
+    drop: string,
+    entity: ClazzType<any>,
+    columns: string[] | undefined,
+    diff: SchemaDiffResult,
+    dialect: SchemaDialect,
+  ): string[] {
+    const leading = columns?.[0]?.toLowerCase();
+    if (dialect !== "mysql" || leading === undefined) return [drop];
     const added = new Set(
       (diff.addForeignKeys ?? []).map((change) => change.constraintName),
     );
-    const sqls: string[] = [];
-    for (const object of objects) {
-      const leading = object.def.columns?.[0]?.toLowerCase();
-      const constraints =
-        object.kind === "index" && leading !== undefined
-          ? sg
-              .generateForeignKeyDefs(tableOwnerEntity(object.entity))
-              .filter(
-                (fk) =>
-                  !added.has(fk.name) &&
-                  fk.columns?.[0]?.toLowerCase() === leading,
-              )
-          : [];
-      sqls.push(
-        ...constraints.map((fk) => fk.drop),
-        object.def.drop,
-        ...constraints.map((fk) => fk.ddl),
+    const constraints = this.schemaGenerator(dialect)
+      .generateForeignKeyDefs(tableOwnerEntity(entity))
+      .filter(
+        (fk) => !added.has(fk.name) && fk.columns?.[0]?.toLowerCase() === leading,
       );
-    }
-    return sqls;
+    return [
+      ...constraints.map((fk) => fk.drop),
+      drop,
+      ...constraints.map((fk) => fk.ddl),
+    ];
+  }
+
+  /**
+   * up(): the indexes the diff drops from existing tables (`dropIndexes`),
+   * before the indexes it adds, which may reuse a dropped name.
+   */
+  private droppedIndexUpSql(
+    change: IndexDropChange,
+    diff: SchemaDiffResult,
+    dialect: SchemaDialect,
+  ): string[] {
+    const drop =
+      dialect === "mysql"
+        ? `DROP INDEX ${this.escapeId(change.indexName, dialect)} ON ${this.escapeTable(change.tableName, change.schema, dialect)}`
+        : `DROP INDEX IF EXISTS ${this.escapeTable(change.indexName, change.schema, dialect)}`;
+    return this.dropIndexAroundForeignKeys(
+      drop,
+      change.entity,
+      change.columns,
+      diff,
+      dialect,
+    );
   }
 
   /**
@@ -439,6 +477,11 @@ export class SchemaDiffMigrationGenerator {
       sqls.push(this.buildRenameColumnSql(rename, dialect));
     }
 
+    // Indexes dropped from existing tables, before any that reuses a name
+    for (const change of diff.dropIndexes ?? []) {
+      sqls.push(...this.droppedIndexUpSql(change, diff, dialect));
+    }
+
     // Indexes and foreign keys of existing tables, once their columns exist
     sqls.push(
       ...this.existingTableObjects(diff, dialect).map((object) => object.def.ddl),
@@ -497,6 +540,11 @@ export class SchemaDiffMigrationGenerator {
           dialect,
         ),
       );
+    }
+
+    // Reverse of dropped indexes, once their columns are as before
+    for (const change of diff.dropIndexes ?? []) {
+      sqls.push(change.definition);
     }
 
     // Reverse of add tables
@@ -585,6 +633,18 @@ export class SchemaDiffMigrationGenerator {
       }
     }
 
+    // Indexes dropped from existing tables, before any that reuses a name
+    for (const change of diff.dropIndexes ?? []) {
+      stmts.push(
+        change.reason === "removed"
+          ? `// ${change.indexName}: no entity declares this index any more`
+          : `// ${change.indexName}: ${change.entity.name} declares it on other columns or with other uniqueness`,
+      );
+      for (const sqlStr of this.droppedIndexUpSql(change, diff, dialect)) {
+        stmts.push(this.wrapSqlInQuery(sqlStr));
+      }
+    }
+
     // Indexes and foreign keys of existing tables, once their columns exist
     for (const object of this.existingTableObjects(diff, dialect)) {
       stmts.push(this.wrapSqlInQuery(object.def.ddl));
@@ -653,6 +713,11 @@ export class SchemaDiffMigrationGenerator {
           ),
         ),
       );
+    }
+
+    // Reverse of dropped indexes, once their columns are as before
+    for (const change of diff.dropIndexes ?? []) {
+      stmts.push(this.wrapSqlInQuery(change.definition));
     }
 
     // Reverse of new tables — drop them
