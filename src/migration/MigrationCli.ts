@@ -417,6 +417,7 @@ export class MigrationCli {
       (diff.addComputedColumns?.length ?? 0) > 0 ||
       (diff.addJoinTables?.length ?? 0) > 0 ||
       (diff.addIndexes?.length ?? 0) > 0 ||
+      (diff.dropIndexes?.length ?? 0) > 0 ||
       (diff.addForeignKeys?.length ?? 0) > 0 ||
       (diff.enumChanges ?? []).some(
         (change) => change.isNew || change.addValues.length > 0,

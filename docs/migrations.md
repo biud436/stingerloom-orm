@@ -806,7 +806,7 @@ The order of the values counts too: it is the order `ORDER BY` sorts the column 
 
 A table that does not exist yet is created in full, by `synchronize` and by a generated migration alike: its columns, the foreign key column of every relation, its indexes and foreign key constraints, and the join tables of its `@ManyToMany` relations. The generated `down()` drops the same things in reverse.
 
-On a table that already exists, the diff compares columns: their presence, type, length, precision and nullability, plus renames, generated columns and enum values. Both also create the indexes and foreign key constraints an entity adds. Everything else in the table below stays as it is in the database. Both were measured on PostgreSQL, MariaDB and SQLite:
+On a table that already exists, the diff compares columns: their presence, type, length, precision and nullability, plus renames, generated columns and enum values. Both also create the indexes and foreign key constraints an entity adds, and `migrate:generate` drops the indexes an entity removed or redefined. Everything else in the table below stays as it is in the database. Both were measured on PostgreSQL, MariaDB and SQLite:
 
 | Change to an existing table | `synchronize` | `migrate:generate` |
 |-----------------------------|---------------|--------------------|
@@ -820,17 +820,27 @@ On a table that already exists, the diff compares columns: their presence, type,
 | Relation added (`@ManyToOne`, owning `@OneToOne`) | Column and constraint created, and an owning `@OneToOne`'s unique index -- SQLite: column and index only, it cannot add a constraint to an existing table | Generated, the same as `synchronize` |
 | `@ManyToMany` added (the join table does not exist) | Join table created | Generated |
 | Relation removed | Column dropped on PostgreSQL; on MySQL / MariaDB and SQLite the drop fails with a warning, because the constraint still uses the column | `DROP COLUMN` written commented out |
-| Index or unique index removed from the entity | **Left in place** | Not generated |
-| Index redefined under the same name | **Left as it was** | Not generated |
-| Unique index columns changed, name generated | New index created; **the old one stays and is still enforced** | Not generated |
+| Index or unique index removed from the entity | **Left in place** | `DROP INDEX` generated when the naming strategy named it; an index named by hand is left alone |
+| Index redefined under the same name with other key columns or uniqueness | **Left as it was** | Dropped and created again |
+| Unique index columns changed, name generated | New index created; **the old one stays and is still enforced** | New index generated, the old one dropped |
+| Expression index (PostgreSQL full-text, `@JsonIndex`, `@Index([], { expression })`) removed or redefined | Not compared | Not compared |
+| An index's `where`, `using` or `include` changed | Not compared | Not compared |
 | Column `default` added, changed or removed | Not compared | Not compared |
 | Relation `onDelete` / `onUpdate` changed | Not compared | Not compared |
 | `@ComputedColumn` expression changed | Not compared | Not compared |
 | Entity removed | Table kept | Table kept |
 
-An index or a constraint counts as present when the table has one with the same name, the name the [naming strategy](./configuration.md#naming-strategy) gives it. Its definition is not compared, which is why a redefined index stays as it was. On PostgreSQL the name is compared as the server stores it, cut to 63 bytes.
+An index or a constraint counts as present when the table has one with the same name, the name the [naming strategy](./configuration.md#naming-strategy) gives it. On PostgreSQL the name is compared as the server stores it, cut to 63 bytes.
 
-On MySQL / MariaDB, a foreign key constraint needs an index on its column, and the server makes one when the table has none. If a generated migration adds an index that leads with the column of a constraint the table already had, say an index on `(author_id, created_at)` where `author_id` has a foreign key, the server uses that index for the constraint and refuses to drop it. The generated `down()` therefore takes the constraint off, drops the index and adds the constraint back, which gives it its own index again.
+`migrate:generate` also reads the key columns and uniqueness of each index on the table:
+
+- An index an entity declares by name, but on other key columns or with other uniqueness, is dropped and created again.
+- An index no entity declares is dropped only when its name is the one the naming strategy gives an index on its columns. Under the default strategy that is `INDEX_`, `idx_`, `uq_` or `fts_` followed by the table and column names. An index you created by hand under another name stays.
+- The generated `down()` creates each dropped index again from the definition the database reported.
+
+`synchronize` never drops an index.
+
+On MySQL / MariaDB, a foreign key constraint needs an index on its column, and the server makes one when the table has none. If a generated migration adds an index that leads with the column of a constraint the table already had, say an index on `(author_id, created_at)` where `author_id` has a foreign key, the server uses that index for the constraint and refuses to drop it. The generated `down()` therefore takes the constraint off, drops the index and adds the constraint back, which gives it its own index again. When a generated migration drops an index such a constraint uses, `up()` does the same around the drop.
 
 A column added to an existing table gets its declared `default`, as it would in CREATE TABLE, so the rows already there take that value. Without one, a NOT NULL text, number or boolean column is backfilled with `''`, `0` or `FALSE`, and any other NOT NULL column (a date, an enum, JSON) is added nullable with a warning. SQLite cannot add a column with an expression default such as `"(CURRENT_TIMESTAMP)"`. There the column is added without it, and a warning names it.
 
@@ -842,7 +852,7 @@ Because a restart after such an edit would otherwise look like a successful sync
 INFO [SchemaRegistrar] [sync] synchronize does not apply these to existing tables: changed column defaults, removed or redefined indexes. Write a migration for them (see docs/migrations.md#what-the-schema-diff-does-not-compare).
 ```
 
-`migrate:generate` logs the same list after it runs. Write those changes as a migration by hand; [Adding an Index](#adding-an-index) shows the shape.
+`migrate:generate` logs a similar list after it runs, naming only the index changes it does not compare. Write those changes as a migration by hand; [Adding an Index](#adding-an-index) shows the shape.
 
 ---
 

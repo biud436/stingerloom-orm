@@ -180,7 +180,8 @@ describe("[Integration] SQLite: the schema diff says what it does not compare", 
       expect(notices(GENERATE_NOTICE)).toEqual([
         expect.stringContaining(
           `${GENERATE_NOTICE}: changed column defaults, ` +
-            `changed foreign key onDelete/onUpdate, removed or redefined indexes, ` +
+            `changed foreign key onDelete/onUpdate, ` +
+            `removed or redefined expression indexes, changed index where/using/include, ` +
             `changed computed column expressions, ` +
             `foreign key constraints for relations added to an existing table. Add them to the migration by hand`,
         ),

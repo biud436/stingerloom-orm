@@ -50,6 +50,14 @@ class Profile {
 const kindsOf = (notice: string) =>
   notice.slice(notice.indexOf(": ") + 2, notice.indexOf(". "));
 
+/**
+ * migrate:generate compares an index's key columns and uniqueness, and drops
+ * an index its naming strategy named that no entity declares; synchronize
+ * drops no index.
+ */
+const GENERATE_INDEXES =
+  "removed or redefined expression indexes, changed index where/using/include";
+
 describe("uncompared schema change notices", () => {
   it("does not list ENUM value lists, which the diff compares on every dialect", () => {
     expect(kindsOf(describeSynchronizeGaps([Ticket], "mysql"))).toBe(
@@ -61,22 +69,21 @@ describe("uncompared schema change notices", () => {
   });
 
   it("lists missing foreign key constraints on SQLite only, for synchronize and migrate:generate alike", () => {
-    const sqliteKinds =
-      "removed or redefined indexes, foreign key constraints for relations added to an existing table";
-    expect(kindsOf(describeSynchronizeGaps([Owner, Pet], "sqlite"))).toBe(sqliteKinds);
-    expect(kindsOf(describeGenerateGaps([Owner, Pet], "sqlite"))).toBe(sqliteKinds);
+    const sqliteGap = "foreign key constraints for relations added to an existing table";
+    expect(kindsOf(describeSynchronizeGaps([Owner, Pet], "sqlite"))).toBe(
+      `removed or redefined indexes, ${sqliteGap}`,
+    );
+    expect(kindsOf(describeGenerateGaps([Owner, Pet], "sqlite"))).toBe(
+      `${GENERATE_INDEXES}, ${sqliteGap}`,
+    );
     expect(kindsOf(describeSynchronizeGaps([Owner, Pet], "postgres"))).toBe(
       "removed or redefined indexes",
     );
-    expect(kindsOf(describeGenerateGaps([Owner, Pet], "mysql"))).toBe(
-      "removed or redefined indexes",
-    );
+    expect(kindsOf(describeGenerateGaps([Owner, Pet], "mysql"))).toBe(GENERATE_INDEXES);
   });
 
   it("does not list foreign key constraints on SQLite when no entity declares a relation", () => {
-    expect(kindsOf(describeGenerateGaps([Ticket], "sqlite"))).toBe(
-      "removed or redefined indexes",
-    );
+    expect(kindsOf(describeGenerateGaps([Ticket], "sqlite"))).toBe(GENERATE_INDEXES);
   });
 
   it("starts each notice with the command it describes", () => {

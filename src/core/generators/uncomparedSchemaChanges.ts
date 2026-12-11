@@ -12,17 +12,25 @@ import type { SchemaDialect } from "./SchemaGenerator";
 export const UNCOMPARED_CHANGES_DOC =
   "docs/migrations.md#what-the-schema-diff-does-not-compare";
 
+/** The index changes a generated migration leaves out. */
+const GENERATE_INDEX_GAPS =
+  "removed or redefined expression indexes, changed index where/using/include";
+
 /**
  * The change kinds neither `synchronize` nor `migrate:generate` compares
  * against an existing table, narrowed to the ones these entities can run
  * into: a kind is listed only when some entity declares the property whose
- * change would go unnoticed. Index definitions are always listed — an index
+ * change would go unnoticed. Index changes are always listed — an index
  * removed from an entity leaves nothing behind to declare it.
  *
  * Both do create the indexes and foreign keys an entity adds, except a
  * foreign key on SQLite (see {@link sqliteForeignKeyGap}).
+ *
+ * @param indexes What the caller leaves out of index changes: `synchronize`
+ *   drops no index, while `migrate:generate` compares an index's key columns
+ *   and uniqueness (see `SchemaDiffOptions.detectIndexes`).
  */
-function uncomparedKinds(entities: ClazzType<unknown>[]): string[] {
+function uncomparedKinds(entities: ClazzType<unknown>[], indexes: string): string[] {
   const columns = entities.flatMap((entity) => collectEntityColumns(entity));
   const relations = entities.flatMap(owningRelations);
 
@@ -38,7 +46,7 @@ function uncomparedKinds(entities: ClazzType<unknown>[]): string[] {
   ) {
     kinds.push("changed foreign key onDelete/onUpdate");
   }
-  kinds.push("removed or redefined indexes");
+  kinds.push(indexes);
   if (
     entities.some(
       (entity) =>
@@ -92,7 +100,7 @@ export function describeSynchronizeGaps(
   dialect: SchemaDialect,
 ): string {
   const kinds = [
-    ...uncomparedKinds(entities),
+    ...uncomparedKinds(entities, "removed or redefined indexes"),
     ...sqliteForeignKeyGap(entities, dialect),
   ];
   return (
@@ -104,14 +112,15 @@ export function describeSynchronizeGaps(
 /**
  * The one-line notice `migrate:generate` logs when it diffed an existing
  * table: what a generated migration leaves out. The same kinds as
- * {@link describeSynchronizeGaps}.
+ * {@link describeSynchronizeGaps}, but for indexes only what the diff does
+ * not compare.
  */
 export function describeGenerateGaps(
   entities: ClazzType<unknown>[],
   dialect: SchemaDialect,
 ): string {
   const kinds = [
-    ...uncomparedKinds(entities),
+    ...uncomparedKinds(entities, GENERATE_INDEX_GAPS),
     ...sqliteForeignKeyGap(entities, dialect),
   ];
   return (
