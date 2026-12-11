@@ -31,6 +31,7 @@ import { ColumnMetadata } from "../../src/scanner";
 import { SchemaRegistrar } from "../../src/core/SchemaRegistrar";
 import { Logger } from "../../src/utils/Logger";
 import { DefaultNamingStrategy } from "../../src/core/generators/NamingStrategy";
+import { fitGeneratedIndexName } from "../../src/core/generators/catalogName";
 import type { RelationMetadataResolver } from "../../src/core/RelationMetadataResolver";
 import type { EntityManagerInternals } from "../../src/core/EntityManagerInternals";
 
@@ -138,11 +139,23 @@ describe("SchemaRegistrar: index names as the catalog stores them", () => {
   });
 
   it("compares names without regard to case on MySQL", async () => {
-    const { driver, registrar } = setup("mysql", [SINGLE.toLowerCase()]);
+    const { driver, registrar } = setup("mysql", [
+      fitGeneratedIndexName(SINGLE, "mysql").toLowerCase(),
+    ]);
 
     await registrar.registerIndex(Event, TABLE);
 
     expect(driver.addIndex).not.toHaveBeenCalled();
+  });
+
+  it("fits a generated name past 64 characters on MySQL", async () => {
+    const { driver, registrar } = setup("mysql", []);
+
+    await registrar.registerIndex(Event, TABLE);
+
+    const fitted = fitGeneratedIndexName(SINGLE, "mysql");
+    expect(fitted).toHaveLength(64);
+    expect(driver.addIndex).toHaveBeenCalledWith(TABLE, COLUMN, fitted);
   });
 
   it("keeps case on PostgreSQL, where a quoted name is case-sensitive", async () => {

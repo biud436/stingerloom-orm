@@ -1,14 +1,18 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /**
  * synchronize against real servers (MySQL/MariaDB + PostgreSQL): an index
- * whose name PostgreSQL shortened is found on the next boot, and
- * `@JsonIndex` is created.
+ * whose name PostgreSQL shortened is found on the next boot, a generated name
+ * too long for MySQL is shortened, and `@JsonIndex` is created.
  *
  * PostgreSQL keeps an identifier longer than 63 bytes cut short. The index
  * passes compared the declared name as written, missed the stored one, and
  * created the index again on every boot. For `@Index()`, whose statement has
  * no IF NOT EXISTS, that failed with "already exists": a warning per boot, or
  * a failed boot under `continueOnError: false`.
+ *
+ * MySQL / MariaDB reject an identifier longer than 64 characters, so the same
+ * entity's indexes failed there from the first boot. A generated name that
+ * long is now cut to 55 characters plus `_` and an 8-character hash.
  *
  * `@JsonIndex` was written by migrate:generate but never by synchronize.
  *
@@ -122,8 +126,85 @@ describe.each(drivers)(
       return [Doc];
     };
 
+    /** Every index this table declares gets a generated name past 64 characters. */
+    const events = () => {
+      @Entity({ name: LONG })
+      @Index(["externalPaymentProviderReference", "amountInMinorUnits"])
+      @UniqueIndex(["externalPaymentProviderReference", "amountInMinorUnits"])
+      @FullTextIndex(["descriptionOfTheBillingEvent"])
+      class Event {
+        @PrimaryGeneratedColumn() id!: number;
+        @Index() @Column({ type: "varchar", length: 40 })
+        externalPaymentProviderReference!: string;
+        @Column({ type: "int" }) amountInMinorUnits!: number;
+        @Column({ type: "text" }) descriptionOfTheBillingEvent!: string;
+      }
+      return [Event];
+    };
+
+    async function generate(
+      entities: () => any[],
+    ): Promise<{ filePath: string; up: string[] }> {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stg-sicn-"));
+      resetMetadata();
+      const cli = new MigrationCli([], {
+        ...options,
+        entities: entities(),
+        synchronize: false,
+        logging: false,
+      } as any);
+      await cli.connect();
+      cli.setGenerateOptions({ outputDir: dir });
+      try {
+        const result = (await cli.execute("migrate:generate")) as any;
+        return { filePath: result.filePath, up: result.sql.up };
+      } finally {
+        await cli.close();
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+
+    if (type === "mysql") {
+      it("creates indexes whose generated names run past 64 characters", async () => {
+        await boot(events);
+        const created = await indexNames(LONG);
+
+        await boot(events);
+
+        expect(await indexNames(LONG)).toEqual(created);
+        expect(created).toHaveLength(4);
+        for (const name of created) {
+          expect(name.length).toBeLessThanOrEqual(64);
+          expect(name).toMatch(/_[0-9a-f]{8}$/);
+        }
+        expect(lines.filter((line) => /WARN|Could not/.test(line))).toEqual([]);
+        expect((await generate(events)).filePath).toBe("");
+      }, 60000);
+
+      it("builds the same indexes in a generated migration", async () => {
+        await boot(events);
+        const synced = await indexNames(LONG);
+        await dropAll();
+        await boot(() => {
+          @Entity({ name: LONG })
+          class Event {
+            @PrimaryGeneratedColumn() id!: number;
+            @Column({ type: "varchar", length: 40 })
+            externalPaymentProviderReference!: string;
+            @Column({ type: "int" }) amountInMinorUnits!: number;
+            @Column({ type: "text" }) descriptionOfTheBillingEvent!: string;
+          }
+          return [Event];
+        });
+
+        await query((await generate(events)).up);
+
+        expect(await indexNames(LONG)).toEqual(synced);
+      }, 60000);
+    }
+
     if (type === "postgres") {
-      const events = () => {
+      const pgEvents = () => {
         @Entity({ name: LONG })
         @Index(["externalPaymentProviderReference", "amountInMinorUnits"])
         @UniqueIndex(["externalPaymentProviderReference", "amountInMinorUnits"])
@@ -141,11 +222,11 @@ describe.each(drivers)(
       };
 
       it("boots again on a table whose index names PostgreSQL shortened", async () => {
-        await boot(events);
+        await boot(pgEvents);
         const created = await indexNames(LONG);
 
-        await boot(events);
-        await boot(events);
+        await boot(pgEvents);
+        await boot(pgEvents);
 
         expect(await indexNames(LONG)).toEqual(created);
         expect(created).toHaveLength(5);
@@ -165,23 +246,7 @@ describe.each(drivers)(
         await boot(docs(true));
 
         expect(await indexNames(DOC)).toEqual(["idx_sicn_doc_data_tags_gin"]);
-        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stg-sicn-"));
-        resetMetadata();
-        const cli = new MigrationCli([], {
-          ...options,
-          entities: docs(true)(),
-          synchronize: false,
-          logging: false,
-        } as any);
-        await cli.connect();
-        cli.setGenerateOptions({ outputDir: dir });
-        try {
-          const result = (await cli.execute("migrate:generate")) as any;
-          expect(result.filePath).toBe("");
-        } finally {
-          await cli.close();
-          fs.rmSync(dir, { recursive: true, force: true });
-        }
+        expect((await generate(docs(true))).filePath).toBe("");
       }, 60000);
     }
 
