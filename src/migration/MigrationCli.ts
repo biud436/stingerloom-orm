@@ -355,6 +355,7 @@ export class MigrationCli {
       detectJoinTables: true,
       detectIndexes: true,
       detectForeignKeys: true,
+      detectDefaults: true,
       namingStrategy: this.options.namingStrategy,
     });
 
@@ -397,8 +398,8 @@ export class MigrationCli {
 
   /**
    * Whether the diff carries anything a migration would do. Renames, enum
-   * values, generated columns, join tables, and the indexes and foreign keys
-   * of existing tables live outside the add/drop/alter lists, and a
+   * values, generated columns, join tables, and the indexes, foreign keys
+   * and column defaults of existing tables live outside the add/drop/alter lists, and a
    * diff holding only one of them used to be reported as "no changes" —
    * while synchronize applied it.
    *
@@ -419,6 +420,7 @@ export class MigrationCli {
       (diff.addIndexes?.length ?? 0) > 0 ||
       (diff.dropIndexes?.length ?? 0) > 0 ||
       (diff.addForeignKeys?.length ?? 0) > 0 ||
+      (diff.alterDefaults?.length ?? 0) > 0 ||
       (diff.enumChanges ?? []).some(
         (change) => change.isNew || change.addValues.length > 0,
       )

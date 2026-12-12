@@ -29,14 +29,22 @@ const GENERATE_INDEX_GAPS =
  * @param indexes What the caller leaves out of index changes: `synchronize`
  *   drops no index, while `migrate:generate` compares an index's key columns
  *   and uniqueness (see `SchemaDiffOptions.detectIndexes`).
+ * @param defaults What the caller leaves out of default changes, listed
+ *   when some column declares a default: `synchronize` compares none, while
+ *   `migrate:generate` writes a declared default but leaves one the entity
+ *   stopped declaring (see `SchemaDiffOptions.detectDefaults`).
  */
-function uncomparedKinds(entities: ClazzType<unknown>[], indexes: string): string[] {
+function uncomparedKinds(
+  entities: ClazzType<unknown>[],
+  indexes: string,
+  defaults: string,
+): string[] {
   const columns = entities.flatMap((entity) => collectEntityColumns(entity));
   const relations = entities.flatMap(owningRelations);
 
   const kinds: string[] = [];
   if (columns.some((col) => col.options.default !== undefined)) {
-    kinds.push("changed column defaults");
+    kinds.push(defaults);
   }
   if (
     relations.some(
@@ -100,7 +108,11 @@ export function describeSynchronizeGaps(
   dialect: SchemaDialect,
 ): string {
   const kinds = [
-    ...uncomparedKinds(entities, "removed or redefined indexes"),
+    ...uncomparedKinds(
+      entities,
+      "removed or redefined indexes",
+      "changed column defaults",
+    ),
     ...sqliteForeignKeyGap(entities, dialect),
   ];
   return (
@@ -112,15 +124,20 @@ export function describeSynchronizeGaps(
 /**
  * The one-line notice `migrate:generate` logs when it diffed an existing
  * table: what a generated migration leaves out. The same kinds as
- * {@link describeSynchronizeGaps}, but for indexes only what the diff does
- * not compare.
+ * {@link describeSynchronizeGaps}, but for indexes and defaults only what
+ * the diff does not compare.
  */
 export function describeGenerateGaps(
   entities: ClazzType<unknown>[],
   dialect: SchemaDialect,
 ): string {
   const kinds = [
-    ...uncomparedKinds(entities, GENERATE_INDEX_GAPS),
+    ...uncomparedKinds(
+      entities,
+      GENERATE_INDEX_GAPS,
+      // SQLite cannot change a column's default without recreating the table.
+      dialect === "sqlite" ? "changed column defaults" : "removed column defaults",
+    ),
     ...sqliteForeignKeyGap(entities, dialect),
   ];
   return (

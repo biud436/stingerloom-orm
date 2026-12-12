@@ -111,4 +111,21 @@ describe("uncompared schema change notices", () => {
       "changed column defaults, removed or redefined indexes",
     );
   });
+
+  it("lists for migrate:generate only the defaults it leaves out: removed ones, or every change on SQLite", () => {
+    const Order = defineEntity("ucsc_order_generate", {
+      id: t.int().primary().generated(),
+      state: t.varchar(20).default("new"),
+    });
+
+    expect(kindsOf(describeGenerateGaps([Order], "postgres"))).toBe(
+      `removed column defaults, ${GENERATE_INDEXES}`,
+    );
+    expect(kindsOf(describeGenerateGaps([Order], "mysql"))).toBe(
+      `removed column defaults, ${GENERATE_INDEXES}`,
+    );
+    expect(kindsOf(describeGenerateGaps([Order], "sqlite"))).toBe(
+      `changed column defaults, ${GENERATE_INDEXES}`,
+    );
+  });
 });

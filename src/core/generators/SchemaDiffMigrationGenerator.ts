@@ -7,6 +7,7 @@ import {
   RenamedColumn,
   EnumChange,
   IndexDropChange,
+  ColumnDefaultChange,
   withDeclaredSize,
 } from "./SchemaDiff";
 import {
@@ -15,7 +16,10 @@ import {
   TableObjectDef,
 } from "./SchemaGenerator";
 import { createColumnDefinitionBuilder } from "../../dialects/ColumnDefinitionBuilder";
-import { addColumnDefaultClause } from "../../dialects/columnDefault";
+import {
+  addColumnDefaultClause,
+  renderDefaultValue,
+} from "../../dialects/columnDefault";
 import { getEntitySchema } from "../../decorators/Entity";
 import { DefaultNamingStrategy, NamingStrategy } from "./NamingStrategy";
 import { collectTableColumns, tableOwnerEntity } from "./entityColumns";
@@ -472,6 +476,11 @@ export class SchemaDiffMigrationGenerator {
       sqls.push(...this.alterColumnUpSql(col, dialect));
     }
 
+    // Column defaults, once the columns have their new types
+    for (const change of diff.alterDefaults ?? []) {
+      sqls.push(this.alterDefaultSql(change, "up", dialect));
+    }
+
     // Rename columns
     for (const rename of diff.renamedColumns ?? []) {
       sqls.push(this.buildRenameColumnSql(rename, dialect));
@@ -530,6 +539,11 @@ export class SchemaDiffMigrationGenerator {
     // Reverse of alter columns — restore previous type and nullability
     for (const col of diff.alterColumns) {
       sqls.push(...this.alterColumnDownSql(col, dialect));
+    }
+
+    // Previous column defaults, once the columns have their old types
+    for (const change of diff.alterDefaults ?? []) {
+      sqls.push(this.alterDefaultSql(change, "down", dialect));
     }
 
     // Reverse of renames
@@ -597,6 +611,15 @@ export class SchemaDiffMigrationGenerator {
       for (const s of this.alterColumnUpSql(col, dialect)) {
         stmts.push(this.wrapSqlInQuery(s));
       }
+    }
+
+    // Column defaults, once the columns have their new types
+    for (const change of diff.alterDefaults ?? []) {
+      stmts.push(
+        this.wrapSqlInQuery(
+          this.alterDefaultSql(change, "up", dialect),
+        ),
+      );
     }
 
     // Rename columns
@@ -703,6 +726,15 @@ export class SchemaDiffMigrationGenerator {
       }
     }
 
+    // Previous column defaults, once the columns have their old types
+    for (const change of diff.alterDefaults ?? []) {
+      stmts.push(
+        this.wrapSqlInQuery(
+          this.alterDefaultSql(change, "down", dialect),
+        ),
+      );
+    }
+
     // Reverse of renames
     for (const rename of diff.renamedColumns ?? []) {
       stmts.push(
@@ -782,6 +814,17 @@ export class SchemaDiffMigrationGenerator {
     diff: SchemaDiffResult,
     dialect: SchemaDialect,
   ): void {
+    if (dialect === "sqlite" && (diff.alterDefaults?.length ?? 0) > 0) {
+      const targets = diff.alterDefaults!.map(
+        (change) =>
+          `${this.escapeId(change.tableName, dialect)}.${this.escapeId(change.columnName, dialect)}`,
+      );
+      throw new OrmError(
+        OrmErrorCode.UNSUPPORTED_OPERATION,
+        `SQLite cannot change a column's default. Affected: ${targets.join(", ")}`,
+        `SchemaDiff.diff() never reports one for SQLite; remove it from alterDefaults, or recreate the table by hand.`,
+      );
+    }
     if (dialect !== "sqlite" || diff.alterColumns.length === 0) return;
 
     const targets = diff.alterColumns.map((col) => {
@@ -945,6 +988,41 @@ export class SchemaDiffMigrationGenerator {
   }
 
   /**
+   * `ALTER COLUMN … SET DEFAULT` for a default change, or `DROP DEFAULT`
+   * when that side has none: in up() the declared default, in down() the
+   * catalog's previous one, which is SQL already.
+   *
+   * MySQL leaves a nullable column with no default at all after DROP
+   * DEFAULT, where CREATE TABLE gives it DEFAULT NULL, so "none" is
+   * `SET DEFAULT NULL` there.
+   */
+  private alterDefaultSql(
+    change: ColumnDefaultChange,
+    direction: "up" | "down",
+    dialect: SchemaDialect,
+  ): string {
+    const target = `ALTER TABLE ${this.escapeTable(change.tableName, change.schema, dialect)} ALTER COLUMN ${this.escapeId(change.columnName, dialect)}`;
+    const none =
+      dialect === "mysql" && change.nullable
+        ? `${target} SET DEFAULT NULL`
+        : `${target} DROP DEFAULT`;
+    if (direction === "down") {
+      return change.currentDefault === undefined
+        ? none
+        : `${target} SET DEFAULT ${change.currentDefault}`;
+    }
+    const value = change.defaultValue;
+    if (value === null) return none;
+    const sqlValue =
+      typeof value === "boolean" && dialect === "mysql"
+        ? value
+          ? "1"
+          : "0"
+        : renderDefaultValue(value, dialect);
+    return `${target} SET DEFAULT ${sqlValue}`;
+  }
+
+  /**
    * Forward (up) ALTER statement(s) for a single column change. Returns raw SQL
    * (no `await query(...)` wrapper); unreachable for SQLite — the
    * assertAlterColumnsSupported guard throws first (the `[]` return is
@@ -961,10 +1039,14 @@ export class SchemaDiffMigrationGenerator {
 
     if (dialect === "mysql") {
       // MODIFY COLUMN replaces the whole definition: the declared default goes
-      // with it, or the column loses its default.
+      // with it, or the column loses its default. A column that declares none
+      // keeps the one it has, when the diff read it.
       const typeStr = this.renderColumnType(col, dialect);
       const nullability = col.nullable === false ? " NOT NULL" : " NULL";
-      const defaultClause = addColumnDefaultClause(col.defaultValue, dialect);
+      const defaultClause =
+        col.defaultValue === undefined && col.currentDefault
+          ? ` DEFAULT ${col.currentDefault}`
+          : addColumnDefaultClause(col.defaultValue, dialect);
       return [
         `ALTER TABLE ${table} MODIFY COLUMN ${column} ${typeStr}${nullability}${defaultClause}`,
       ];
@@ -1006,8 +1088,9 @@ export class SchemaDiffMigrationGenerator {
       // declared type with length); for a type change restore the previous
       // type — the server's full COLUMN_TYPE when the diff read it, since
       // the bare name (`varchar`, `enum`) is not a valid column type.
-      // Reattach the previous nullability when known. The default is not
-      // compared, so the declared one is restated as in up().
+      // Reattach the previous nullability when known, and the previous
+      // default when the diff read it; otherwise the declared one, as up()
+      // wrote it.
       const typeStr =
         col.typeChanged === false
           ? this.renderColumnType(col, dialect)
@@ -1018,7 +1101,12 @@ export class SchemaDiffMigrationGenerator {
           : col.currentNullable === false
             ? " NOT NULL"
             : "";
-      const defaultClause = addColumnDefaultClause(col.defaultValue, dialect);
+      const defaultClause =
+        col.currentDefault === undefined
+          ? addColumnDefaultClause(col.defaultValue, dialect)
+          : col.currentDefault === null
+            ? ""
+            : ` DEFAULT ${col.currentDefault}`;
       return [
         `ALTER TABLE ${table} MODIFY COLUMN ${column} ${typeStr}${nullability}${defaultClause}`,
       ];

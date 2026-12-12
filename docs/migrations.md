@@ -806,7 +806,7 @@ The order of the values counts too: it is the order `ORDER BY` sorts the column 
 
 A table that does not exist yet is created in full, by `synchronize` and by a generated migration alike: its columns, the foreign key column of every relation, its indexes and foreign key constraints, and the join tables of its `@ManyToMany` relations. The generated `down()` drops the same things in reverse.
 
-On a table that already exists, the diff compares columns: their presence, type, length, precision and nullability, plus renames, generated columns and enum values. Both also create the indexes and foreign key constraints an entity adds, and `migrate:generate` drops the indexes an entity removed or redefined. Everything else in the table below stays as it is in the database. Both were measured on PostgreSQL, MariaDB and SQLite:
+On a table that already exists, the diff compares columns: their presence, type, length, precision and nullability, plus renames, generated columns and enum values. Both also create the indexes and foreign key constraints an entity adds. `migrate:generate` also drops the indexes an entity removed or redefined, and sets the column defaults an entity changed. Everything else in the table below stays as it is in the database. Both were measured on PostgreSQL, MariaDB and SQLite:
 
 | Change to an existing table | `synchronize` | `migrate:generate` |
 |-----------------------------|---------------|--------------------|
@@ -825,7 +825,8 @@ On a table that already exists, the diff compares columns: their presence, type,
 | Unique index columns changed, name generated | New index created; **the old one stays and is still enforced** | New index generated, the old one dropped |
 | Expression index (PostgreSQL full-text, `@JsonIndex`, `@Index([], { expression })`) removed or redefined | Not compared | Not compared |
 | An index's `where`, `using` or `include` changed | Not compared | Not compared |
-| Column `default` added, changed or removed | Not compared | Not compared |
+| Column `default` declared or changed, `default: null` included | Not compared | Generated on PostgreSQL and MySQL / MariaDB; not compared on SQLite |
+| Column `default` removed from the entity | Left in place | Left in place |
 | Relation `onDelete` / `onUpdate` changed | Not compared | Not compared |
 | `@ComputedColumn` expression changed | Not compared | Not compared |
 | Entity removed | Table kept | Table kept |
@@ -840,11 +841,21 @@ An index or a constraint counts as present when the table has one with the same 
 
 `synchronize` never drops an index.
 
+`migrate:generate` also compares the default of each column that declares one with the default the database has:
+
+- A different default is set with `ALTER COLUMN ... SET DEFAULT`, and the generated `down()` sets the previous one again.
+- `default: null` drops the column's default.
+- A column that declares no default is not compared. A default the database has without the entity declaring it stays.
+- Primary key and auto-increment columns are not compared.
+- SQLite cannot change a column's default without recreating the table, so a migration generated there leaves defaults as they are.
+
+A server rewrites a default when it stores it: PostgreSQL adds a cast (`'draft'::character varying`) and MariaDB writes `CURRENT_TIMESTAMP` as `current_timestamp()`. The comparison reads a default the way the server stores it. A number matches in any spelling (`1.5`, `1.50`), a boolean matches `1` / `0`, a JSON string matches the same value with other spacing or key order, and an expression matches ignoring case, spaces, outer parentheses and the spellings `now()` / `CURRENT_TIMESTAMP` of the same function. If a server rewrites an expression into a form the comparison does not recognize, every generated migration sets that default again. Declare the expression the way the server reports it to stop that.
+
 On MySQL / MariaDB, a foreign key constraint needs an index on its column, and the server makes one when the table has none. If a generated migration adds an index that leads with the column of a constraint the table already had, say an index on `(author_id, created_at)` where `author_id` has a foreign key, the server uses that index for the constraint and refuses to drop it. The generated `down()` therefore takes the constraint off, drops the index and adds the constraint back, which gives it its own index again. When a generated migration drops an index such a constraint uses, `up()` does the same around the drop.
 
 A column added to an existing table gets its declared `default`, as it would in CREATE TABLE, so the rows already there take that value. Without one, a NOT NULL text, number or boolean column is backfilled with `''`, `0` or `FALSE`, and any other NOT NULL column (a date, an enum, JSON) is added nullable with a warning. SQLite cannot add a column with an expression default such as `"(CURRENT_TIMESTAMP)"`. There the column is added without it, and a warning names it.
 
-On MySQL / MariaDB, a column is altered with `MODIFY COLUMN`, which replaces the whole column definition. The statement therefore carries the declared `default` as well, so a column whose type, length or ENUM values change keeps its default. When the declared default differs from the one in the database, that statement writes the declared one.
+On MySQL / MariaDB, a column is altered with `MODIFY COLUMN`, which replaces the whole column definition. The statement therefore carries the declared `default` as well, so a column whose type, length or ENUM values change keeps its default. When the declared default differs from the one in the database, that statement writes the declared one. In a generated migration, a column that declares no default keeps the one it has, and `down()` restores the previous default.
 
 Because a restart after such an edit would otherwise look like a successful sync, both say so. When a table already existed, `synchronize` logs one line per boot listing the kinds your entities can run into -- a default is only listed when some column declares one, and so on:
 
@@ -852,7 +863,7 @@ Because a restart after such an edit would otherwise look like a successful sync
 INFO [SchemaRegistrar] [sync] synchronize does not apply these to existing tables: changed column defaults, removed or redefined indexes. Write a migration for them (see docs/migrations.md#what-the-schema-diff-does-not-compare).
 ```
 
-`migrate:generate` logs a similar list after it runs, naming only the index changes it does not compare. Write those changes as a migration by hand; [Adding an Index](#adding-an-index) shows the shape.
+`migrate:generate` logs a similar list after it runs, naming only the index and default changes it does not compare. Write those changes as a migration by hand; [Adding an Index](#adding-an-index) shows the shape.
 
 ---
 
