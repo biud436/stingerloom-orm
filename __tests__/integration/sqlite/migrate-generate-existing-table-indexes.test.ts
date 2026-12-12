@@ -153,8 +153,10 @@ describe("[Integration] SQLite: migrate:generate adds indexes to existing tables
       () => ({ entities: [] }),
     );
     try {
+      // Through the driver, outside any transaction: a migration that
+      // recreates a SQLite table opens its own.
       const query = async (sql: string) =>
-        (await conn.em.query(sql)) as unknown as any[];
+        (await conn.em.getDriver()!.executeRaw(sql)) as unknown as any[];
       for (const statement of statements) await query(statement);
       return await read(query);
     } finally {
@@ -172,20 +174,26 @@ describe("[Integration] SQLite: migrate:generate adds indexes to existing tables
   const columnNames = (table: string) => async (query: (sql: string) => Promise<any[]>) =>
     (await query(`PRAGMA table_info("${table}")`)).map((row) => row.name as string);
 
-  it("writes the indexes and relation columns the entity adds", async () => {
+  it("writes the indexes and relation columns the entity adds, recreating the table for the constraints", async () => {
     await boot(v1);
 
     const { up, filePath } = await generate(v2);
 
     expect(filePath).not.toBe("");
-    expect(up).toEqual([
-      `ALTER TABLE "mgei_item" ADD COLUMN "owner_id" INTEGER NULL`,
-      `ALTER TABLE "mgei_item" ADD COLUMN "main_owner_id" INTEGER NULL`,
-      `CREATE INDEX IF NOT EXISTS "INDEX_mgei_item_code" ON "mgei_item" ("code")`,
-      `CREATE INDEX IF NOT EXISTS "idx_mgei_item_code_qty" ON "mgei_item" ("code", "qty")`,
-      `CREATE UNIQUE INDEX IF NOT EXISTS "uq_mgei_item_code" ON "mgei_item" ("code")`,
-      `CREATE UNIQUE INDEX IF NOT EXISTS "uq_mgei_item_main_owner_id" ON "mgei_item" ("main_owner_id")`,
-    ]);
+    // SQLite declares a foreign key only in CREATE TABLE, so the relations'
+    // columns and constraints come with a new table.
+    expect(
+      up.find((statement) => statement.startsWith(`CREATE TABLE "__stingerloom_rebuild_mgei_item"`)),
+    ).toMatch(/"owner_id" INTEGER NULL, "main_owner_id" INTEGER NULL, CONSTRAINT .*FOREIGN KEY \("owner_id"\).*FOREIGN KEY \("main_owner_id"\)/);
+    expect(up).toEqual(
+      expect.arrayContaining([
+        `DROP TABLE "mgei_item"`,
+        `CREATE INDEX IF NOT EXISTS "INDEX_mgei_item_code" ON "mgei_item" ("code")`,
+        `CREATE INDEX IF NOT EXISTS "idx_mgei_item_code_qty" ON "mgei_item" ("code", "qty")`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS "uq_mgei_item_code" ON "mgei_item" ("code")`,
+        `CREATE UNIQUE INDEX IF NOT EXISTS "uq_mgei_item_main_owner_id" ON "mgei_item" ("main_owner_id")`,
+      ]),
+    );
     expect(await run(up, indexNames("mgei_item"))).toEqual([...V2_INDEXES].sort());
   });
 

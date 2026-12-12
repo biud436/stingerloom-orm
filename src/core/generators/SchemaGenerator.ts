@@ -167,6 +167,75 @@ export class SchemaGenerator {
   }
 
   /**
+   * SQLite: the CREATE TABLE statement that recreates an existing table as
+   * `entity` declares it, under `tableName`. `extraColumns` (definitions of
+   * columns the entity does not declare) follow the declared columns, and
+   * `extraConstraints` (table constraints) follow the declared ones.
+   */
+  generateSqliteRebuildDDL<T>(
+    entity: ClazzType<T>,
+    tableName: string,
+    extraColumns: string[],
+    extraConstraints: string[],
+  ): string {
+    const ownName = this.getTableName(entity);
+    const columns = this.getColumns(entity);
+    if (!columns.some((col) => col.options.primary)) {
+      throw new PrimaryKeyNotFoundError(ownName);
+    }
+    const definitions = buildCreateTableDefinitions(
+      this.columnDefBuilder,
+      ownName,
+      columns,
+      collectTableComputedColumns(entity),
+    );
+    // A composite key is a table constraint, the last definition.
+    const compositeKey =
+      columns.filter((col) => col.options.primary).length > 1 ? 1 : 0;
+    definitions.splice(definitions.length - compositeKey, 0, ...extraColumns);
+    for (const fk of this.getForeignKeys(entity)) {
+      definitions.push(buildInlineForeignKeyClause((id) => this.wrapId(id), fk));
+    }
+    definitions.push(...extraConstraints);
+    return `CREATE TABLE ${this.wrapId(tableName)} (${definitions.join(", ")})`;
+  }
+
+  /**
+   * The foreign keys an entity's relations declare, on any dialect: their
+   * column, the table and column they reference, and their actions.
+   */
+  declaredForeignKeys<T>(entity: ClazzType<T>): Array<{
+    name: string;
+    column: string;
+    referencedTable: string;
+    referencedColumn: string;
+    onDelete: ReferentialAction;
+    onUpdate: ReferentialAction;
+  }> {
+    return this.getForeignKeys(entity).map((fk) => ({
+      name: fk.constraintName,
+      column: fk.columnName,
+      referencedTable: fk.referencedTable,
+      referencedColumn: fk.referencedColumn,
+      onDelete: fk.onDelete ?? "NO ACTION",
+      onUpdate: fk.onUpdate ?? "NO ACTION",
+    }));
+  }
+
+  /**
+   * The computed (generated) columns of an entity's table, by name: SQLite
+   * computes them, so a rebuild does not copy them.
+   */
+  computedColumnNames<T>(entity: ClazzType<T>): string[] {
+    return collectTableComputedColumns(entity).map((cc) => cc.name);
+  }
+
+  /** The names of an entity's table's columns, in order. */
+  columnNames<T>(entity: ClazzType<T>): string[] {
+    return this.getColumns(entity).map((col) => col.name);
+  }
+
+  /**
    * Generates the array of CREATE INDEX DDL statements for a single entity.
    * @Index() property decorator stores the TypeScript property key;
    * this method resolves it to the actual DB column name via @Column({ name }) (#176).

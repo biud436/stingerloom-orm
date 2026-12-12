@@ -35,6 +35,7 @@ import {
   defaultMatches,
   readMySqlDefault,
   readPostgresDefault,
+  readSqliteDefault,
 } from "./columnDefaults";
 
 export interface ColumnChange {
@@ -297,6 +298,61 @@ export interface ForeignKeyActionChange {
   entity: ClazzType<any>;
 }
 
+/** A schema object by name, with the statement that creates it. */
+export interface SchemaObjectDefinition {
+  name: string;
+  definition: string;
+}
+
+/** A column as SQLite's `PRAGMA table_xinfo` reports it. */
+export interface SqliteColumn {
+  name: string;
+  /** The declared type, as written: `VARCHAR(20)`. */
+  type: string;
+  notNull: boolean;
+  /** The default's SQL, or null when the column has none. */
+  defaultValue: string | null;
+  /** The column's position in the primary key, or 0. */
+  primaryKey: number;
+  /** 0 for a plain column, 2 or 3 for a generated one. */
+  hidden: number;
+}
+
+/**
+ * A SQLite table a migration recreates (see
+ * {@link SchemaDiffResult.rebuildTables}), with what the database has, so
+ * the migration can recreate it the other way in `down()`.
+ */
+export interface TableRebuild {
+  tableName: string;
+  entity: ClazzType<any>;
+  /** The table's CREATE TABLE statement. */
+  definition: string;
+  /** The table's columns, in order. */
+  columns: SqliteColumn[];
+  /**
+   * The indexes on the table that a CREATE INDEX statement made, with their
+   * key columns (null when a key part is an expression).
+   */
+  indexes: Array<SchemaObjectDefinition & { columns: string[] | null }>;
+  /** The triggers on the table, which dropping it drops too. */
+  triggers: SchemaObjectDefinition[];
+  /** The table's foreign keys. */
+  foreignKeys: SqliteForeignKey[];
+  /** The key columns of each UNIQUE constraint in the table definition. */
+  uniqueConstraints: string[][];
+}
+
+/** A foreign key as SQLite's `PRAGMA foreign_key_list` reports it. */
+export interface SqliteForeignKey {
+  columns: string[];
+  referencedTable: string;
+  /** Null where the key references the parent's primary key implicitly. */
+  referencedColumns: Array<string | null>;
+  onDelete: ReferentialAction;
+  onUpdate: ReferentialAction;
+}
+
 export interface JoinTableChange {
   tableName: string;
   /** The entity declaring the owning side (`joinTable`) of the relation. */
@@ -356,6 +412,20 @@ export interface SchemaDiffResult {
    * under {@link SchemaDiffOptions.detectDefaults}.
    */
   alterDefaults?: ColumnDefaultChange[];
+  /**
+   * SQLite: the existing tables a migration recreates, because they have a
+   * change SQLite cannot make with ALTER TABLE — reported only under
+   * {@link SchemaDiffOptions.detectTableRebuilds}. A rebuilt table takes
+   * every change the diff lists for it.
+   */
+  rebuildTables?: TableRebuild[];
+  /**
+   * SQLite: the views of the database, in the order they were created, when
+   * `rebuildTables` has any. SQLite cannot rename a table while a view
+   * refers to its name, so a migration drops them before it recreates the
+   * tables and creates them again after.
+   */
+  rebuildViews?: SchemaObjectDefinition[];
 }
 
 /**
@@ -391,6 +461,8 @@ interface DbColumnInfo {
   column_default?: string | null;
   /** MySQL / MariaDB only: `EXTRA`, which marks an expression default. */
   extra?: string | null;
+  /** SQLite only: the column as `PRAGMA table_xinfo` reports it. */
+  sqlite?: SqliteColumn;
 }
 
 export interface SchemaDiffOptions {
@@ -436,9 +508,11 @@ export interface SchemaDiffOptions {
    * name, and in `alterForeignKeys` the ones it has with other `onDelete` /
    * `onUpdate` actions than the relation declares. A relation that declares
    * none means `NO ACTION`; MySQL / MariaDB treat `NO ACTION` and `RESTRICT`
-   * alike, and so does the comparison there. Never reported on SQLite, which
-   * cannot add a constraint to an existing table. `migrate:generate` turns it
-   * on; `synchronize` leaves it off.
+   * alike, and so does the comparison there. On SQLite, which cannot add or
+   * change a constraint without recreating the table, compared only under
+   * {@link detectTableRebuilds}, by column and referenced table rather than by
+   * name, since SQLite does not report a constraint's name.
+   * `migrate:generate` turns it on; `synchronize` leaves it off.
    */
   detectForeignKeys?: boolean;
 
@@ -448,14 +522,26 @@ export interface SchemaDiffOptions {
    * columns that differ in `alterDefaults`. A column that declares no
    * default is not compared, so a default the database has without the
    * entity declaring it stays; `default: null` drops it. Primary key and
-   * auto-increment columns are not compared. Never reported on SQLite, which
-   * cannot change a column's default without recreating the table.
-   * `migrate:generate` turns it on; `synchronize` leaves it off.
+   * auto-increment columns are not compared. On SQLite, which cannot change
+   * a column's default without recreating the table, compared only under
+   * {@link detectTableRebuilds}. `migrate:generate` turns it on;
+   * `synchronize` leaves it off.
    *
    * See {@link defaultMatches} for how a default the server rewrote is
    * matched to the declared one.
    */
   detectDefaults?: boolean;
+
+  /**
+   * SQLite: if true, compare defaults and foreign keys as
+   * {@link detectDefaults} and {@link detectForeignKeys} do on the other
+   * dialects, and report in `rebuildTables` each existing table with a
+   * change SQLite cannot make with ALTER TABLE: a column's type,
+   * nullability or default, or a foreign key added or changed. A migration
+   * recreates such a table. `migrate:generate` turns it on; `synchronize`
+   * leaves it off.
+   */
+  detectTableRebuilds?: boolean;
 
   /**
    * Names the declared indexes and constraints for
@@ -484,6 +570,44 @@ interface DbForeignKey {
   onUpdate: ReferentialAction;
   /** `FOREIGN KEY (…) REFERENCES … ON DELETE … ON UPDATE …`. */
   definition: string;
+}
+
+/** A SQLite identifier as a quoted PRAGMA argument; PRAGMA binds nothing. */
+function sqliteQuote(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+/** An `on_delete` / `on_update` value of SQLite's `PRAGMA foreign_key_list`. */
+function sqliteAction(value: unknown): ReferentialAction {
+  const action = String(value ?? "").toUpperCase();
+  return (["CASCADE", "SET NULL", "SET DEFAULT", "RESTRICT"] as const).find(
+    (known) => known === action,
+  ) ?? "NO ACTION";
+}
+
+/** Whether a SQLite foreign key is the one a relation declares. */
+function sqliteForeignKeyMatches(
+  fk: SqliteForeignKey,
+  declared: { column: string; referencedTable: string; referencedColumn: string },
+): boolean {
+  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const to = fk.referencedColumns[0];
+  return (
+    fk.columns.length === 1 &&
+    same(fk.columns[0], declared.column) &&
+    same(fk.referencedTable, declared.referencedTable) &&
+    (to === null || same(to, declared.referencedColumn))
+  );
+}
+
+/** A SQLite foreign key as a table constraint of CREATE TABLE. */
+export function sqliteForeignKeyClause(fk: SqliteForeignKey): string {
+  const list = (names: Array<string | null>) =>
+    names.map((name) => sqliteQuote(name ?? "")).join(", ");
+  const to = fk.referencedColumns.every((name) => name === null)
+    ? ""
+    : ` (${list(fk.referencedColumns)})`;
+  return `FOREIGN KEY (${list(fk.columns)}) REFERENCES ${sqliteQuote(fk.referencedTable)}${to} ON DELETE ${fk.onDelete} ON UPDATE ${fk.onUpdate}`;
 }
 
 /** `pg_constraint.confdeltype` / `confupdtype`. */
@@ -749,8 +873,12 @@ export class SchemaDiff {
 
     // Index and constraint names come from the generator that writes their
     // DDL, so a name compared here is the name the migration creates.
+    // SQLite makes these changes only by recreating the table.
+    const sqliteRebuilds =
+      options?.detectTableRebuilds === true && dialect === "sqlite";
     const detectForeignKeys =
-      options?.detectForeignKeys === true && dialect !== "sqlite";
+      options?.detectForeignKeys === true &&
+      (dialect !== "sqlite" || sqliteRebuilds);
     const tableObjects =
       options?.detectIndexes || detectForeignKeys
         ? {
@@ -773,17 +901,22 @@ export class SchemaDiff {
     }
 
     const detectDefaults =
-      options?.detectDefaults === true && dialect !== "sqlite";
+      options?.detectDefaults === true && (dialect !== "sqlite" || sqliteRebuilds);
     if (detectDefaults) result.alterDefaults = [];
     // MySQL and MariaDB spell COLUMN_DEFAULT differently; asked once, when a
     // table already exists.
     let mariaDb: boolean | undefined;
     const readDefault = async (dbCol: DbColumnInfo): Promise<CatalogDefault> => {
       if (dialect === "postgres") return readPostgresDefault(dbCol.column_default);
+      if (dialect === "sqlite") return readSqliteDefault(dbCol.column_default);
       mariaDb ??= await this.isMariaDb(queryRunner);
       return readMySqlDefault(dbCol.column_default, dbCol.extra, dbCol.column_type, mariaDb);
     };
 
+    const existingSqliteTables = new Map<
+      string,
+      { entity: ClazzType<any>; dbColumns: DbColumnInfo[] }
+    >();
     for (const entity of entities) {
       const tableName = this.getTableName(entity);
       entityTableNames.add(tableName.toLowerCase());
@@ -816,6 +949,7 @@ export class SchemaDiff {
       for (const col of dbColumns) {
         dbColumnMap.set(col.column_name.toLowerCase(), col);
       }
+      if (sqliteRebuilds) existingSqliteTables.set(tableName, { entity, dbColumns });
 
       const entityColumnNames = new Set<string>();
 
@@ -1023,6 +1157,10 @@ export class SchemaDiff {
     // Detect column renames: match 1:1 add/drop pairs with same type per table
     this.detectRenames(result, dialect);
 
+    if (sqliteRebuilds) {
+      await this.detectSqliteRebuilds(result, existingSqliteTables, queryRunner);
+    }
+
     // Detect dropped tables (opt-in)
     if (options?.detectDroppedTables) {
       const dbTables = await this.getDbTables(queryRunner, dialect, schema);
@@ -1113,7 +1251,15 @@ export class SchemaDiff {
       }
     }
 
-    if (tableObjects.foreignKeys) {
+    if (tableObjects.foreignKeys && dialect === "sqlite") {
+      this.compareSqliteForeignKeys(
+        result,
+        entity,
+        tableName,
+        tableObjects.generator,
+        await this.getSqliteForeignKeys(queryRunner, tableName),
+      );
+    } else if (tableObjects.foreignKeys) {
       const existing = new Map<string, DbForeignKey | undefined>(
         (
           await this.getDbForeignKeys(
@@ -1155,6 +1301,149 @@ export class SchemaDiff {
           entity,
         });
       }
+    }
+  }
+
+  /**
+   * SQLite reports no constraint names, so a declared foreign key is matched
+   * to one the table has by its column and the table and column it
+   * references. A missing one goes to `addForeignKeys`, one with other
+   * actions to `alterForeignKeys`; a migration recreates the table for both.
+   */
+  private compareSqliteForeignKeys(
+    result: SchemaDiffResult,
+    entity: ClazzType<any>,
+    tableName: string,
+    generator: SchemaGenerator,
+    existing: SqliteForeignKey[],
+  ): void {
+    for (const fk of generator.declaredForeignKeys(entity)) {
+      const current = existing.find((candidate) => sqliteForeignKeyMatches(candidate, fk));
+      if (!current) {
+        result.addForeignKeys!.push({ tableName, constraintName: fk.name, entity });
+        continue;
+      }
+      if (current.onDelete === fk.onDelete && current.onUpdate === fk.onUpdate) continue;
+      result.alterForeignKeys!.push({
+        tableName,
+        constraintName: fk.name,
+        current: { onDelete: current.onDelete, onUpdate: current.onUpdate },
+        definition: sqliteForeignKeyClause(current),
+        entity,
+      });
+    }
+  }
+
+  /** The foreign keys on a SQLite table, from `PRAGMA foreign_key_list`. */
+  private async getSqliteForeignKeys(
+    queryRunner: QueryRunner,
+    tableName: string,
+  ): Promise<SqliteForeignKey[]> {
+    const rows = this.normalizeRows(
+      await queryRunner.query(`PRAGMA foreign_key_list(${sqliteQuote(tableName)})`),
+    ) as any[];
+    const byId = new Map<number, SqliteForeignKey & { seq: number[] }>();
+    for (const row of rows) {
+      const id = Number(row.id);
+      let fk = byId.get(id);
+      if (!fk) {
+        fk = {
+          columns: [],
+          referencedTable: String(row.table),
+          referencedColumns: [],
+          onDelete: sqliteAction(row.on_delete),
+          onUpdate: sqliteAction(row.on_update),
+          seq: [],
+        };
+        byId.set(id, fk);
+      }
+      fk.seq.push(Number(row.seq));
+      fk.columns.push(String(row.from));
+      fk.referencedColumns.push(typeof row.to === "string" ? row.to : null);
+    }
+    return [...byId.values()].map(({ seq, ...fk }) => {
+      const order = seq.map((_, i) => i).sort((a, b) => seq[a] - seq[b]);
+      return {
+        ...fk,
+        columns: order.map((i) => fk.columns[i]),
+        referencedColumns: order.map((i) => fk.referencedColumns[i]),
+      };
+    });
+  }
+
+  /**
+   * SQLite: adds to `rebuildTables` each existing table that has a change
+   * SQLite cannot make with ALTER TABLE, with what the database has, and to
+   * `rebuildViews` the database's views.
+   */
+  private async detectSqliteRebuilds(
+    result: SchemaDiffResult,
+    tables: ReadonlyMap<string, { entity: ClazzType<any>; dbColumns: DbColumnInfo[] }>,
+    queryRunner: QueryRunner,
+  ): Promise<void> {
+    result.rebuildTables = [];
+    const changed = new Set(
+      [
+        ...result.alterColumns,
+        ...(result.alterDefaults ?? []),
+        ...(result.addForeignKeys ?? []),
+        ...(result.alterForeignKeys ?? []),
+      ].map((change) => change.tableName),
+    );
+    for (const [tableName, { entity, dbColumns }] of tables) {
+      if (!changed.has(tableName)) continue;
+      const objects = this.normalizeRows(
+        await queryRunner.query(
+          sql`SELECT type, name, sql AS definition FROM sqlite_master WHERE tbl_name = ${tableName} AND type IN ('table', 'index', 'trigger') ORDER BY rowid`,
+        ),
+      ) as any[];
+      const definitionOf = (type: string, name: string): string | undefined =>
+        objects.find((row) => row.type === type && row.name === name)?.definition ?? undefined;
+      const indexes: TableRebuild["indexes"] = [];
+      const uniqueConstraints: string[][] = [];
+      const list = this.normalizeRows(
+        await queryRunner.query(`PRAGMA index_list(${sqliteQuote(tableName)})`),
+      ) as any[];
+      for (const row of list) {
+        if (typeof row.name !== "string" || row.origin === "pk") continue;
+        const parts = (
+          this.normalizeRows(
+            await queryRunner.query(`PRAGMA index_info(${sqliteQuote(row.name)})`),
+          ) as any[]
+        ).sort((a, b) => Number(a.seqno) - Number(b.seqno));
+        const columns = parts.some((part) => typeof part.name !== "string")
+          ? null
+          : parts.map((part) => String(part.name));
+        if (row.origin === "u") {
+          if (columns) uniqueConstraints.push(columns);
+          continue;
+        }
+        const definition = definitionOf("index", row.name);
+        if (definition) indexes.push({ name: row.name, definition, columns });
+      }
+      result.rebuildTables.push({
+        tableName,
+        entity,
+        definition: definitionOf("table", tableName) ?? "",
+        columns: dbColumns.map((col) => col.sqlite!),
+        indexes,
+        triggers: objects
+          .filter((row) => row.type === "trigger" && typeof row.definition === "string")
+          .map((row) => ({ name: String(row.name), definition: String(row.definition) })),
+        foreignKeys: await this.getSqliteForeignKeys(queryRunner, tableName),
+        uniqueConstraints,
+      });
+    }
+    if (result.rebuildTables.length > 0) {
+      result.rebuildViews = (
+        this.normalizeRows(
+          await queryRunner.query(
+            "SELECT name, sql AS definition FROM sqlite_master WHERE type = 'view' ORDER BY rowid",
+          ),
+        ) as any[]
+      )
+        .filter((row) => typeof row.definition === "string")
+        .map((row) => ({ name: String(row.name), definition: String(row.definition) }));
     }
   }
 
@@ -1462,6 +1751,8 @@ export class SchemaDiff {
       const rows = this.normalizeRows(rawResult);
       return rows.map((row: any) => {
         const parsed = this.parseSqliteTypeLength(row.type || "TEXT");
+        const defaultValue =
+          typeof row.dflt_value === "string" ? row.dflt_value : null;
         return {
           column_name: row.name,
           data_type: parsed.type,
@@ -1469,6 +1760,15 @@ export class SchemaDiff {
           character_maximum_length: parsed.length ?? null,
           numeric_precision: parsed.precision ?? null,
           numeric_scale: parsed.scale ?? null,
+          column_default: defaultValue,
+          sqlite: {
+            name: String(row.name),
+            type: String(row.type ?? ""),
+            notNull: Number(row.notnull) === 1,
+            defaultValue,
+            primaryKey: Number(row.pk ?? 0),
+            hidden: Number(row.hidden ?? 0),
+          },
         };
       });
     }

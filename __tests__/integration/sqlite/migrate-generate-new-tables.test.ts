@@ -262,7 +262,7 @@ describe("[Integration] SQLite: migrate:generate creates new tables in full", ()
     expect(result.filePath).toBe("");
   });
 
-  it("adds the column of a relation declared on an existing table", async () => {
+  it("recreates an existing table to add the column and constraint of a relation declared on it", async () => {
     const before = () => {
       @Entity({ name: "mgnt_owner" })
       class Owner {
@@ -292,9 +292,12 @@ describe("[Integration] SQLite: migrate:generate creates new tables in full", ()
 
     const result = await generate(db, after);
 
-    expect(result.up).toEqual([
-      `ALTER TABLE "mgnt_pet" ADD COLUMN "owner_id" INTEGER NULL`,
-    ]);
+    // SQLite declares a foreign key only in CREATE TABLE.
+    expect(result.up).not.toContain(`ALTER TABLE "mgnt_pet" ADD COLUMN "owner_id" INTEGER NULL`);
+    expect(
+      result.up.find((statement: string) => statement.startsWith(`CREATE TABLE "__stingerloom_rebuild_mgnt_pet"`)),
+    ).toMatch(/"owner_id" INTEGER NULL, CONSTRAINT "\w+" FOREIGN KEY \("owner_id"\) REFERENCES "mgnt_owner" \("id"\)/);
+    expect(result.up).toContain(`DROP TABLE "mgnt_pet"`);
   });
 
   it("creates the join table of a relation declared on an existing table", async () => {

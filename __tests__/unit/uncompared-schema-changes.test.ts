@@ -68,14 +68,12 @@ describe("uncompared schema change notices", () => {
     );
   });
 
-  it("lists missing foreign key constraints on SQLite only, for synchronize and migrate:generate alike", () => {
+  it("lists missing foreign key constraints for synchronize on SQLite only; migrate:generate recreates the table", () => {
     const sqliteGap = "foreign key constraints for relations added to an existing table";
     expect(kindsOf(describeSynchronizeGaps([Owner, Pet], "sqlite"))).toBe(
       `removed or redefined indexes, ${sqliteGap}`,
     );
-    expect(kindsOf(describeGenerateGaps([Owner, Pet], "sqlite"))).toBe(
-      `${GENERATE_INDEXES}, ${sqliteGap}`,
-    );
+    expect(kindsOf(describeGenerateGaps([Owner, Pet], "sqlite"))).toBe(GENERATE_INDEXES);
     expect(kindsOf(describeSynchronizeGaps([Owner, Pet], "postgres"))).toBe(
       "removed or redefined indexes",
     );
@@ -101,13 +99,10 @@ describe("uncompared schema change notices", () => {
     );
   });
 
-  it("lists changed onDelete/onUpdate for migrate:generate on SQLite only, which cannot change a constraint", () => {
+  it("does not list changed onDelete/onUpdate for migrate:generate on any dialect", () => {
     expect(kindsOf(describeGenerateGaps([Owner, Profile], "postgres"))).toBe(GENERATE_INDEXES);
     expect(kindsOf(describeGenerateGaps([Owner, Profile], "mysql"))).toBe(GENERATE_INDEXES);
-    expect(kindsOf(describeGenerateGaps([Owner, Profile], "sqlite"))).toBe(
-      `changed foreign key onDelete/onUpdate, ${GENERATE_INDEXES}, ` +
-        "foreign key constraints for relations added to an existing table",
-    );
+    expect(kindsOf(describeGenerateGaps([Owner, Profile], "sqlite"))).toBe(GENERATE_INDEXES);
   });
 
   it("reads defineEntity() declarations", () => {
@@ -121,7 +116,7 @@ describe("uncompared schema change notices", () => {
     );
   });
 
-  it("lists for migrate:generate only the defaults it leaves out: removed ones, or every change on SQLite", () => {
+  it("lists for migrate:generate only the defaults it leaves out: removed ones", () => {
     const Order = defineEntity("ucsc_order_generate", {
       id: t.int().primary().generated(),
       state: t.varchar(20).default("new"),
@@ -134,7 +129,7 @@ describe("uncompared schema change notices", () => {
       `removed column defaults, ${GENERATE_INDEXES}`,
     );
     expect(kindsOf(describeGenerateGaps([Order], "sqlite"))).toBe(
-      `changed column defaults, ${GENERATE_INDEXES}`,
+      `removed column defaults, ${GENERATE_INDEXES}`,
     );
   });
 });

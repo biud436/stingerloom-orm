@@ -240,6 +240,86 @@ describe("MigrationRunner transactions", () => {
     );
   });
 
+  describe("a migration outside the runner's transaction that opens its own", () => {
+    class Rebuild extends Migration {
+      constructor(private readonly commitFirst = false) {
+        super();
+      }
+      readonly transaction = false;
+      async up(ctx: MigrationContext) {
+        await ctx.query("PRAGMA foreign_keys = OFF");
+        try {
+          if (this.commitFirst) {
+            await ctx.query("BEGIN");
+            await ctx.query("CREATE TABLE kept (id INT)");
+            await ctx.query("COMMIT");
+          }
+          await ctx.query("BEGIN");
+          try {
+            await ctx.query("CREATE TABLE tmp (id INT)");
+            await ctx.query("INSERT INTO tmp SELECT id FROM t");
+            await ctx.query("COMMIT");
+          } catch (error) {
+            await ctx.query("ROLLBACK");
+            throw error;
+          }
+        } finally {
+          await ctx.query("PRAGMA foreign_keys = ON");
+        }
+      }
+      async down() {}
+    }
+
+    it("does not report what it rolled back as applied", async () => {
+      const h = harness({ failOn: "INSERT INTO tmp" });
+
+      const [result] = await new SqliteMigrationRunner([new Rebuild()], h.driver, h.queryRunner).runAll();
+
+      expect(result.error).toBe(
+        "failed: INSERT INTO tmp. It ran outside a transaction (it sets `transaction = false`), so what it " +
+          "ran before failing stays applied, including these 2 statements from context.query:\n" +
+          "  PRAGMA foreign_keys = OFF\n" +
+          "  PRAGMA foreign_keys = ON",
+      );
+    });
+
+    it("reports a transaction it committed before failing", async () => {
+      const h = harness({ failOn: "INSERT INTO tmp" });
+
+      const [result] = await new SqliteMigrationRunner([new Rebuild(true)], h.driver, h.queryRunner).runAll();
+
+      expect(result.error).toContain(
+        "these 5 statements from context.query:\n" +
+          "  PRAGMA foreign_keys = OFF\n" +
+          "  BEGIN\n" +
+          "  CREATE TABLE kept (id INT)\n" +
+          "  COMMIT\n" +
+          "  PRAGMA foreign_keys = ON",
+      );
+    });
+
+    it("adds nothing to the error when it kept nothing", async () => {
+      const h = harness({ failOn: "INSERT INTO tmp" });
+      class OnlyRolledBack extends Migration {
+        readonly transaction = false;
+        async up(ctx: MigrationContext) {
+          await ctx.query("BEGIN");
+          try {
+            await ctx.query("INSERT INTO tmp SELECT id FROM t");
+          } catch (error) {
+            await ctx.query("ROLLBACK");
+            throw error;
+          }
+        }
+        async down() {}
+      }
+
+      const [result] = await new SqliteMigrationRunner([new OnlyRolledBack()], h.driver, h.queryRunner).runAll();
+
+      expect(result.error).toBe("failed: INSERT INTO tmp");
+    });
+  });
+
   describe("on MySQL", () => {
     it("runs a migration one statement at a time unless it sets transaction = true", async () => {
       const h = harness({ failOn: "ADD COLUMN" });

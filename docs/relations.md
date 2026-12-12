@@ -371,7 +371,7 @@ Available actions:
 
 These options work on both `@ManyToOne` and `@OneToOne`. Any other value throws when `synchronize` starts, before any DDL runs -- the action is written into the statement as given.
 
-The actions are part of the constraint, so they take effect when the constraint is created: when `synchronize` or a generated migration creates the table or adds the relation. When a relation whose constraint already exists changes `onDelete` / `onUpdate`, `synchronize` leaves the constraint as it is. On PostgreSQL and MySQL / MariaDB, `migrate:generate` writes a migration that drops the constraint and adds it again with the new actions -- see [What the Schema Diff Does Not Compare](./migrations.md#what-the-schema-diff-does-not-compare). Written by hand, the migration looks like this:
+The actions are part of the constraint, so they take effect when the constraint is created: when `synchronize` or a generated migration creates the table or adds the relation. When a relation whose constraint already exists changes `onDelete` / `onUpdate`, `synchronize` leaves the constraint as it is. On PostgreSQL and MySQL / MariaDB, `migrate:generate` writes a migration that drops the constraint and adds it again with the new actions; on SQLite, one that recreates the table -- see [What the Schema Diff Does Not Compare](./migrations.md#what-the-schema-diff-does-not-compare). Written by hand, the migration looks like this:
 
 ```sql
 -- PostgreSQL (MySQL: DROP FOREIGN KEY `fk_cat_owner_id_a1b2c3d4`)
@@ -400,7 +400,7 @@ The column is still created, but no `ALTER TABLE ... ADD CONSTRAINT FOREIGN KEY`
 
 SQLite cannot `ALTER TABLE ... ADD FOREIGN KEY`, so on SQLite schema sync embeds FK constraints directly into the `CREATE TABLE` statement instead (including join tables for `@ManyToMany` and the child-to-root FK for TPT inheritance). Two consequences:
 
-- FK constraints are only created **together with the table**. If you add a relation to an entity whose table already exists, SQLite gets the join column but no database-level constraint — recreate the table (or use a migration) if you need the constraint enforced.
+- FK constraints are only created **together with the table**. If you add a relation to an entity whose table already exists, `synchronize` adds the join column but no database-level constraint. `migrate:generate` writes a migration that recreates the table with the constraint (see [Recreating a SQLite Table](./migrations.md#recreating-a-sqlite-table)).
 - SQLite only enforces FK constraints when the connection runs `PRAGMA foreign_keys = ON`; the constraints are declared in the DDL either way.
 
 ### Mutual References Under ESM (`Relation<T>`)

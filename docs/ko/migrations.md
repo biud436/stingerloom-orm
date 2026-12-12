@@ -604,7 +604,7 @@ await generator.save(content, "./migrations");
 ```
 
 ::: warning SQLite 컬럼 변경
-SQLite는 컬럼의 타입이나 null 허용 여부를 `ALTER`로 바꾸지 못합니다. diff에 이런 변경이 있고 다이얼렉트가 `"sqlite"`이면 `generate()`와 `dryRun()`은 모두 `ORM_UNSUPPORTED_OPERATION`을 던집니다. 에러에는 영향받는 컬럼 목록이 담깁니다. 그 변경을 아무 표시 없이 빼먹은 마이그레이션은 만들지 않습니다. 이때는 테이블을 다시 만드는 수동 마이그레이션을 작성해야 합니다. 원하는 스키마로 새 테이블을 생성하고 데이터를 복사합니다. 그리고 기존 테이블을 삭제한 뒤 새 테이블의 이름을 바꿉니다.
+SQLite는 컬럼의 타입, null 허용 여부, 기본값을 `ALTER`로 바꾸지 못합니다. 외래 키를 추가하거나 바꾸지도 못합니다. `migrate:generate`는 `detectTableRebuilds` 옵션을 켭니다. 그러면 diff는 이런 변경이 필요한 테이블을 `rebuildTables`에 담습니다. 생성기는 그 테이블을 다시 생성하는 마이그레이션을 작성합니다([SQLite 테이블 재생성](#sqlite-테이블-재생성) 참고). 이런 변경이 있는데 그 테이블이 `rebuildTables`에 없으면 `generate()`와 `dryRun()`은 모두 `ORM_UNSUPPORTED_OPERATION`을 던집니다. 에러에는 영향받는 컬럼 목록이 담깁니다. 그 변경을 아무 표시 없이 빼먹은 마이그레이션은 만들지 않습니다.
 :::
 
 ### 예제: 컬럼 추가
@@ -816,22 +816,70 @@ ALTER TABLE `users` MODIFY COLUMN `role` ENUM('admin','user','moderator') NOT NU
 
 값의 순서도 비교합니다. ENUM 컬럼으로 `ORDER BY`하면 값 목록의 순서대로 정렬되기 때문입니다. 그래서 순서만 바꿔도 컬럼을 변경합니다. 값을 제거하는 변경은 좁히는 ALTER입니다. 제거한 값을 가진 행이 있으면 strict SQL 모드에서는 이 SQL 문이 실패합니다. strict SQL 모드가 아니면 그 행의 값은 `''`가 됩니다. `synchronize.failOnDestructiveChange`는 이 변경을 거부합니다. `"safe"` 모드는 다른 ALTER처럼 이 변경을 건너뜁니다. 생성된 `down()`은 컬럼을 이전 값 목록으로 되돌립니다.
 
+### SQLite 테이블 재생성
+
+SQLite의 `ALTER TABLE`로는 컬럼의 타입, null 허용 여부, 기본값을 바꾸지 못합니다. 기존 테이블에 외래 키를 추가하거나 외래 키를 바꾸지도 못합니다. `migrate:generate`는 이런 변경이 필요한 테이블을 다시 생성하는 마이그레이션을 작성합니다. 순서는 [SQLite 문서](https://www.sqlite.org/lang_altertable.html#otheralter)의 절차를 따릅니다.
+
+1. 엔티티가 선언한 대로 새 테이블을 임시 이름으로 생성합니다.
+2. 기존 행을 컬럼별로 복사합니다. 이름을 바꾼 컬럼은 이전 이름의 컬럼에서 복사합니다. 마이그레이션이 추가하는 컬럼에는 기본값이 들어갑니다.
+3. 기존 테이블을 삭제하고 새 테이블에 원래 이름을 붙입니다.
+4. 테이블의 인덱스와 트리거를 다시 생성합니다.
+
+그 테이블의 나머지 변경도 이 재생성에 함께 들어갑니다. 컬럼 추가와 새 인덱스가 그 예입니다.
+
+엔티티가 선언하지 않았지만 테이블에 있는 것도 새 테이블로 옮깁니다. 대상은 컬럼, 외래 키, 고유 제약 조건, 인덱스, 트리거입니다. 컬럼은 타입, NOT NULL, 기본값을 그대로 유지합니다. 뷰는 테이블을 다시 생성하기 전에 삭제합니다. 그리고 테이블을 다시 생성한 뒤에 뷰를 원래 정의대로 다시 생성합니다. SQLite는 뷰가 참조하는 테이블의 이름을 바꾸지 못하기 때문입니다. 테이블 정의에 직접 쓴 CHECK 제약 조건과 COLLATE 절은 옮기지 않습니다. `migrate:generate`는 옮기지 않은 정의를 마이그레이션 파일에 주석으로 표시합니다. 그 CHECK 제약 조건이나 COLLATE 절은 새 CREATE TABLE 문에 직접 추가하세요.
+
+다시 생성하는 테이블을 다른 테이블이 참조하면 외래 키를 끈 상태에서 진행해야 합니다. 외래 키가 켜져 있으면 기존 테이블을 삭제할 때 참조하는 테이블의 `ON DELETE` 동작이 실행됩니다. `CASCADE`이면 참조하는 행까지 삭제됩니다. 그런데 SQLite는 트랜잭션 밖에서만 외래 키를 끌 수 있습니다. 그래서 생성된 마이그레이션은 `transaction = false`를 지정하고 트랜잭션을 직접 엽니다.
+
+```typescript
+export class AutoMigration_1797075309436 extends Migration {
+  readonly transaction = false;
+
+  async up({ query }: MigrationContext): Promise<void> {
+    const [{ foreign_keys: foreignKeys }] = await query(`PRAGMA foreign_keys`);
+    await query(`PRAGMA foreign_keys = OFF`);
+    try {
+      await query(`BEGIN`);
+      try {
+        // ... 테이블을 다시 생성하는 SQL 문
+        const violations = await query(`PRAGMA foreign_key_check`);
+        if (violations.length > 0) {
+          throw new Error(`Rows point at no row through a foreign key: ${JSON.stringify(violations)}`);
+        }
+        await query(`COMMIT`);
+      } catch (error) {
+        await query(`ROLLBACK`);
+        throw error;
+      }
+    } finally {
+      await query(`PRAGMA foreign_keys = ${foreignKeys}`);
+    }
+  }
+}
+```
+
+새 테이블에 맞지 않는 행이 있으면 마이그레이션 전체를 롤백합니다. NOT NULL로 바뀌는 컬럼에 NULL이 있는 경우가 그 예입니다. `PRAGMA foreign_key_check`가 참조 대상이 없는 외래 키 값을 찾아도 롤백합니다. 이 검사는 데이터베이스 전체를 대상으로 합니다. 그래서 마이그레이션 전부터 참조 대상이 없던 행도 마이그레이션을 실패시킵니다. 러너는 커밋한 뒤에 `__migrations`에 추적 행을 기록합니다([트랜잭션 끄기](#트랜잭션-끄기) 참고).
+
+생성된 `down()`은 데이터베이스에 있던 CREATE TABLE 문으로 테이블을 다시 생성합니다. 인덱스와 트리거도 원래대로 다시 생성합니다.
+
+`synchronize`는 테이블을 다시 생성하지 않습니다. 이런 변경은 경고와 함께 건너뜁니다.
+
 ### Schema Diff가 비교하지 않는 항목
 
 아직 없는 테이블은 `synchronize`와 생성된 마이그레이션 모두 빠짐없이 생성합니다. 컬럼, 각 관계의 외래 키 컬럼, 인덱스, 외래 키 제약 조건, `@ManyToMany` 관계의 조인 테이블까지 포함합니다. 생성된 `down()`은 같은 것을 역순으로 삭제합니다.
 
-이미 있는 테이블에서 diff가 비교하는 것은 컬럼입니다. 컬럼의 존재 여부, 타입, 길이, 정밀도, null 허용 여부를 봅니다. 이름 변경, 생성 컬럼, enum 값도 봅니다. 엔티티에 새로 생긴 인덱스와 외래 키 제약 조건은 `synchronize`가 생성합니다. `migrate:generate`도 이 인덱스와 제약 조건을 마이그레이션에 작성합니다. `migrate:generate`는 엔티티에서 제거하거나 정의를 바꾼 인덱스를 삭제하는 SQL 문도 작성합니다. 엔티티에서 바꾼 컬럼 기본값을 설정하는 SQL 문도 작성합니다. 엔티티에서 `onDelete`나 `onUpdate`를 바꾼 외래 키 제약 조건을 교체하는 SQL 문도 작성합니다. 그 밖의 변경은 데이터베이스에 있는 그대로 남습니다. 변경별 결과와 예외는 아래 표에 있습니다. 표의 결과는 PostgreSQL, MariaDB, SQLite에서 직접 측정했습니다.
+이미 있는 테이블에서 diff가 비교하는 것은 컬럼입니다. 컬럼의 존재 여부, 타입, 길이, 정밀도, null 허용 여부를 봅니다. 이름 변경, 생성 컬럼, enum 값도 봅니다. 엔티티에 새로 생긴 인덱스와 외래 키 제약 조건은 `synchronize`가 생성합니다. `migrate:generate`도 이 인덱스와 제약 조건을 마이그레이션에 작성합니다. `migrate:generate`는 엔티티에서 제거하거나 정의를 바꾼 인덱스를 삭제하는 SQL 문도 작성합니다. 엔티티에서 바꾼 컬럼 기본값을 설정하는 SQL 문도 작성합니다. 엔티티에서 `onDelete`나 `onUpdate`를 바꾼 외래 키 제약 조건을 교체하는 SQL 문도 작성합니다. SQLite에서는 `ALTER TABLE`로 바꾸지 못하는 변경이 있으면 테이블을 다시 생성하는 마이그레이션을 작성합니다([SQLite 테이블 재생성](#sqlite-테이블-재생성) 참고). 그 밖의 변경은 데이터베이스에 있는 그대로 남습니다. 변경별 결과와 예외는 아래 표에 있습니다. 표의 결과는 PostgreSQL, MariaDB, SQLite에서 직접 측정했습니다.
 
 | 기존 테이블의 변경 | `synchronize` | `migrate:generate` |
 |--------------------|---------------|--------------------|
-| 컬럼 추가·삭제, 타입·길이·nullable 변경 | 적용(모드가 허용하는 만큼) | 생성 |
+| 컬럼 추가·삭제, 타입·길이·nullable 변경 | 적용(모드가 허용하는 만큼) | 생성. SQLite에서 타입이나 nullable이 바뀌면 테이블을 다시 생성 |
 | 컬럼 이름 변경(`renamedFrom` 또는 같은 컬럼으로 읽히는 이름) | 적용 | 생성 |
 | `@ComputedColumn` 추가 | 적용 | 생성 |
 | PostgreSQL enum 값 추가 | 적용 | 생성 |
 | MySQL / MariaDB `ENUM` 값 추가·제거·순서 변경 | 적용(모드가 허용하는 만큼) | 생성 |
 | `@Index`, `@UniqueIndex`, 클래스 레벨 `@Index([...])`, `@FullTextIndex` 추가 | 생성 | 생성 |
 | `@JsonIndex` 추가(PostgreSQL) | 생성 | 생성 |
-| 관계 추가(`@ManyToOne`, 소유 측 `@OneToOne`) | 컬럼과 제약 조건 생성. 소유 측 `@OneToOne`은 고유 인덱스도 생성. SQLite는 기존 테이블에 제약 조건을 추가하지 못하므로 컬럼과 인덱스만 생성 | `synchronize`와 같음 |
+| 관계 추가(`@ManyToOne`, 소유 측 `@OneToOne`) | 컬럼과 제약 조건 생성. 소유 측 `@OneToOne`은 고유 인덱스도 생성. SQLite는 기존 테이블에 제약 조건을 추가하지 못하므로 컬럼과 인덱스만 생성 | 제약 조건까지 생성. SQLite는 이를 위해 테이블을 다시 생성 |
 | `@ManyToMany` 추가(조인 테이블이 없는 경우) | 조인 테이블 생성 | 생성 |
 | 관계 제거 | PostgreSQL은 컬럼 삭제. MySQL / MariaDB와 SQLite는 제약 조건이 아직 컬럼을 참조하므로 삭제가 경고와 함께 실패 | `DROP COLUMN`을 주석 처리해서 작성 |
 | 엔티티에서 인덱스·고유 인덱스 제거 | 그대로 남음 | 네이밍 전략이 붙인 이름이면 `DROP INDEX` 생성. 직접 이름을 붙인 인덱스는 그대로 둠 |
@@ -839,9 +887,9 @@ ALTER TABLE `users` MODIFY COLUMN `role` ENUM('admin','user','moderator') NOT NU
 | 이름이 자동 생성된 고유 인덱스의 컬럼 변경 | 새 인덱스 생성. 옛 인덱스도 남아 계속 제약을 걺 | 새 인덱스 생성. 옛 인덱스는 삭제 |
 | 표현식 인덱스(PostgreSQL 전문 검색, `@JsonIndex`, `@Index([], { expression })`)의 제거·정의 변경 | 비교 안 함 | 비교 안 함 |
 | 인덱스의 `where`·`using`·`include` 변경 | 비교 안 함 | 비교 안 함 |
-| 컬럼 `default` 선언·변경(`default: null` 포함) | 비교 안 함 | PostgreSQL과 MySQL / MariaDB는 생성. SQLite는 비교 안 함 |
+| 컬럼 `default` 선언·변경(`default: null` 포함) | 비교 안 함 | 생성. SQLite는 테이블을 다시 생성 |
 | 엔티티에서 컬럼 `default` 제거 | 그대로 남음 | 그대로 남음 |
-| 관계 `onDelete` / `onUpdate` 변경 | 비교 안 함 | PostgreSQL과 MySQL / MariaDB는 제약 조건을 삭제한 뒤 다시 추가. SQLite는 비교 안 함 |
+| 관계 `onDelete` / `onUpdate` 변경 | 비교 안 함 | 제약 조건을 삭제한 뒤 다시 추가. SQLite는 테이블을 다시 생성 |
 | `@ComputedColumn` 표현식 변경 | 비교 안 함 | 비교 안 함 |
 | 엔티티 제거 | 테이블 유지 | 테이블 유지 |
 
@@ -861,7 +909,7 @@ diff는 인덱스와 제약 조건이 이미 있는지를 이름으로 판단합
 - `default: null`을 선언하면 컬럼의 기본값을 삭제합니다.
 - `default`를 선언하지 않은 컬럼은 비교하지 않습니다. 엔티티가 선언하지 않은 기본값이 데이터베이스에 있으면 그대로 남습니다.
 - 기본 키 컬럼과 자동 증가(auto-increment) 컬럼은 비교하지 않습니다.
-- SQLite는 테이블을 다시 생성하지 않으면 컬럼의 기본값을 바꾸지 못합니다. 그래서 SQLite에서 생성한 마이그레이션은 기본값을 그대로 둡니다.
+- SQLite는 컬럼의 기본값을 `ALTER TABLE`로 바꾸지 못합니다. 그래서 SQLite에서 생성한 마이그레이션은 테이블을 다시 생성합니다.
 
 서버는 기본값을 저장할 때 표기를 바꿉니다. PostgreSQL은 `'draft'::character varying`처럼 캐스트(cast)를 붙입니다. MariaDB는 `CURRENT_TIMESTAMP`를 `current_timestamp()`로 저장합니다. 그래서 비교할 때는 서버가 저장한 표기를 아래 규칙으로 맞춰 봅니다.
 
@@ -878,7 +926,7 @@ diff는 인덱스와 제약 조건이 이미 있는지를 이름으로 판단합
 - 관계에 참조 동작을 선언하지 않으면 `NO ACTION`으로 봅니다.
 - MySQL / MariaDB는 `NO ACTION`과 `RESTRICT`를 같은 방식으로 검사합니다. MariaDB는 참조 동작을 지정하지 않고 생성한 제약 조건도 `RESTRICT`로 보고합니다. 그래서 MySQL / MariaDB에서는 `NO ACTION`과 `RESTRICT`를 같은 참조 동작으로 봅니다.
 - PostgreSQL은 `NO ACTION`과 `RESTRICT`를 검사하는 시점이 다릅니다. 그래서 PostgreSQL에서는 다른 참조 동작으로 봅니다.
-- SQLite에서는 외래 키를 CREATE TABLE에서만 선언할 수 있습니다. 그래서 SQLite에서 생성한 마이그레이션은 외래 키 제약 조건을 그대로 둡니다.
+- SQLite에서는 외래 키를 CREATE TABLE에서만 선언할 수 있습니다. 그래서 SQLite에서 생성한 마이그레이션은 테이블을 다시 생성합니다.
 
 MySQL / MariaDB의 외래 키 제약 조건은 컬럼에 인덱스가 있어야 합니다. 테이블에 그 컬럼으로 시작하는 인덱스가 없으면 서버가 인덱스를 자동으로 생성합니다. 기존 제약 조건의 컬럼으로 시작하는 인덱스를 마이그레이션이 추가하면 서버는 그 인덱스를 제약 조건에 사용합니다. 예를 들어 `author_id` 컬럼에 외래 키 제약 조건이 걸린 테이블에 `(author_id, created_at)` 인덱스를 추가하는 경우입니다. 서버는 제약 조건이 사용하는 인덱스의 삭제를 거부합니다. 그래서 생성된 `down()`은 인덱스를 삭제하기 전에 제약 조건을 삭제합니다. 인덱스를 삭제한 뒤에는 제약 조건을 다시 추가합니다. 이때 서버가 제약 조건의 인덱스를 새로 생성합니다. 제약 조건이 사용하는 인덱스를 마이그레이션이 삭제할 때도 마찬가지입니다. 생성된 `up()`은 인덱스를 삭제하기 전에 제약 조건을 삭제합니다. 그리고 인덱스를 삭제한 뒤에 제약 조건을 다시 추가합니다.
 

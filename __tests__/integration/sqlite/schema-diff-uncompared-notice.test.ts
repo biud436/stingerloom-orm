@@ -168,7 +168,7 @@ describe("[Integration] SQLite: the schema diff says what it does not compare", 
   });
 
   describe("migrate:generate", () => {
-    it("lists the same kinds as synchronize, SQLite's missing foreign key constraints included", async () => {
+    it("lists what it does not compare: it recreates a table for changed defaults and foreign keys", async () => {
       await boot(fullEntities);
       lines.length = 0;
 
@@ -179,11 +179,9 @@ describe("[Integration] SQLite: the schema diff says what it does not compare", 
       );
       expect(notices(GENERATE_NOTICE)).toEqual([
         expect.stringContaining(
-          `${GENERATE_NOTICE}: changed column defaults, ` +
-            `changed foreign key onDelete/onUpdate, ` +
+          `${GENERATE_NOTICE}: removed column defaults, ` +
             `removed or redefined expression indexes, changed index where/using/include, ` +
-            `changed computed column expressions, ` +
-            `foreign key constraints for relations added to an existing table. Add them to the migration by hand`,
+            `changed computed column expressions. Add them to the migration by hand`,
         ),
       ]);
     });

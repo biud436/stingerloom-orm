@@ -255,6 +255,9 @@ describe("src/ throws no bare Error", () => {
       lines.forEach((line, index) => {
         const code = line.trim();
         if (code.startsWith("*") || code.startsWith("//")) return;
+        // A line that starts with a string is code the ORM writes into a
+        // user's file (a generated migration), not a throw of its own.
+        if (/^["'`]/.test(code)) return;
         if (/\bthrow\s+new\s+Error\s*\(/.test(code)) {
           offenders.push(`${path.relative(SRC, file)}:${index + 1}`);
         }
