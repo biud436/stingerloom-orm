@@ -420,6 +420,7 @@ export class MigrationCli {
       (diff.addIndexes?.length ?? 0) > 0 ||
       (diff.dropIndexes?.length ?? 0) > 0 ||
       (diff.addForeignKeys?.length ?? 0) > 0 ||
+      (diff.alterForeignKeys?.length ?? 0) > 0 ||
       (diff.alterDefaults?.length ?? 0) > 0 ||
       (diff.enumChanges ?? []).some(
         (change) => change.isNew || change.addValues.length > 0,

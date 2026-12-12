@@ -345,7 +345,7 @@ ALTER TABLE "cat"
   FOREIGN KEY ("owner_uuid_fk") REFERENCES "owner" ("uuid");
 ```
 
-### 참조 무결성 액션 (onDelete / onUpdate)
+### 참조 동작 (onDelete / onUpdate)
 
 외래 키는 기본적으로 `ON DELETE NO ACTION ON UPDATE NO ACTION`을 씁니다. 그래서 고양이가 있는 주인을 삭제하거나 주인의 기본 키를 바꾸려 하면 데이터베이스가 거부합니다. 이 동작은 `onDelete`와 `onUpdate` 옵션으로 바꿉니다.
 
@@ -369,9 +369,9 @@ ALTER TABLE "cat"
 
 `CASCADE`를 쓰면 주인 #3을 삭제할 때 데이터베이스가 `owner_id = 3`인 고양이를 모두 자동으로 삭제합니다. 이 옵션이 없으면 삭제는 외래 키 위반 에러로 실패합니다.
 
-지원하는 액션은 다음과 같습니다.
+지원하는 참조 동작은 다음과 같습니다.
 
-| 액션 | 동작 |
+| 참조 동작 | 설명 |
 |------|------|
 | `'NO ACTION'` | 자식 행이 있으면 거부(기본값) |
 | `'RESTRICT'` | NO ACTION과 같음(즉시 검사) |
@@ -379,9 +379,9 @@ ALTER TABLE "cat"
 | `'SET NULL'` | 외래 키를 NULL로 설정(컬럼이 nullable이어야 함) |
 | `'SET DEFAULT'` | 외래 키를 기본값으로 설정 |
 
-이 옵션은 `@ManyToOne`과 `@OneToOne` 모두에서 동작합니다. 목록에 없는 값을 쓰면 `synchronize`가 시작할 때 DDL을 실행하기 전에 에러를 던집니다. 액션 값은 SQL 문에 그대로 들어가기 때문입니다.
+이 옵션은 `@ManyToOne`과 `@OneToOne` 모두에서 동작합니다. 목록에 없는 값을 쓰면 `synchronize`가 시작할 때 DDL을 실행하기 전에 에러를 던집니다. 참조 동작 값은 SQL 문에 그대로 들어가기 때문입니다.
 
-액션은 제약 조건의 일부입니다. 그래서 제약 조건을 생성할 때 적용됩니다. `synchronize`나 생성된 마이그레이션이 테이블을 생성하거나 관계를 추가할 때가 그렇습니다. 제약 조건이 이미 있는 관계에서 `onDelete`나 `onUpdate`를 바꿔도 데이터베이스에는 아무 변화가 없습니다. 자세한 내용은 [Schema Diff가 비교하지 않는 항목](./migrations.md#schema-diff가-비교하지-않는-항목)을 참고하세요. 이때는 마이그레이션에서 제약 조건을 다시 생성하세요.
+참조 동작은 제약 조건의 일부입니다. 그래서 제약 조건을 생성할 때 적용됩니다. `synchronize`나 생성된 마이그레이션이 테이블을 생성하거나 관계를 추가할 때가 그렇습니다. 제약 조건이 이미 있는 관계에서 `onDelete`나 `onUpdate`를 바꾸면 `synchronize`는 제약 조건을 그대로 둡니다. 반면 `migrate:generate`는 PostgreSQL과 MySQL / MariaDB에서 제약 조건을 삭제하고 새 참조 동작으로 다시 추가하는 마이그레이션을 작성합니다. 자세한 내용은 [Schema Diff가 비교하지 않는 항목](./migrations.md#schema-diff가-비교하지-않는-항목)을 참고하세요. 마이그레이션을 직접 작성하면 다음과 같습니다.
 
 ```sql
 -- PostgreSQL (MySQL: DROP FOREIGN KEY `fk_cat_owner_id_a1b2c3d4`)
@@ -390,7 +390,7 @@ ALTER TABLE "cat" ADD CONSTRAINT "fk_cat_owner_id_a1b2c3d4"
   FOREIGN KEY ("owner_id") REFERENCES "owner" ("id") ON DELETE CASCADE ON UPDATE CASCADE;
 ```
 
-> 3.0 이전에는 PostgreSQL과 MySQL / MariaDB의 `synchronize`가 관계 선언과 관계없이 모든 관계 제약 조건을 `ON DELETE NO ACTION ON UPDATE NO ACTION`으로 만들었습니다. SQLite와 `migrate:generate`는 여기에 해당하지 않습니다. 그렇게 만든 제약 조건은 업그레이드한 뒤에도 그대로 남습니다. `information_schema.referential_constraints`로 확인하고 위처럼 다시 만드세요.
+> 3.0 이전에는 PostgreSQL과 MySQL / MariaDB의 `synchronize`가 관계 선언과 관계없이 모든 관계 제약 조건을 `ON DELETE NO ACTION ON UPDATE NO ACTION`으로 만들었습니다. SQLite와 `migrate:generate`는 여기에 해당하지 않습니다. 그렇게 만든 제약 조건은 업그레이드한 뒤에도 그대로 남습니다. PostgreSQL과 MySQL / MariaDB에서는 `migrate:generate`가 이 제약 조건을 다시 만드는 마이그레이션을 작성합니다. 직접 고치려면 `information_schema.referential_constraints`로 확인하고 위처럼 다시 만드세요.
 
 ### 외래 키 제약 조건 건너뛰기 (createForeignKeyConstraints)
 

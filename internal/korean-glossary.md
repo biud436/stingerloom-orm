@@ -31,6 +31,7 @@
 | soft delete | 소프트 삭제 | soft delete, 논리 삭제 | |
 | primary key | 기본 키 | PK, 프라이머리 키 | composite primary key는 복합 기본 키입니다. |
 | foreign key | 외래 키 | FK | |
+| referential action | 참조 동작 | 외래 키 동작, 액션, 참조 무결성 액션 | `onDelete` / `onUpdate`로 지정하는 외래 키 제약 조건의 동작입니다. `CASCADE`, `RESTRICT`가 그 예입니다. |
 | unique index | 고유 인덱스 | 유니크 인덱스 | |
 | error | 에러 | 오류 | |
 | exception | 예외 | | uncaught exception처럼 런타임 용어를 말할 때만 씁니다. 그 밖에는 에러입니다. |

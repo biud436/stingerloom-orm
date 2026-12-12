@@ -87,7 +87,7 @@ function catalogRunner(dialect: SchemaDialect, catalog: Catalog) {
     if (INDEX_QUERY.test(text)) {
       return (table.indexes ?? []).map((name) => ({ name }));
     }
-    if (/TABLE_CONSTRAINTS|pg_constraint/.test(text)) {
+    if (/TABLE_CONSTRAINTS|REFERENTIAL_CONSTRAINTS|pg_constraint/.test(text)) {
       return (table.foreignKeys ?? []).map((name) => ({ name }));
     }
     return [];
@@ -100,7 +100,7 @@ const indexQueries = (queries: RecordedQuery[]) =>
 const foreignKeyQueries = (queries: RecordedQuery[]) =>
   queries.filter(
     (q) =>
-      /TABLE_CONSTRAINTS|pg_constraint|foreign_key_list/.test(q.text) &&
+      /TABLE_CONSTRAINTS|REFERENTIAL_CONSTRAINTS|pg_constraint|foreign_key_list/.test(q.text) &&
       !INDEX_QUERY.test(q.text),
   );
 
@@ -350,7 +350,8 @@ describe("SchemaDiff: indexes and foreign keys of existing tables", () => {
       expect(itemIndexes.text).toContain("TABLE_SCHEMA = DATABASE()");
       expect(itemIndexes.values).toEqual(["sdif_item"]);
       const [, itemForeignKeys] = foreignKeyQueries(queries);
-      expect(itemForeignKeys.text).toContain("CONSTRAINT_TYPE = 'FOREIGN KEY'");
+      expect(itemForeignKeys.text).toContain("information_schema.REFERENTIAL_CONSTRAINTS");
+      expect(itemForeignKeys.text).toContain("CONSTRAINT_SCHEMA = DATABASE()");
       expect(itemForeignKeys.values).toEqual(["sdif_item"]);
     });
 

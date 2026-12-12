@@ -7,7 +7,10 @@ import {
   getEntitySchema,
 } from "../../decorators/Entity";
 import { AdvancedIndexOptions } from "../../decorators/Indexer";
-import { referentialActionClause } from "../../types/ReferentialAction";
+import {
+  ReferentialAction,
+  referentialActionClause,
+} from "../../types/ReferentialAction";
 import {
   MANY_TO_MANY_TOKEN,
   ManyToManyMetadata,
@@ -89,6 +92,10 @@ export interface TableObjectDef {
   columns?: string[];
   /** Set on a unique index. */
   unique?: true;
+  /** A foreign key's referential actions, as its DDL writes them. */
+  actions?: { onDelete: ReferentialAction; onUpdate: ReferentialAction };
+  /** A foreign key's table as its DDL names it, quoted and qualified. */
+  target?: string;
   ddl: string;
   drop: string;
 }
@@ -256,19 +263,19 @@ export class SchemaGenerator {
     const schema = this.schemaOf(entity);
     const table = this.wrapTable(tableName, schema);
     return this.getForeignKeys(entity).map((fk) => {
-      const onDelete = referentialActionClause(
-        "ON DELETE",
-        fk.onDelete ?? "NO ACTION",
-      );
-      const onUpdate = referentialActionClause(
-        "ON UPDATE",
-        fk.onUpdate ?? "NO ACTION",
-      );
+      const actions = {
+        onDelete: fk.onDelete ?? "NO ACTION",
+        onUpdate: fk.onUpdate ?? "NO ACTION",
+      };
+      const onDelete = referentialActionClause("ON DELETE", actions.onDelete);
+      const onUpdate = referentialActionClause("ON UPDATE", actions.onUpdate);
       const name = this.wrapId(fk.constraintName);
       return {
         name: fk.constraintName,
         table: tableName,
         columns: [fk.columnName],
+        actions,
+        target: table,
         ddl: `ALTER TABLE ${table} ADD CONSTRAINT ${name} FOREIGN KEY (${this.wrapId(fk.columnName)}) REFERENCES ${this.wrapTable(fk.referencedTable, this.schemaOf(fk.referencedEntity))}(${this.wrapId(fk.referencedColumn)})${onDelete}${onUpdate}`,
         drop:
           this.dialect === "mysql"

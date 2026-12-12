@@ -33,11 +33,15 @@ const GENERATE_INDEX_GAPS =
  *   when some column declares a default: `synchronize` compares none, while
  *   `migrate:generate` writes a declared default but leaves one the entity
  *   stopped declaring (see `SchemaDiffOptions.detectDefaults`).
+ * @param foreignKeyActions Whether the caller leaves changed `onDelete` /
+ *   `onUpdate` out, listed when some relation declares one: `synchronize`
+ *   does, and `migrate:generate` does on SQLite only.
  */
 function uncomparedKinds(
   entities: ClazzType<unknown>[],
   indexes: string,
   defaults: string,
+  foreignKeyActions: boolean,
 ): string[] {
   const columns = entities.flatMap((entity) => collectEntityColumns(entity));
   const relations = entities.flatMap(owningRelations);
@@ -47,6 +51,7 @@ function uncomparedKinds(
     kinds.push(defaults);
   }
   if (
+    foreignKeyActions &&
     relations.some(
       (rel) =>
         rel.option?.onDelete !== undefined || rel.option?.onUpdate !== undefined,
@@ -112,6 +117,7 @@ export function describeSynchronizeGaps(
       entities,
       "removed or redefined indexes",
       "changed column defaults",
+      true,
     ),
     ...sqliteForeignKeyGap(entities, dialect),
   ];
@@ -124,8 +130,8 @@ export function describeSynchronizeGaps(
 /**
  * The one-line notice `migrate:generate` logs when it diffed an existing
  * table: what a generated migration leaves out. The same kinds as
- * {@link describeSynchronizeGaps}, but for indexes and defaults only what
- * the diff does not compare.
+ * {@link describeSynchronizeGaps}, but for indexes, defaults and foreign key
+ * actions only what the diff does not compare.
  */
 export function describeGenerateGaps(
   entities: ClazzType<unknown>[],
@@ -137,6 +143,8 @@ export function describeGenerateGaps(
       GENERATE_INDEX_GAPS,
       // SQLite cannot change a column's default without recreating the table.
       dialect === "sqlite" ? "changed column defaults" : "removed column defaults",
+      // SQLite cannot add a constraint to an existing table either.
+      dialect === "sqlite",
     ),
     ...sqliteForeignKeyGap(entities, dialect),
   ];
