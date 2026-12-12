@@ -1329,9 +1329,8 @@ export class SchemaDiff {
     return indexes;
   }
 
-  /** The names of the foreign key constraints on a table (not SQLite). */
   /**
-   * The foreign key constraints on a table, with their actions and their
+   * The foreign key constraints on a table (not SQLite), with their actions and their
    * definition as `FOREIGN KEY (…) REFERENCES … ON DELETE … ON UPDATE …`.
    * PostgreSQL prints the definition itself; on MySQL it is put together
    * from the catalog.
