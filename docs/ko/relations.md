@@ -381,7 +381,7 @@ ALTER TABLE "cat"
 
 이 옵션은 `@ManyToOne`과 `@OneToOne` 모두에서 동작합니다. 목록에 없는 값을 쓰면 `synchronize`가 시작할 때 DDL을 실행하기 전에 에러를 던집니다. 참조 동작 값은 SQL 문에 그대로 들어가기 때문입니다.
 
-참조 동작은 제약 조건의 일부입니다. 그래서 제약 조건을 생성할 때 적용됩니다. `synchronize`나 생성된 마이그레이션이 테이블을 생성하거나 관계를 추가할 때가 그렇습니다. 제약 조건이 이미 있는 관계에서 `onDelete`나 `onUpdate`를 바꾸면 `synchronize`는 제약 조건을 그대로 둡니다. 반면 `migrate:generate`는 PostgreSQL과 MySQL / MariaDB에서 제약 조건을 삭제하고 새 참조 동작으로 다시 추가하는 마이그레이션을 작성합니다. 자세한 내용은 [Schema Diff가 비교하지 않는 항목](./migrations.md#schema-diff가-비교하지-않는-항목)을 참고하세요. 마이그레이션을 직접 작성하면 다음과 같습니다.
+참조 동작은 제약 조건의 일부입니다. 그래서 제약 조건을 생성할 때 적용됩니다. `synchronize`나 생성된 마이그레이션이 테이블을 생성하거나 관계를 추가할 때가 그렇습니다. 제약 조건이 이미 있는 관계에서 `onDelete`나 `onUpdate`를 바꾸면 `synchronize`는 제약 조건을 그대로 둡니다. 반면 `migrate:generate`는 PostgreSQL과 MySQL / MariaDB에서 제약 조건을 삭제하고 새 참조 동작으로 다시 추가하는 마이그레이션을 작성합니다. SQLite에서는 테이블을 다시 생성하는 마이그레이션을 작성합니다. 자세한 내용은 [Schema Diff가 비교하지 않는 항목](./migrations.md#schema-diff가-비교하지-않는-항목)을 참고하세요. 마이그레이션을 직접 작성하면 다음과 같습니다.
 
 ```sql
 -- PostgreSQL (MySQL: DROP FOREIGN KEY `fk_cat_owner_id_a1b2c3d4`)
@@ -410,7 +410,7 @@ external!: ExternalEntity;
 
 SQLite는 `ALTER TABLE ... ADD FOREIGN KEY`를 지원하지 않습니다. 그래서 SQLite에서는 스키마 동기화가 외래 키 제약 조건을 `CREATE TABLE` 문에 직접 넣습니다. `@ManyToMany` 조인 테이블과 TPT 상속에서 자식 테이블이 루트 테이블을 가리키는 외래 키도 마찬가지입니다. 이 방식에는 두 가지 결과가 따릅니다.
 
-- 외래 키 제약 조건은 테이블을 생성할 때만 함께 만들어집니다. 테이블이 이미 있는 엔티티에 관계를 추가하면 조인 컬럼은 생기지만 데이터베이스 수준의 제약 조건은 생기지 않습니다. 제약 조건을 강제해야 하면 테이블을 다시 생성하거나 마이그레이션을 쓰세요.
+- 외래 키 제약 조건은 테이블을 생성할 때만 함께 만들어집니다. 테이블이 이미 있는 엔티티에 관계를 추가하면 `synchronize`는 조인 컬럼만 추가합니다. 데이터베이스 수준의 제약 조건은 생기지 않습니다. `migrate:generate`는 제약 조건을 포함해 테이블을 다시 생성하는 마이그레이션을 작성합니다([SQLite 테이블 재생성](./migrations.md#sqlite-테이블-재생성) 참고).
 - SQLite는 연결에서 `PRAGMA foreign_keys = ON`을 실행해야만 외래 키 제약 조건을 강제합니다. 제약 조건 선언은 이 설정과 관계없이 DDL에 들어갑니다.
 
 ### ESM에서의 상호 참조 (`Relation<T>`)

@@ -6,6 +6,7 @@ import { sqlStringLiteral } from "../../utils/escapeSqlLiteral";
 import type { DefaultValue } from "../../introspection/SchemaIR";
 import { parsePostgresDefault } from "../../introspection/catalog/postgres";
 import { mysqlTypes, parseMySqlDefault } from "../../introspection/catalog/mysql";
+import { parseSqliteDefault } from "../../introspection/catalog/sqlite";
 
 /**
  * A column default as the catalog reports it, read with the parsers
@@ -57,6 +58,16 @@ export function readMySqlDefault(
   );
   if (!value || value.kind === "null") return { value };
   return { value, raw: raw!, sql: mySqlDefaultSql(value) };
+}
+
+/**
+ * Reads a SQLite `PRAGMA table_xinfo` `dflt_value`, the default's SQL as
+ * the CREATE TABLE statement wrote it.
+ */
+export function readSqliteDefault(raw: string | null | undefined): CatalogDefault {
+  const value = parseSqliteDefault(raw);
+  if (!value || value.kind === "null") return { value };
+  return { value, raw: raw!, sql: raw!.trim() };
 }
 
 function mySqlDefaultSql(value: DefaultValue): string | undefined {

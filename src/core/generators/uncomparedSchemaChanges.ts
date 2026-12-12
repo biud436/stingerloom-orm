@@ -130,24 +130,23 @@ export function describeSynchronizeGaps(
 /**
  * The one-line notice `migrate:generate` logs when it diffed an existing
  * table: what a generated migration leaves out. The same kinds as
- * {@link describeSynchronizeGaps}, but for indexes, defaults and foreign key
- * actions only what the diff does not compare.
+ * {@link describeSynchronizeGaps}, but for indexes, defaults and foreign
+ * keys only what the diff does not compare. A SQLite table is recreated for
+ * the changes it cannot make in place, so the kinds are the same on every
+ * dialect.
+ *
+ * @param _dialect The dialect the migration is generated for.
  */
 export function describeGenerateGaps(
   entities: ClazzType<unknown>[],
-  dialect: SchemaDialect,
+  _dialect: SchemaDialect,
 ): string {
-  const kinds = [
-    ...uncomparedKinds(
-      entities,
-      GENERATE_INDEX_GAPS,
-      // SQLite cannot change a column's default without recreating the table.
-      dialect === "sqlite" ? "changed column defaults" : "removed column defaults",
-      // SQLite cannot add a constraint to an existing table either.
-      dialect === "sqlite",
-    ),
-    ...sqliteForeignKeyGap(entities, dialect),
-  ];
+  const kinds = uncomparedKinds(
+    entities,
+    GENERATE_INDEX_GAPS,
+    "removed column defaults",
+    false,
+  );
   return (
     `migrate:generate does not write these for existing tables: ${kinds.join(", ")}. ` +
     `Add them to the migration by hand (see ${UNCOMPARED_CHANGES_DOC}).`

@@ -356,6 +356,7 @@ export class MigrationCli {
       detectIndexes: true,
       detectForeignKeys: true,
       detectDefaults: true,
+      detectTableRebuilds: true,
       namingStrategy: this.options.namingStrategy,
     });
 

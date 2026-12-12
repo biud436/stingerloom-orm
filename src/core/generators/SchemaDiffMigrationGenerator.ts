@@ -9,6 +9,8 @@ import {
   IndexDropChange,
   ColumnDefaultChange,
   ForeignKeyActionChange,
+  TableRebuild,
+  sqliteForeignKeyClause,
   withDeclaredSize,
 } from "./SchemaDiff";
 import {
@@ -120,6 +122,14 @@ export class SchemaDiffMigrationGenerator {
       `import { Migration, MigrationContext } from "@stingerloom/orm";`,
       ``,
       `export class ${className} extends Migration {`,
+      ...(this.splitRebuilds(diff, dialect).rebuilds.length > 0
+        ? [
+            `  // SQLite recreates a table with foreign keys off, and turns them off`,
+            `  // only outside a transaction, so this migration opens its own.`,
+            `  readonly transaction = false;`,
+            ``,
+          ]
+        : []),
       `  async up({ query }: MigrationContext): Promise<void> {`,
       ...upStatements.map((s) => `    ${s}`),
       `  }`,
@@ -197,6 +207,309 @@ export class SchemaDiffMigrationGenerator {
       (change) =>
         `ALTER TABLE ${this.escapeTable(change.tableName, change.schema, dialect)} DROP COLUMN ${this.escapeId(change.column.name, dialect)}`,
     );
+  }
+
+  /**
+   * SQLite: the diff without the changes of the tables it recreates
+   * (`rebuildTables`), since each rebuild makes all of its table's changes,
+   * and the rebuilds themselves. Other dialects get the diff as it is.
+   */
+  private splitRebuilds(
+    diff: SchemaDiffResult,
+    dialect: SchemaDialect,
+  ): { diff: SchemaDiffResult; rebuilds: TableRebuild[] } {
+    const rebuilds = dialect === "sqlite" ? (diff.rebuildTables ?? []) : [];
+    if (rebuilds.length === 0) return { diff, rebuilds };
+    const rebuilt = new Set(rebuilds.map((rebuild) => rebuild.tableName));
+    const rest = <T extends { tableName: string }>(changes: T[] | undefined) =>
+      changes?.filter((change) => !rebuilt.has(change.tableName));
+    return {
+      rebuilds,
+      diff: {
+        ...diff,
+        addColumns: rest(diff.addColumns)!,
+        alterColumns: rest(diff.alterColumns)!,
+        renamedColumns: rest(diff.renamedColumns),
+        addComputedColumns: rest(diff.addComputedColumns),
+        alterDefaults: rest(diff.alterDefaults),
+        addIndexes: rest(diff.addIndexes),
+        dropIndexes: rest(diff.dropIndexes),
+        addForeignKeys: rest(diff.addForeignKeys),
+        alterForeignKeys: rest(diff.alterForeignKeys),
+      },
+    };
+  }
+
+  /**
+   * SQLite: the statements that recreate the tables of `rebuilds`, the way
+   * SQLite's documentation describes: create the new table under another
+   * name, copy the rows, drop the old table, rename the new one, then create
+   * its indexes and triggers again. Views are dropped around them, since
+   * SQLite cannot rename a table while a view refers to its name.
+   *
+   * up() builds each table as its entity declares it. Columns the entity
+   * does not declare, foreign keys it does not declare and UNIQUE
+   * constraints come along as the database had them. down() builds the
+   * table from the CREATE TABLE statement the database had.
+   */
+  private rebuildSql(
+    diff: SchemaDiffResult,
+    rebuilds: TableRebuild[],
+    direction: "up" | "down",
+  ): string[] {
+    if (rebuilds.length === 0) return [];
+    const views = diff.rebuildViews ?? [];
+    const ordered = direction === "up" ? rebuilds : [...rebuilds].reverse();
+    return [
+      ...[...views].reverse().map((view) => `DROP VIEW IF EXISTS ${sqliteId(view.name)}`),
+      ...ordered.flatMap((rebuild) =>
+        direction === "up"
+          ? this.rebuildUpSql(rebuild, diff)
+          : this.rebuildDownSql(rebuild, diff),
+      ),
+      ...views.map((view) => view.definition),
+    ];
+  }
+
+  /** {@link rebuildSql} as migration statements, each table with a comment. */
+  private rebuildStatements(
+    diff: SchemaDiffResult,
+    rebuilds: TableRebuild[],
+    direction: "up" | "down",
+  ): string[] {
+    if (rebuilds.length === 0) return [];
+    const stmts: string[] = [];
+    if (direction === "up") {
+      for (const rebuild of rebuilds) {
+        stmts.push(
+          `// ${rebuild.tableName}: recreated, since SQLite cannot change a column's type, nullability or default, or a foreign key, in place`,
+        );
+        if (/\b(CHECK|COLLATE)\b/i.test(rebuild.definition)) {
+          stmts.push(
+            `// ${rebuild.tableName}: the new table has no CHECK constraint or COLLATE clause the old one had. Add them to its CREATE TABLE below.`,
+          );
+        }
+      }
+    }
+    for (const sqlStr of this.rebuildSql(diff, rebuilds, direction)) {
+      stmts.push(this.wrapSqlInQuery(sqlStr));
+    }
+    return stmts;
+  }
+
+  /** up(): `rebuild`'s table, recreated as its entity declares it. */
+  private rebuildUpSql(rebuild: TableRebuild, diff: SchemaDiffResult): string[] {
+    const sg = this.schemaGenerator("sqlite");
+    const { entity, tableName } = rebuild;
+    const same = (a: string) => (b: string) => a.toLowerCase() === b.toLowerCase();
+    const renames = (diff.renamedColumns ?? []).filter(
+      (rename) => rename.tableName === tableName,
+    );
+    const computed = sg.computedColumnNames(entity);
+    const declared = sg.columnNames(entity);
+    const isDeclared = (name: string) =>
+      [...declared, ...computed].some(same(name)) ||
+      renames.some((rename) => same(rename.oldColumnName)(name));
+    const kept = rebuild.columns.filter((column) => !isDeclared(column.name));
+    for (const column of kept) {
+      if (column.hidden === 2 || column.hidden === 3 || column.primaryKey > 0) {
+        throw new OrmError(
+          OrmErrorCode.UNSUPPORTED_OPERATION,
+          `Cannot recreate the SQLite table "${tableName}": ${entity.name} does not declare its ${column.primaryKey > 0 ? "primary key" : "generated"} column "${column.name}"`,
+          `Declare the column on ${entity.name}, or write the migration that recreates "${tableName}" by hand.`,
+        );
+      }
+    }
+    const foreignKeys = sg.declaredForeignKeys(entity);
+    const keptForeignKeys = rebuild.foreignKeys.filter(
+      (fk) =>
+        !foreignKeys.some(
+          (declaredKey) =>
+            fk.columns.length === 1 &&
+            same(fk.columns[0])(declaredKey.column) &&
+            same(fk.referencedTable)(declaredKey.referencedTable),
+        ),
+    );
+    const temporary = rebuildName(tableName);
+    const create = sg.generateSqliteRebuildDDL(
+      entity,
+      temporary,
+      kept.map(
+        (column) =>
+          `${sqliteId(column.name)}${column.type ? ` ${column.type}` : ""}${column.notNull ? " NOT NULL" : ""}${column.defaultValue !== null ? ` DEFAULT ${column.defaultValue}` : ""}`,
+      ),
+      [
+        ...keptForeignKeys.map(sqliteForeignKeyClause),
+        ...rebuild.uniqueConstraints.map(
+          (columns) => `UNIQUE (${columns.map(sqliteId).join(", ")})`,
+        ),
+      ],
+    );
+
+    // Each declared column takes the column it was, under its old name when
+    // renamed; a column this migration adds takes its default.
+    const copied: Array<[string, string]> = [];
+    for (const name of declared) {
+      const from =
+        renames.find((rename) => same(rename.newColumnName)(name))?.oldColumnName ?? name;
+      const source = rebuild.columns.find((column) => same(column.name)(from));
+      if (source) copied.push([name, source.name]);
+    }
+    for (const column of kept) copied.push([column.name, column.name]);
+
+    // Indexes: the entity's, then the others, except those the diff drops.
+    const ownIndexes = sg.generateIndexDefs(entity);
+    const dropped = (diff.dropIndexes ?? []).filter((change) => change.tableName === tableName);
+    const otherIndexes = rebuild.indexes
+      .filter(
+        (index) =>
+          !ownIndexes.some((own) => same(own.name)(index.name)) &&
+          !dropped.some((change) => same(change.indexName)(index.name)),
+      )
+      .map((index) => {
+        const touched = index.columns?.some((column) =>
+          renames.some((rename) => same(rename.oldColumnName)(column)),
+        );
+        if (!touched || /\bWHERE\b/i.test(index.definition)) return index.definition;
+        const unique = /^\s*CREATE\s+UNIQUE\b/i.test(index.definition) ? "UNIQUE " : "";
+        const columns = index.columns!.map(
+          (column) =>
+            renames.find((rename) => same(rename.oldColumnName)(column))?.newColumnName ?? column,
+        );
+        return `CREATE ${unique}INDEX ${sqliteId(index.name)} ON ${sqliteId(tableName)} (${columns.map(sqliteId).join(", ")})`;
+      });
+
+    return [
+      create,
+      ...this.copyRowsSql(temporary, tableName, copied, /\bAUTOINCREMENT\b/i.test(create)),
+      ...ownIndexes.map((index) => index.ddl),
+      ...otherIndexes,
+      ...rebuild.triggers.map((trigger) => trigger.definition),
+    ];
+  }
+
+  /** down(): `rebuild`'s table, recreated from the statement it had. */
+  private rebuildDownSql(rebuild: TableRebuild, diff: SchemaDiffResult): string[] {
+    const sg = this.schemaGenerator("sqlite");
+    const { entity, tableName } = rebuild;
+    const same = (a: string) => (b: string) => a.toLowerCase() === b.toLowerCase();
+    const renames = (diff.renamedColumns ?? []).filter(
+      (rename) => rename.tableName === tableName,
+    );
+    const computed = sg.computedColumnNames(entity);
+    // The columns up() left: the declared ones and those it kept.
+    const present = [
+      ...sg.columnNames(entity),
+      ...rebuild.columns
+        .map((column) => column.name)
+        .filter(
+          (name) =>
+            !sg.columnNames(entity).some(same(name)) &&
+            !computed.some(same(name)) &&
+            !renames.some((rename) => same(rename.oldColumnName)(name)),
+        ),
+    ];
+    const copied: Array<[string, string]> = [];
+    for (const column of rebuild.columns) {
+      if (column.hidden === 2 || column.hidden === 3) continue;
+      const from =
+        renames.find((rename) => same(rename.oldColumnName)(column.name))?.newColumnName ??
+        column.name;
+      const source = present.find(same(from));
+      if (source) copied.push([column.name, source]);
+    }
+    const temporary = rebuildName(tableName);
+    return [
+      renameCreateTable(rebuild.definition, tableName, temporary),
+      ...this.copyRowsSql(
+        temporary,
+        tableName,
+        copied,
+        /\bAUTOINCREMENT\b/i.test(rebuild.definition),
+      ),
+      ...rebuild.indexes.map((index) => index.definition),
+      ...rebuild.triggers.map((trigger) => trigger.definition),
+    ];
+  }
+
+  /**
+   * Copies the rows of `table` into `temporary`, `[to, from]` column by
+   * column, then puts `temporary` in its place. With AUTOINCREMENT, the
+   * table's sequence comes along, so a deleted row's id is not handed out
+   * again.
+   */
+  private copyRowsSql(
+    temporary: string,
+    table: string,
+    copied: Array<[string, string]>,
+    autoIncrement: boolean,
+  ): string[] {
+    const into = copied.map(([to]) => sqliteId(to)).join(", ");
+    const from = copied.map(([, source]) => sqliteId(source)).join(", ");
+    const literal = (name: string) => `'${name.replace(/'/g, "''")}'`;
+    return [
+      ...(copied.length > 0
+        ? [`INSERT INTO ${sqliteId(temporary)} (${into}) SELECT ${from} FROM ${sqliteId(table)}`]
+        : []),
+      ...(autoIncrement
+        ? [
+            `DELETE FROM sqlite_sequence WHERE name = ${literal(temporary)}`,
+            `INSERT INTO sqlite_sequence (name, seq) SELECT ${literal(temporary)}, seq FROM sqlite_sequence WHERE name = ${literal(table)}`,
+          ]
+        : []),
+      `DROP TABLE ${sqliteId(table)}`,
+      `ALTER TABLE ${sqliteId(temporary)} RENAME TO ${sqliteId(table)}`,
+    ];
+  }
+
+  /**
+   * SQLite: `sqls` in a transaction of the migration's own, with foreign
+   * keys off, as a migration that recreates a table needs them; SQLite turns
+   * them off only outside a transaction. `PRAGMA foreign_key_check` finds any
+   * row the change left pointing at no row before the commit.
+   */
+  private inOwnTransaction(sqls: string[], rebuilds: TableRebuild[]): string[] {
+    if (rebuilds.length === 0) return sqls;
+    return [
+      "PRAGMA foreign_keys = OFF",
+      "BEGIN",
+      ...sqls,
+      "PRAGMA foreign_key_check",
+      "COMMIT",
+      "PRAGMA foreign_keys = ON",
+    ];
+  }
+
+  /**
+   * {@link inOwnTransaction} as migration code: it rolls back on an error,
+   * fails on a row `PRAGMA foreign_key_check` reports, and puts foreign keys
+   * back the way they were.
+   */
+  private inOwnTransactionStatements(
+    stmts: string[],
+    rebuilds: TableRebuild[],
+  ): string[] {
+    if (rebuilds.length === 0) return stmts;
+    return [
+      "const [{ foreign_keys: foreignKeys }] = await query(`PRAGMA foreign_keys`);",
+      "await query(`PRAGMA foreign_keys = OFF`);",
+      "try {",
+      "  await query(`BEGIN`);",
+      "  try {",
+      ...stmts.map((stmt) => `    ${stmt}`),
+      "    const violations = await query(`PRAGMA foreign_key_check`);",
+      "    if (violations.length > 0) {",
+      "      throw new Error(`Rows point at no row through a foreign key: ${JSON.stringify(violations)}`);",
+      "    }",
+      "    await query(`COMMIT`);",
+      "  } catch (error) {",
+      "    await query(`ROLLBACK`);",
+      "    throw error;",
+      "  }",
+      "} finally {",
+      "  await query(`PRAGMA foreign_keys = ${foreignKeys}`);",
+      "}",
+    ];
   }
 
   private schemaGenerator(dialect: SchemaDialect): SchemaGenerator {
@@ -450,9 +763,10 @@ export class SchemaDiffMigrationGenerator {
   }
 
   private buildUpSql(
-    diff: SchemaDiffResult,
+    input: SchemaDiffResult,
     dialect: SchemaDialect,
   ): string[] {
+    const { diff, rebuilds } = this.splitRebuilds(input, dialect);
     this.assertAlterColumnsSupported(diff, dialect);
     const sqls: string[] = [];
 
@@ -476,6 +790,9 @@ export class SchemaDiffMigrationGenerator {
     for (const col of diff.alterColumns) {
       sqls.push(...this.alterColumnUpSql(col, dialect));
     }
+
+    // SQLite: tables recreated with all of their changes
+    sqls.push(...this.rebuildSql(input, rebuilds, "up"));
 
     // Column defaults, once the columns have their new types
     for (const change of diff.alterDefaults ?? []) {
@@ -507,7 +824,7 @@ export class SchemaDiffMigrationGenerator {
       sqls.push(`DROP TABLE IF EXISTS ${this.escapeId(table, dialect)}`);
     }
 
-    return sqls;
+    return this.inOwnTransaction(sqls, rebuilds);
   }
 
   /**
@@ -523,9 +840,10 @@ export class SchemaDiffMigrationGenerator {
   }
 
   private buildDownSql(
-    diff: SchemaDiffResult,
+    input: SchemaDiffResult,
     dialect: SchemaDialect,
   ): string[] {
+    const { diff, rebuilds } = this.splitRebuilds(input, dialect);
     const sqls: string[] = [];
 
     // Reverse of the indexes and foreign keys added to existing tables, first:
@@ -546,6 +864,9 @@ export class SchemaDiffMigrationGenerator {
     for (const col of diff.alterColumns) {
       sqls.push(...this.alterColumnDownSql(col, dialect));
     }
+
+    // SQLite: tables recreated as they were
+    sqls.push(...this.rebuildSql(input, rebuilds, "down"));
 
     // Previous column defaults, once the columns have their old types
     for (const change of diff.alterDefaults ?? []) {
@@ -582,7 +903,7 @@ export class SchemaDiffMigrationGenerator {
       sqls.push(...this.buildEnumDownSql(ec, dialect));
     }
 
-    return sqls;
+    return this.inOwnTransaction(sqls, rebuilds);
   }
 
   // ─────────────────────────────────────────────────
@@ -590,9 +911,10 @@ export class SchemaDiffMigrationGenerator {
   // ─────────────────────────────────────────────────
 
   private buildUpStatements(
-    diff: SchemaDiffResult,
+    input: SchemaDiffResult,
     dialect: SchemaDialect,
   ): string[] {
+    const { diff, rebuilds } = this.splitRebuilds(input, dialect);
     this.assertAlterColumnsSupported(diff, dialect);
     const stmts: string[] = [];
 
@@ -624,6 +946,9 @@ export class SchemaDiffMigrationGenerator {
         stmts.push(this.wrapSqlInQuery(s));
       }
     }
+
+    // SQLite: tables recreated with all of their changes
+    stmts.push(...this.rebuildStatements(input, rebuilds, "up"));
 
     // Column defaults, once the columns have their new types
     for (const change of diff.alterDefaults ?? []) {
@@ -713,13 +1038,14 @@ export class SchemaDiffMigrationGenerator {
       stmts.push("// No changes detected");
     }
 
-    return stmts;
+    return this.inOwnTransactionStatements(stmts, rebuilds);
   }
 
   private buildDownStatements(
-    diff: SchemaDiffResult,
+    input: SchemaDiffResult,
     dialect: SchemaDialect,
   ): string[] {
+    const { diff, rebuilds } = this.splitRebuilds(input, dialect);
     const stmts: string[] = [];
 
     // Reverse of the indexes and foreign keys added to existing tables
@@ -747,6 +1073,9 @@ export class SchemaDiffMigrationGenerator {
         stmts.push(this.wrapSqlInQuery(s));
       }
     }
+
+    // SQLite: tables recreated as they were
+    stmts.push(...this.rebuildStatements(input, rebuilds, "down"));
 
     // Previous column defaults, once the columns have their old types
     for (const change of diff.alterDefaults ?? []) {
@@ -802,7 +1131,7 @@ export class SchemaDiffMigrationGenerator {
       stmts.push("// No changes to revert");
     }
 
-    return stmts;
+    return this.inOwnTransactionStatements(stmts, rebuilds);
   }
 
   // ─────────────────────────────────────────────────
@@ -1283,4 +1612,32 @@ export class SchemaDiffMigrationGenerator {
     );
     return foreignKeys.map((fk) => fk.referencedTable);
   }
+}
+
+/** A SQLite identifier, double-quoted. */
+function sqliteId(name: string): string {
+  return `"${name.replace(/"/g, '""')}"`;
+}
+
+/** The name a table is built under while a migration recreates it. */
+function rebuildName(table: string): string {
+  return `__stingerloom_rebuild_${table}`;
+}
+
+/**
+ * `definition`, a CREATE TABLE statement for `table`, creating `temporary`
+ * instead.
+ */
+function renameCreateTable(definition: string, table: string, temporary: string): string {
+  const head =
+    /^\s*CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?("(?:[^"]|"")*"|`(?:[^`]|``)*`|\[[^\]]*\]|[^\s(]+)\s*\(/i;
+  const match = head.exec(definition);
+  if (!match) {
+    throw new OrmError(
+      OrmErrorCode.SCHEMA_ERROR,
+      `Cannot read the CREATE TABLE statement of the SQLite table "${table}"`,
+      `down() recreates the table from it. Write that part of the migration by hand.`,
+    );
+  }
+  return `CREATE TABLE ${sqliteId(temporary)} (${definition.slice(match[0].length)}`;
 }

@@ -600,7 +600,7 @@ await generator.save(content, "./migrations");
 ```
 
 ::: warning SQLite column changes
-SQLite cannot `ALTER` a column's type or nullability. When the diff contains such a change and the dialect is `"sqlite"`, both `generate()` and `dryRun()` throw `ORM_UNSUPPORTED_OPERATION` listing the affected columns instead of emitting a migration that silently skips them. Write a manual migration that recreates the table: create a new table with the desired schema, copy the data over, drop the old table, then rename the new one.
+SQLite cannot `ALTER` a column's type, nullability or default, or add or change a foreign key. With `detectTableRebuilds`, which `migrate:generate` turns on, the diff lists each table that needs such a change in `rebuildTables`, and the generator recreates it (see [Recreating a SQLite Table](#recreating-a-sqlite-table)). A diff that has such a change but no `rebuildTables` entry for its table makes `generate()` and `dryRun()` throw `ORM_UNSUPPORTED_OPERATION` listing the affected columns, instead of emitting a migration that silently skips them.
 :::
 
 ### Example: Adding a Column
@@ -802,22 +802,70 @@ ALTER TABLE `users` MODIFY COLUMN `role` ENUM('admin','user','moderator') NOT NU
 
 The order of the values counts too: it is the order `ORDER BY` sorts the column in, so a reordered list is applied as well. Removing a value narrows the column. Rows that hold the removed value make the statement fail in strict SQL mode, and without strict mode they are set to `''`. `synchronize.failOnDestructiveChange` refuses such a change, and `"safe"` mode skips it like every other ALTER. The generated `down()` restores the previous list.
 
+### Recreating a SQLite Table
+
+SQLite's `ALTER TABLE` cannot change a column's type, nullability or default, and cannot add a foreign key to a table or change one. For a table that needs such a change, `migrate:generate` writes a migration that recreates the table, the way [SQLite's documentation](https://www.sqlite.org/lang_altertable.html#otheralter) describes:
+
+1. Create the new table, as the entity declares it, under a temporary name.
+2. Copy the rows column by column. A renamed column is copied from its old name, and a column the migration adds takes its default.
+3. Drop the old table, and give the new one its name.
+4. Create the table's indexes and triggers again.
+
+The rebuild makes every other change the migration has for that table too, such as added columns and new indexes.
+
+What the table has and the entity does not declare comes along: columns, with their type, NOT NULL and default; foreign keys; UNIQUE constraints; indexes and triggers. Views are dropped before the tables are recreated and created again after, because SQLite cannot rename a table while a view refers to it. A CHECK constraint or COLLATE clause written by hand into the table definition does not come along. The migration file says so in a comment, so you can add it to the new CREATE TABLE.
+
+The tables that reference the recreated table need foreign keys off: with them on, dropping the old table runs their `ON DELETE` actions, and a `CASCADE` deletes their rows. SQLite turns foreign keys off only outside a transaction, so the generated migration sets `transaction = false` and opens its own:
+
+```typescript
+export class AutoMigration_1797075309436 extends Migration {
+  readonly transaction = false;
+
+  async up({ query }: MigrationContext): Promise<void> {
+    const [{ foreign_keys: foreignKeys }] = await query(`PRAGMA foreign_keys`);
+    await query(`PRAGMA foreign_keys = OFF`);
+    try {
+      await query(`BEGIN`);
+      try {
+        // ... the statements that recreate the tables
+        const violations = await query(`PRAGMA foreign_key_check`);
+        if (violations.length > 0) {
+          throw new Error(`Rows point at no row through a foreign key: ${JSON.stringify(violations)}`);
+        }
+        await query(`COMMIT`);
+      } catch (error) {
+        await query(`ROLLBACK`);
+        throw error;
+      }
+    } finally {
+      await query(`PRAGMA foreign_keys = ${foreignKeys}`);
+    }
+  }
+}
+```
+
+The whole migration rolls back when a row does not fit the new table, such as a NULL in a column that becomes NOT NULL. It also rolls back when `PRAGMA foreign_key_check` finds a row whose foreign key points at no row. That check covers the whole database, so a row that already pointed at nothing before the migration fails it too. The runner writes the migration's row in `__migrations` after the commit (see [Running a Migration Outside a Transaction](#running-a-migration-outside-a-transaction)).
+
+The generated `down()` recreates the table from the CREATE TABLE statement the database had, with the indexes and triggers it had.
+
+`synchronize` does not recreate tables. It skips these changes with a warning.
+
 ### What the Schema Diff Does Not Compare
 
 A table that does not exist yet is created in full, by `synchronize` and by a generated migration alike: its columns, the foreign key column of every relation, its indexes and foreign key constraints, and the join tables of its `@ManyToMany` relations. The generated `down()` drops the same things in reverse.
 
-On a table that already exists, the diff compares columns: their presence, type, length, precision and nullability, plus renames, generated columns and enum values. Both also create the indexes and foreign key constraints an entity adds. `migrate:generate` also drops the indexes an entity removed or redefined, sets the column defaults an entity changed, and replaces the foreign key constraints whose `onDelete` / `onUpdate` an entity changed. Everything else in the table below stays as it is in the database. Both were measured on PostgreSQL, MariaDB and SQLite:
+On a table that already exists, the diff compares columns: their presence, type, length, precision and nullability, plus renames, generated columns and enum values. Both also create the indexes and foreign key constraints an entity adds. `migrate:generate` also drops the indexes an entity removed or redefined, sets the column defaults an entity changed, and replaces the foreign key constraints whose `onDelete` / `onUpdate` an entity changed. On SQLite it recreates a table for the changes SQLite cannot make in place (see [Recreating a SQLite Table](#recreating-a-sqlite-table)). Everything else in the table below stays as it is in the database. Both were measured on PostgreSQL, MariaDB and SQLite:
 
 | Change to an existing table | `synchronize` | `migrate:generate` |
 |-----------------------------|---------------|--------------------|
-| Column added or dropped, or its type, length or nullability changed | Applied (as the mode allows) | Generated |
+| Column added or dropped, or its type, length or nullability changed | Applied (as the mode allows) | Generated -- on SQLite, a type or nullability change recreates the table |
 | Column renamed (`renamedFrom`, or a matching name) | Applied | Generated |
 | `@ComputedColumn` added | Applied | Generated |
 | PostgreSQL enum value added | Applied | Generated |
 | MySQL / MariaDB `ENUM` values added, removed or reordered | Applied (as the mode allows) | Generated |
 | `@Index`, `@UniqueIndex`, class-level `@Index([...])` or `@FullTextIndex` added | Created | Generated |
 | `@JsonIndex` added (PostgreSQL) | Created | Generated |
-| Relation added (`@ManyToOne`, owning `@OneToOne`) | Column and constraint created, and an owning `@OneToOne`'s unique index -- SQLite: column and index only, it cannot add a constraint to an existing table | Generated, the same as `synchronize` |
+| Relation added (`@ManyToOne`, owning `@OneToOne`) | Column and constraint created, and an owning `@OneToOne`'s unique index -- SQLite: column and index only, it cannot add a constraint to an existing table | Generated, constraint included -- on SQLite the table is recreated for it |
 | `@ManyToMany` added (the join table does not exist) | Join table created | Generated |
 | Relation removed | Column dropped on PostgreSQL; on MySQL / MariaDB and SQLite the drop fails with a warning, because the constraint still uses the column | `DROP COLUMN` written commented out |
 | Index or unique index removed from the entity | **Left in place** | `DROP INDEX` generated when the naming strategy named it; an index named by hand is left alone |
@@ -825,9 +873,9 @@ On a table that already exists, the diff compares columns: their presence, type,
 | Unique index columns changed, name generated | New index created; **the old one stays and is still enforced** | New index generated, the old one dropped |
 | Expression index (PostgreSQL full-text, `@JsonIndex`, `@Index([], { expression })`) removed or redefined | Not compared | Not compared |
 | An index's `where`, `using` or `include` changed | Not compared | Not compared |
-| Column `default` declared or changed, `default: null` included | Not compared | Generated on PostgreSQL and MySQL / MariaDB; not compared on SQLite |
+| Column `default` declared or changed, `default: null` included | Not compared | Generated -- on SQLite the table is recreated |
 | Column `default` removed from the entity | Left in place | Left in place |
-| Relation `onDelete` / `onUpdate` changed | Not compared | Constraint dropped and added again on PostgreSQL and MySQL / MariaDB; not compared on SQLite |
+| Relation `onDelete` / `onUpdate` changed | Not compared | Constraint dropped and added again -- on SQLite the table is recreated |
 | `@ComputedColumn` expression changed | Not compared | Not compared |
 | Entity removed | Table kept | Table kept |
 
@@ -847,7 +895,7 @@ An index or a constraint counts as present when the table has one with the same 
 - `default: null` drops the column's default.
 - A column that declares no default is not compared. A default the database has without the entity declaring it stays.
 - Primary key and auto-increment columns are not compared.
-- SQLite cannot change a column's default without recreating the table, so a migration generated there leaves defaults as they are.
+- SQLite cannot change a column's default in place, so a migration generated there recreates the table.
 
 A server rewrites a default when it stores it: PostgreSQL adds a cast (`'draft'::character varying`) and MariaDB writes `CURRENT_TIMESTAMP` as `current_timestamp()`. The comparison reads a default the way the server stores it. A number matches in any spelling (`1.5`, `1.50`), a boolean matches `1` / `0`, a JSON string matches the same value with other spacing or key order, and an expression matches ignoring case, spaces, outer parentheses and the spellings `now()` / `CURRENT_TIMESTAMP` of the same function. If a server rewrites an expression into a form the comparison does not recognize, every generated migration sets that default again. Declare the expression the way the server reports it to stop that.
 
@@ -856,7 +904,7 @@ A server rewrites a default when it stores it: PostgreSQL adds a cast (`'draft':
 - A constraint with other actions is dropped and added again with the declared ones. The generated `down()` adds it back as the database had it.
 - A relation that declares no action means `NO ACTION`.
 - MySQL / MariaDB check `NO ACTION` and `RESTRICT` the same way, and MariaDB reports a constraint created without actions as `RESTRICT`, so there the two count as one. PostgreSQL checks them at different times, so there they differ.
-- SQLite declares foreign keys only in CREATE TABLE, so a migration generated there leaves them as they are.
+- SQLite declares foreign keys only in CREATE TABLE, so a migration generated there recreates the table.
 
 On MySQL / MariaDB, a foreign key constraint needs an index on its column, and the server makes one when the table has none. If a generated migration adds an index that leads with the column of a constraint the table already had, say an index on `(author_id, created_at)` where `author_id` has a foreign key, the server uses that index for the constraint and refuses to drop it. The generated `down()` therefore takes the constraint off, drops the index and adds the constraint back, which gives it its own index again. When a generated migration drops an index such a constraint uses, `up()` does the same around the drop.
 

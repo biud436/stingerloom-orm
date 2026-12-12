@@ -429,8 +429,11 @@ export abstract class MigrationRunner {
             `${withoutFinalPeriod(error)}. The migration ran in a transaction, which this ` +
             "statement cannot run in; set `transaction = false` on it to run its statements one at a time";
         }
-      } else if (applied.length > 0 && !desynced) {
-        error = withoutFinalPeriod(error) + this.describeApplied(applied, outsideReason ?? "");
+      } else if (!desynced) {
+        const kept = keptStatements(applied);
+        if (kept.length > 0) {
+          error = withoutFinalPeriod(error) + this.describeApplied(kept, outsideReason ?? "");
+        }
       }
       this.logger.error(
         desynced
@@ -708,4 +711,33 @@ export abstract class MigrationRunner {
     if (result.rows && Array.isArray(result.rows)) return result.rows;
     return [];
   }
+}
+
+/**
+ * The statements of `applied` whose effect stayed. A migration outside the
+ * runner's transaction may open its own (a SQLite table rebuild does); what
+ * it ran between `BEGIN` and a `ROLLBACK` is left out.
+ */
+function keptStatements(applied: string[]): string[] {
+  const kept: string[] = [];
+  let open: string[] | undefined;
+  for (const statement of applied) {
+    const head = statement.trim().toUpperCase();
+    if (open === undefined) {
+      if (/^BEGIN\b/.test(head)) open = [statement];
+      else kept.push(statement);
+      continue;
+    }
+    if (/^ROLLBACK(\s+TRANSACTION)?\s*;?$/.test(head)) {
+      open = undefined;
+      continue;
+    }
+    open.push(statement);
+    if (/^(COMMIT|END)\b/.test(head)) {
+      kept.push(...open);
+      open = undefined;
+    }
+  }
+  if (open !== undefined) kept.push(...open);
+  return kept;
 }
