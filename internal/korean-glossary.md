@@ -115,7 +115,8 @@
 | allowlist | 허용 목록 | 화이트리스트 | |
 | topological sort | 위상 정렬 | | |
 | deep clone | 깊은 복사 | 딥 클론 | |
-| dirty tracking, dirty checking | 변경 추적 | 더티 트래킹, 더티 체킹 | |
+| dirty tracking, dirty checking | 변경 추적 | 더티 트래킹, 더티 체킹 | 원어를 붙일 때는 dirty checking으로 씁니다. 엔티티 상태를 말할 때는 dirty를 그대로 씁니다. |
+| Identity Map | Identity Map | 아이덴티티 맵, identity 캐시 | 쓰기 버퍼에서 같은 행을 다시 조회해도 같은 객체를 반환하게 하는 구조입니다. 영어 이름을 그대로 씁니다. |
 | set operation | 집합 연산 | | |
 | tracking table | 추적 테이블 | | 마이그레이션 실행 기록을 담는 테이블입니다. |
 | side effect | 부수 효과 | 부작용, 사이드 이펙트 | |

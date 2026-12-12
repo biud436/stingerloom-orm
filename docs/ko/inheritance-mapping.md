@@ -623,7 +623,7 @@ TPT 전략에서 루트 엔티티에 정의한 외래 키 컬럼은 루트 테�
 
 ## 쓰기 버퍼와 함께 사용하기
 
-쓰기 버퍼는 상속 엔티티를 별도 설정 없이 지원합니다. `find()`, `findOne()`, 변경 추적(dirty tracking) 모두 상속 계층에서 정상적으로 동작합니다.
+쓰기 버퍼는 상속 엔티티를 별도 설정 없이 지원합니다. `find()`, `findOne()`, 변경 추적(dirty checking) 모두 상속 계층에서 정상적으로 동작합니다.
 
 ```typescript
 em.extend(bufferPlugin());
@@ -827,5 +827,5 @@ Polymorphic query가 필요한가?
 
 - [엔티티](./entities.md): 엔티티와 컬럼 정의의 기초
 - [관계](./relations.md): @ManyToOne / @OneToMany 관계 설정
-- [쓰기 버퍼](./write-buffer.md): Unit of Work 패턴과 변경 추적(dirty tracking)
+- [쓰기 버퍼](./write-buffer.md): Unit of Work 패턴과 변경 추적(dirty checking)
 - [QueryBuilder](./query-builder.md): SelectQueryBuilder로 복잡한 쿼리 작성

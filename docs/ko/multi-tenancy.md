@@ -793,7 +793,7 @@ ORM은 SQL 내용을 읽지 않습니다. 그래서 `tenant_id`로 직접 거르
 
 ### 1차 캐시 격리
 
-이 전략에서는 쓰기 버퍼의 Identity Map이 캐시 키 앞에 현재 테넌트를 붙입니다. 그래서 테넌트 "acme"에서 `em.findByPK(Post, 1)`을 호출해도 테넌트 "globex"의 캐시된 행을 절대 반환하지 않습니다. `runUnscoped()` 안에서는 identity 캐시를 아예 건너뜁니다. 테넌트를 가로질러 읽을 때는 기본 키만으로는 행을 하나로 특정하지 못하기 때문입니다.
+이 전략에서는 쓰기 버퍼의 Identity Map이 캐시 키 앞에 현재 테넌트를 붙입니다. 그래서 테넌트 "acme"에서 `em.findByPK(Post, 1)`을 호출해도 테넌트 "globex"의 캐시된 행을 절대 반환하지 않습니다. `runUnscoped()` 안에서는 Identity Map을 아예 건너뜁니다. 테넌트를 가로질러 읽을 때는 기본 키만으로는 행을 하나로 특정하지 못하기 때문입니다.
 
 ### Stingerloom이 RLS를 지원하지 않는 이유
 

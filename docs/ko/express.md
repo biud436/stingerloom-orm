@@ -1049,7 +1049,7 @@ em.addSubscriber(new UserAuditSubscriber());
 
 ## 쓰기 버퍼 (Unit of Work)
 
-ORM은 기본적으로 쓰기를 즉시 실행합니다. `save()`를 호출하면 그 자리에서 SQL을 보냅니다. 쓰기 버퍼를 켜면 여기에 아이덴티티 맵과 변경 추적이 추가됩니다. 그러면 엔티티를 조회하고 평범한 객체처럼 수정한 뒤 한 번에 flush합니다.
+ORM은 기본적으로 쓰기를 즉시 실행합니다. `save()`를 호출하면 그 자리에서 SQL을 보냅니다. 쓰기 버퍼를 켜면 여기에 Identity Map과 변경 추적이 추가됩니다. 그러면 엔티티를 조회하고 평범한 객체처럼 수정한 뒤 한 번에 flush합니다.
 
 ```typescript
 import { bufferPlugin } from "@stingerloom/orm";
