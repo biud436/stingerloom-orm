@@ -105,7 +105,7 @@ const buf = em.buffer({ maxIdentityMapSize: 500 });
 
 ### 변경 추적: "변경된 것만 갱신"
 
-버퍼로 엔티티를 조회하면 그 시점의 모든 컬럼 값을 깊은 복사(deep clone)한 **스냅샷**(snapshot)을 만듭니다. `flush()` 시점에는 현재 상태와 스냅샷을 비교해서 실제로 변경된 컬럼만 담은 UPDATE를 생성합니다.
+버퍼로 엔티티를 조회하면 그 시점의 모든 컬럼 값을 깊은 복사(deep clone)한 **스냅샷**(snapshot)을 만듭니다. `flush()` 시점에는 현재 상태와 스냅샷을 비교해서 실제로 변경된 컬럼만 담은 UPDATE를 생성합니다. 이 비교를 **변경 추적**(dirty checking)이라고 합니다.
 
 ```typescript
 const buf = em.buffer();
@@ -306,7 +306,7 @@ INSERT INTO "user" ("name", "email") VALUES ($1, $2) RETURNING "id"
 -- MySQL: LAST_INSERT_ID() gives us the generated id
 ```
 
-인스턴스에 auto-increment 기본 키가 이미 있으면 `persist()`는 기존 엔티티로 판단합니다. 그리고 dirty checking을 하도록 `track()`에 위임합니다.
+인스턴스에 auto-increment 기본 키가 이미 있으면 `persist()`는 기존 엔티티로 판단합니다. 그리고 변경 추적은 `track()`에 위임합니다.
 
 애플리케이션이 정하는 키는 다릅니다. `@PrimaryColumn()` 키나 `@PrimaryGeneratedColumn("uuid")` 엔티티에 직접 넣은 uuid는 새 인스턴스에도 이미 들어 있습니다. 버퍼가 이미 추적하는 인스턴스가 아니면 `persist()`는 이 인스턴스를 큐에 넣습니다. 그리고 flush가 그 키의 행이 있는지 확인합니다. 행이 없으면 INSERT합니다. 행이 있으면 UPDATE하고 update로 집계합니다. 이때 키가 아닌 모든 컬럼을 변경 데이터로 담은 `preUpdate`와 `postUpdate` 이벤트가 발생합니다. `preview()`는 데이터베이스를 읽지 않으므로 이런 인스턴스를 INSERT로 표시합니다.
 

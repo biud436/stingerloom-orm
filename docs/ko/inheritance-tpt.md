@@ -674,7 +674,7 @@ all.forEach((p) => {
   }
 });
 
-// 변경 추적(dirty tracking)은 루트 필드와 자식 필드 모두에서 동작합니다
+// 변경 추적(dirty checking)은 루트 필드와 자식 필드 모두에서 동작합니다
 const cc = await buf.findOne(CreditCardPayment, { where: { id: 1 } });
 if (cc) {
   cc.amount = 500;       // 루트 필드
@@ -865,5 +865,5 @@ ORM은 모든 자식 테이블의 행을 루트 테이블의 행보다 먼저 �
 - [상속 매핑](./inheritance-mapping): 세 가지 전략(STI, TPT, TPC) 개요
 - [관계](./relations): @ManyToOne, @OneToMany, @ManyToMany, @OneToOne
 - [EntityManager](./entity-manager): find, save, delete, 집계, 페이지네이션
-- [쓰기 버퍼](./write-buffer): Unit of Work 패턴과 변경 추적(dirty tracking)
+- [쓰기 버퍼](./write-buffer): Unit of Work 패턴과 변경 추적(dirty checking)
 - [Query Builder](./query-builder): JOIN, GROUP BY, 서브쿼리를 활용한 복잡한 SQL

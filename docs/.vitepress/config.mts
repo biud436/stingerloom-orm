@@ -271,8 +271,8 @@ function sidebarKo() {
       text: "쓰기 버퍼",
       collapsed: false,
       items: [
-        { text: "기본", link: "/ko/write-buffer" },
-        { text: "고급 패턴", link: "/ko/write-buffer-advanced" },
+        { text: "기본편", link: "/ko/write-buffer" },
+        { text: "고급편", link: "/ko/write-buffer-advanced" },
       ],
     },
     {

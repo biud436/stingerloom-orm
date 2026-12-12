@@ -183,7 +183,7 @@ em.query(CachedLocation): the result has no column "cached_at" (field "cachedAt"
 - **관계.** 결과 행에는 중첩이 없습니다. 그래서 `defineRow()`는 관계 빌더를 받지 않습니다. 대신 외래 키 컬럼을 SELECT하고 그 타입을 선언하세요. 계산 컬럼 빌더도 받지 않습니다. 표현식은 SQL에 직접 쓰고 결과 타입만 선언하면 됩니다.
 - **DDL·쓰기용 수식어.** `primary()`, `generated()`, `unique()`, `index()`, `default()`, `length()`, `createTimestamp()`, `version()`, `validate()`, `tenant()` 같은 수식어도 받기는 합니다. 같은 필드 맵을 `defineEntity()`에도 그대로 쓸 수 있게 하려는 것입니다. shape에서는 아무 효과가 없습니다.
 - **테넌트 범위 적용.** shape를 붙여도 raw SQL이라는 점은 다른 `em.query`와 같습니다. `tenant_column` 전략에서는 테넌트 조건을 직접 써야 합니다. raw SQL에 대한 테넌트 경고도 평소처럼 출력됩니다. `MultiTenantEntityManager`에서는 `query(shape)`가 현재 테넌트의 연결로 실행됩니다.
-- **엔티티 생명주기.** 훅, 이벤트, 검증, 결과 캐시, identity map 모두 적용되지 않습니다.
+- **엔티티 생명주기.** 훅, 이벤트, 검증, 결과 캐시, Identity Map 모두 적용되지 않습니다.
 
 ## 비용
 

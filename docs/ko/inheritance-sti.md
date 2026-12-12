@@ -713,5 +713,5 @@ STI를 피해야 하는 경우는 다음과 같습니다.
 - [상속 매핑](./inheritance-mapping): 세 가지 전략(STI, TPT, TPC) 개요
 - [관계(Relations)](./relations): @ManyToOne, @OneToMany, @ManyToMany, @OneToOne
 - [EntityManager](./entity-manager): find, save, delete, 집계, 페이지네이션
-- [쓰기 버퍼](./write-buffer): Unit of Work 패턴과 변경 추적(dirty tracking)
+- [쓰기 버퍼](./write-buffer): Unit of Work 패턴과 변경 추적(dirty checking)
 - [Query Builder](./query-builder): JOIN, GROUP BY, 서브쿼리를 활용한 복잡한 SQL

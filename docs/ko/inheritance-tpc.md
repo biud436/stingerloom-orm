@@ -511,7 +511,7 @@ SET "amount" = 999
 WHERE "id" = 1;
 ```
 
-변경 추적(dirty tracking)이 바뀐 속성을 찾아냅니다. 그리고 알맞은 자식 테이블에 UPDATE를 flush합니다.
+변경 추적(dirty checking)이 바뀐 속성을 찾아냅니다. 그리고 알맞은 자식 테이블에 UPDATE를 flush합니다.
 
 ## 10. UPDATE: 직접 갱신
 
@@ -639,5 +639,5 @@ id!: string;
 - [상속 매핑 개요](./inheritance-mapping): 세 가지 전략(STI, TPT, TPC) 비교
 - [EntityManager](./entity-manager): find, save, delete, 집계, 페이지네이션
 - [Query Builder](./query-builder): JOIN, GROUP BY, 서브쿼리를 활용한 복잡한 쿼리
-- [쓰기 버퍼](./write-buffer): Unit of Work 패턴, Identity Map, 변경 추적(dirty tracking)
+- [쓰기 버퍼](./write-buffer): Unit of Work 패턴, Identity Map, 변경 추적(dirty checking)
 - [관계](./relations): @ManyToOne, @OneToMany, @ManyToMany, @OneToOne

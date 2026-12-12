@@ -76,7 +76,7 @@ ORM을 사용하는 것이 목표라면 시작하기 가이드부터 읽으세�
 | [설정 가이드](https://biud436.github.io/stingerloom-orm/ko/configuration.html) | 풀링, 타임아웃, 읽기 레플리카, CJS/ESM |
 | [고급 기능](https://biud436.github.io/stingerloom-orm/ko/advanced.html) | 스트리밍, 이벤트 구독, N+1 감지, 쿼리 빌더 |
 | [플러그인](https://biud436.github.io/stingerloom-orm/ko/plugins.html) | 플러그인 시스템과 쓰기 버퍼(Unit of Work) |
-| [쓰기 버퍼](https://biud436.github.io/stingerloom-orm/ko/write-buffer.html) | Identity Map, 더티 체킹, 캐스케이드, 비관적 잠금 |
+| [쓰기 버퍼](https://biud436.github.io/stingerloom-orm/ko/write-buffer.html) | Identity Map, 변경 추적, 캐스케이드, 비관적 잠금 |
 | [멀티테넌시](https://biud436.github.io/stingerloom-orm/ko/multi-tenancy.html) | 단일 앱에서 여러 고객 데이터 격리 |
 | [API 레퍼런스](https://biud436.github.io/stingerloom-orm/ko/api-reference.html) | 메서드 시그니처 빠른 조회 |
 
