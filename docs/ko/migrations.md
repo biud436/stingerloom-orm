@@ -820,7 +820,7 @@ ALTER TABLE `users` MODIFY COLUMN `role` ENUM('admin','user','moderator') NOT NU
 
 아직 없는 테이블은 `synchronize`와 생성된 마이그레이션 모두 빠짐없이 생성합니다. 컬럼, 각 관계의 외래 키 컬럼, 인덱스, 외래 키 제약 조건, `@ManyToMany` 관계의 조인 테이블까지 포함합니다. 생성된 `down()`은 같은 것을 역순으로 삭제합니다.
 
-이미 있는 테이블에서 diff가 비교하는 것은 컬럼입니다. 컬럼의 존재 여부, 타입, 길이, 정밀도, null 허용 여부를 봅니다. 이름 변경, 생성 컬럼, enum 값도 봅니다. 엔티티에 새로 생긴 인덱스와 외래 키 제약 조건은 `synchronize`가 생성합니다. `migrate:generate`도 이 인덱스와 제약 조건을 마이그레이션에 작성합니다. `migrate:generate`는 엔티티에서 제거하거나 정의를 바꾼 인덱스를 삭제하는 SQL 문도 작성합니다. 그 밖의 변경은 데이터베이스에 있는 그대로 남습니다. 변경별 결과와 예외는 아래 표에 있습니다. 표의 결과는 PostgreSQL, MariaDB, SQLite에서 직접 측정했습니다.
+이미 있는 테이블에서 diff가 비교하는 것은 컬럼입니다. 컬럼의 존재 여부, 타입, 길이, 정밀도, null 허용 여부를 봅니다. 이름 변경, 생성 컬럼, enum 값도 봅니다. 엔티티에 새로 생긴 인덱스와 외래 키 제약 조건은 `synchronize`가 생성합니다. `migrate:generate`도 이 인덱스와 제약 조건을 마이그레이션에 작성합니다. `migrate:generate`는 엔티티에서 제거하거나 정의를 바꾼 인덱스를 삭제하는 SQL 문도 작성합니다. 엔티티에서 바꾼 컬럼 기본값을 설정하는 SQL 문도 작성합니다. 그 밖의 변경은 데이터베이스에 있는 그대로 남습니다. 변경별 결과와 예외는 아래 표에 있습니다. 표의 결과는 PostgreSQL, MariaDB, SQLite에서 직접 측정했습니다.
 
 | 기존 테이블의 변경 | `synchronize` | `migrate:generate` |
 |--------------------|---------------|--------------------|
@@ -839,7 +839,8 @@ ALTER TABLE `users` MODIFY COLUMN `role` ENUM('admin','user','moderator') NOT NU
 | 이름이 자동 생성된 고유 인덱스의 컬럼 변경 | 새 인덱스 생성. 옛 인덱스도 남아 계속 제약을 걺 | 새 인덱스 생성. 옛 인덱스는 삭제 |
 | 표현식 인덱스(PostgreSQL 전문 검색, `@JsonIndex`, `@Index([], { expression })`)의 제거·정의 변경 | 비교 안 함 | 비교 안 함 |
 | 인덱스의 `where`·`using`·`include` 변경 | 비교 안 함 | 비교 안 함 |
-| 컬럼 `default` 추가·변경·제거 | 비교 안 함 | 비교 안 함 |
+| 컬럼 `default` 선언·변경(`default: null` 포함) | 비교 안 함 | PostgreSQL과 MySQL / MariaDB는 생성. SQLite는 비교 안 함 |
+| 엔티티에서 컬럼 `default` 제거 | 그대로 남음 | 그대로 남음 |
 | 관계 `onDelete` / `onUpdate` 변경 | 비교 안 함 | 비교 안 함 |
 | `@ComputedColumn` 표현식 변경 | 비교 안 함 | 비교 안 함 |
 | 엔티티 제거 | 테이블 유지 | 테이블 유지 |
@@ -854,11 +855,28 @@ diff는 인덱스와 제약 조건이 이미 있는지를 이름으로 판단합
 
 `synchronize`는 인덱스를 삭제하지 않습니다.
 
+`migrate:generate`는 컬럼에 선언한 `default`와 데이터베이스의 기본값도 비교합니다.
+
+- 기본값이 다르면 `ALTER COLUMN ... SET DEFAULT`로 설정합니다. 생성된 `down()`은 이전 기본값을 다시 설정합니다.
+- `default: null`을 선언하면 컬럼의 기본값을 삭제합니다.
+- `default`를 선언하지 않은 컬럼은 비교하지 않습니다. 엔티티가 선언하지 않은 기본값이 데이터베이스에 있으면 그대로 남습니다.
+- 기본 키 컬럼과 자동 증가(auto-increment) 컬럼은 비교하지 않습니다.
+- SQLite는 테이블을 다시 생성하지 않으면 컬럼의 기본값을 바꾸지 못합니다. 그래서 SQLite에서 생성한 마이그레이션은 기본값을 그대로 둡니다.
+
+서버는 기본값을 저장할 때 표기를 바꿉니다. PostgreSQL은 `'draft'::character varying`처럼 캐스트(cast)를 붙입니다. MariaDB는 `CURRENT_TIMESTAMP`를 `current_timestamp()`로 저장합니다. 그래서 비교할 때는 서버가 저장한 표기를 아래 규칙으로 맞춰 봅니다.
+
+- 숫자는 표기가 달라도 값이 같으면 같은 기본값으로 봅니다. 예를 들어 `1.5`와 `1.50`은 같습니다.
+- 불리언 `true` / `false`는 `1` / `0`으로 저장된 값과 같은 기본값으로 봅니다.
+- JSON 문자열은 공백이나 키 순서가 달라도 값이 같으면 같은 기본값으로 봅니다.
+- 표현식은 대소문자, 공백, 바깥 괄호를 무시하고 비교합니다. `now()`와 `CURRENT_TIMESTAMP`는 같은 함수이므로 같은 기본값으로 봅니다.
+
+서버가 표현식을 위 규칙에 맞지 않는 형태로 바꿔 저장하는 경우가 있습니다. 그러면 생성하는 마이그레이션마다 그 기본값을 다시 설정하는 SQL 문이 들어갑니다. 이를 막으려면 서버가 저장한 표기 그대로 표현식을 선언하세요.
+
 MySQL / MariaDB의 외래 키 제약 조건은 컬럼에 인덱스가 있어야 합니다. 테이블에 그 컬럼으로 시작하는 인덱스가 없으면 서버가 인덱스를 자동으로 생성합니다. 기존 제약 조건의 컬럼으로 시작하는 인덱스를 마이그레이션이 추가하면 서버는 그 인덱스를 제약 조건에 사용합니다. 예를 들어 `author_id` 컬럼에 외래 키 제약 조건이 걸린 테이블에 `(author_id, created_at)` 인덱스를 추가하는 경우입니다. 서버는 제약 조건이 사용하는 인덱스의 삭제를 거부합니다. 그래서 생성된 `down()`은 인덱스를 삭제하기 전에 제약 조건을 삭제합니다. 인덱스를 삭제한 뒤에는 제약 조건을 다시 추가합니다. 이때 서버가 제약 조건의 인덱스를 새로 생성합니다. 제약 조건이 사용하는 인덱스를 마이그레이션이 삭제할 때도 마찬가지입니다. 생성된 `up()`은 인덱스를 삭제하기 전에 제약 조건을 삭제합니다. 그리고 인덱스를 삭제한 뒤에 제약 조건을 다시 추가합니다.
 
-기존 테이블에 추가되는 컬럼은 CREATE TABLE에서처럼 선언한 `default`를 갖고 추가됩니다. 그래서 이미 있던 행에도 그 값이 들어갑니다. 선언한 default가 없으면 NOT NULL 텍스트·숫자·불리언 컬럼은 각각 `''`, `0`, `FALSE`로 채웁니다. 날짜, enum, JSON 같은 그 밖의 NOT NULL 컬럼은 경고와 함께 nullable로 추가합니다. SQLite는 `"(CURRENT_TIMESTAMP)"` 같은 표현식 default로 컬럼을 추가하지 못합니다. 그래서 그 컬럼은 default 없이 추가하고 경고에 컬럼 이름을 남깁니다.
+기존 테이블에 추가되는 컬럼은 CREATE TABLE에서처럼 선언한 `default`를 갖고 추가됩니다. 그래서 이미 있던 행에도 그 값이 들어갑니다. 선언한 기본값이 없으면 NOT NULL 텍스트·숫자·불리언 컬럼은 각각 `''`, `0`, `FALSE`로 채웁니다. 날짜, enum, JSON 같은 그 밖의 NOT NULL 컬럼은 경고와 함께 nullable로 추가합니다. SQLite는 `"(CURRENT_TIMESTAMP)"` 같은 표현식 기본값으로 컬럼을 추가하지 못합니다. 그래서 그 컬럼은 기본값 없이 추가하고 경고에 컬럼 이름을 남깁니다.
 
-MySQL / MariaDB에서는 `MODIFY COLUMN`으로 컬럼을 변경합니다. 이 SQL 문은 컬럼 정의 전체를 교체합니다. 그래서 이 SQL 문에는 선언한 `default`도 함께 들어갑니다. 덕분에 타입, 길이, ENUM 값이 바뀐 컬럼도 default를 유지합니다. 선언한 default가 데이터베이스의 default와 다르면 이 SQL 문은 데이터베이스의 default를 선언한 값으로 교체합니다.
+MySQL / MariaDB에서는 `MODIFY COLUMN`으로 컬럼을 변경합니다. 이 SQL 문은 컬럼 정의 전체를 교체합니다. 그래서 이 SQL 문에는 선언한 `default`도 함께 들어갑니다. 덕분에 타입, 길이, ENUM 값이 바뀐 컬럼도 기본값을 유지합니다. 선언한 기본값이 데이터베이스의 기본값과 다르면 이 SQL 문은 데이터베이스의 기본값을 선언한 값으로 교체합니다. 생성된 마이그레이션에서는 `default`를 선언하지 않은 컬럼이 원래 기본값을 유지합니다. 그리고 `down()`은 이전 기본값을 복원합니다.
 
 이런 수정 뒤에 재시작하면 동기화가 성공한 것처럼 보이기 쉽습니다. 그래서 `synchronize`와 `migrate:generate`는 모두 이 사실을 알립니다. 이미 있던 테이블이 하나라도 있으면 `synchronize`는 부팅할 때마다 로그를 한 줄 남깁니다. 이 로그에는 엔티티가 실제로 쓰는 종류만 나열됩니다. 예를 들어 `default`는 어떤 컬럼이 선언했을 때만 목록에 들어갑니다.
 
@@ -866,7 +884,7 @@ MySQL / MariaDB에서는 `MODIFY COLUMN`으로 컬럼을 변경합니다. 이 SQ
 INFO [SchemaRegistrar] [sync] synchronize does not apply these to existing tables: changed column defaults, removed or redefined indexes. Write a migration for them (see docs/migrations.md#what-the-schema-diff-does-not-compare).
 ```
 
-`migrate:generate`도 실행한 뒤에 비슷한 목록을 로그로 남깁니다. 다만 인덱스 변경 가운데서는 diff가 비교하지 않는 것만 나열합니다. 이런 변경은 마이그레이션에 직접 작성하세요. 작성 형태는 [인덱스 추가](#인덱스-추가)를 참고하면 됩니다.
+`migrate:generate`도 실행한 뒤에 비슷한 목록을 로그로 남깁니다. 다만 인덱스와 기본값 변경 가운데서는 diff가 비교하지 않는 것만 나열합니다. 이런 변경은 마이그레이션에 직접 작성하세요. 작성 형태는 [인덱스 추가](#인덱스-추가)를 참고하면 됩니다.
 
 ---
 

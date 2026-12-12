@@ -29,6 +29,12 @@ import {
   ColumnDefinitionBuilder,
   createColumnDefinitionBuilder,
 } from "../../dialects/ColumnDefinitionBuilder";
+import {
+  CatalogDefault,
+  defaultMatches,
+  readMySqlDefault,
+  readPostgresDefault,
+} from "./columnDefaults";
 
 export interface ColumnChange {
   tableName: string;
@@ -62,6 +68,14 @@ export interface ColumnChange {
    * it is removed from the column.
    */
   defaultValue?: string | number | boolean | null;
+  /**
+   * The column's current default as SQL that restores it (the text after
+   * `SET DEFAULT`), or `null` when it has none. Set on alterColumns under
+   * {@link SchemaDiffOptions.detectDefaults}, undefined otherwise: MySQL's
+   * MODIFY COLUMN keeps it when the column declares no default, and a `down`
+   * migration restores it.
+   */
+  currentDefault?: string | null;
   currentType?: string;
   /**
    * MySQL / MariaDB: the column's whole current type as the server reports
@@ -161,6 +175,25 @@ export interface ComputedColumnChange {
  * An index an entity declares on an existing table that the database does
  * not have under that name.
  */
+/**
+ * A column whose declared `@Column({ default })` differs from the default
+ * the database has — reported only under
+ * {@link SchemaDiffOptions.detectDefaults}.
+ */
+export interface ColumnDefaultChange {
+  tableName: string;
+  /** PostgreSQL: the schema the table was found in (see {@link ColumnChange.schema}). */
+  schema?: string;
+  columnName: string;
+  /** The declared default. `null` drops the column's default. */
+  defaultValue: string | number | boolean | null;
+  /**
+   * The current default as SQL that restores it, or undefined when the
+   * column has none.
+   */
+  currentDefault?: string;
+}
+
 export interface IndexChange {
   tableName: string;
   /** See {@link ColumnChange.schema}. */
@@ -278,6 +311,11 @@ export interface SchemaDiffResult {
    * only under {@link SchemaDiffOptions.detectForeignKeys}.
    */
   addForeignKeys?: ForeignKeyChange[];
+  /**
+   * Column defaults to set on tables that already exist — reported only
+   * under {@link SchemaDiffOptions.detectDefaults}.
+   */
+  alterDefaults?: ColumnDefaultChange[];
 }
 
 /**
@@ -309,6 +347,10 @@ interface DbColumnInfo {
   numeric_scale?: number | null;
   /** MySQL / MariaDB only: the full type, `COLUMN_TYPE`. */
   column_type?: string | null;
+  /** The catalog's default text (PostgreSQL, MySQL / MariaDB). */
+  column_default?: string | null;
+  /** MySQL / MariaDB only: `EXTRA`, which marks an expression default. */
+  extra?: string | null;
 }
 
 export interface SchemaDiffOptions {
@@ -356,6 +398,21 @@ export interface SchemaDiffOptions {
    * off.
    */
   detectForeignKeys?: boolean;
+
+  /**
+   * If true, compare the default of each column that declares
+   * `@Column({ default })` with the one the database has, and report the
+   * columns that differ in `alterDefaults`. A column that declares no
+   * default is not compared, so a default the database has without the
+   * entity declaring it stays; `default: null` drops it. Primary key and
+   * auto-increment columns are not compared. Never reported on SQLite, which
+   * cannot change a column's default without recreating the table.
+   * `migrate:generate` turns it on; `synchronize` leaves it off.
+   *
+   * See {@link defaultMatches} for how a default the server rewrote is
+   * matched to the declared one.
+   */
+  detectDefaults?: boolean;
 
   /**
    * Names the declared indexes and constraints for
@@ -627,6 +684,18 @@ export class SchemaDiff {
     }
     if (tableObjects?.foreignKeys) result.addForeignKeys = [];
 
+    const detectDefaults =
+      options?.detectDefaults === true && dialect !== "sqlite";
+    if (detectDefaults) result.alterDefaults = [];
+    // MySQL and MariaDB spell COLUMN_DEFAULT differently; asked once, when a
+    // table already exists.
+    let mariaDb: boolean | undefined;
+    const readDefault = async (dbCol: DbColumnInfo): Promise<CatalogDefault> => {
+      if (dialect === "postgres") return readPostgresDefault(dbCol.column_default);
+      mariaDb ??= await this.isMariaDb(queryRunner);
+      return readMySqlDefault(dbCol.column_default, dbCol.extra, dbCol.column_type, mariaDb);
+    };
+
     for (const entity of entities) {
       const tableName = this.getTableName(entity);
       entityTableNames.add(tableName.toLowerCase());
@@ -724,6 +793,9 @@ export class SchemaDiff {
             dialect === "mysql"
               ? parseMySqlEnumValues(dbCol.column_type)
               : undefined;
+          const currentDefault = detectDefaults
+            ? await readDefault(dbCol)
+            : undefined;
 
           const alter = (typeChanged: boolean): ColumnChange => ({
             tableName,
@@ -739,6 +811,9 @@ export class SchemaDiff {
             ...(col.options?.default !== undefined
               ? { defaultValue: col.options.default }
               : {}),
+            ...(currentDefault
+              ? { currentDefault: currentDefault.sql ?? null }
+              : {}),
             // Carry the declared nullability — MySQL's MODIFY COLUMN restates
             // the whole definition, so omitting this silently drops NOT NULL.
             nullable: expectedNullable,
@@ -753,6 +828,7 @@ export class SchemaDiff {
             enumValues: col.options?.enumValues,
           });
 
+          const alterCount = result.alterColumns.length;
           if (!this.typesMatch(expectedType, actualType, dialect)) {
             result.alterColumns.push(alter(true));
           } else if (!this.lengthsMatch(expectedLength, col.options, dbCol)) {
@@ -772,6 +848,28 @@ export class SchemaDiff {
             // and emit only `SET/DROP NOT NULL` (Postgres) or restate the column
             // via `MODIFY COLUMN` (MySQL).
             result.alterColumns.push(alter(false));
+          }
+
+          // MySQL's MODIFY COLUMN above already writes the declared default.
+          const declaredDefault = col.options?.default;
+          if (
+            currentDefault &&
+            declaredDefault !== undefined &&
+            !col.options?.primary &&
+            !col.options?.autoIncrement &&
+            !col.options?.generationStrategy &&
+            !(dialect === "mysql" && result.alterColumns.length > alterCount) &&
+            !defaultMatches(declaredDefault, currentDefault)
+          ) {
+            result.alterDefaults!.push({
+              tableName,
+              ...pin,
+              columnName: colName,
+              defaultValue: declaredDefault,
+              ...(currentDefault.sql !== undefined
+                ? { currentDefault: currentDefault.sql }
+                : {}),
+            });
           }
         }
       }
@@ -1238,16 +1336,24 @@ export class SchemaDiff {
 
     if (dialect === "mysql") {
       rawResult = await queryRunner.query(
-        sql`SELECT COLUMN_NAME as column_name, DATA_TYPE as data_type, IS_NULLABLE as is_nullable, CHARACTER_MAXIMUM_LENGTH as character_maximum_length, NUMERIC_PRECISION as numeric_precision, NUMERIC_SCALE as numeric_scale, COLUMN_TYPE as column_type FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName}`,
+        sql`SELECT COLUMN_NAME as column_name, DATA_TYPE as data_type, IS_NULLABLE as is_nullable, CHARACTER_MAXIMUM_LENGTH as character_maximum_length, NUMERIC_PRECISION as numeric_precision, NUMERIC_SCALE as numeric_scale, COLUMN_TYPE as column_type, COLUMN_DEFAULT as column_default, EXTRA as extra FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName}`,
       );
     } else {
       const pgSchema = schema ?? "public";
       rawResult = await queryRunner.query(
-        sql`SELECT column_name, data_type, is_nullable, character_maximum_length, numeric_precision, numeric_scale FROM information_schema.columns WHERE table_schema = ${pgSchema} AND table_name = ${tableName}`,
+        sql`SELECT column_name, data_type, is_nullable, character_maximum_length, numeric_precision, numeric_scale, column_default FROM information_schema.columns WHERE table_schema = ${pgSchema} AND table_name = ${tableName}`,
       );
     }
 
     return this.normalizeRows(rawResult);
+  }
+
+  /** Whether the MySQL-dialect server is MariaDB. */
+  private async isMariaDb(queryRunner: QueryRunner): Promise<boolean> {
+    const rows = this.normalizeRows(
+      await queryRunner.query("SELECT VERSION() AS version"),
+    );
+    return /mariadb/i.test(String((rows[0] as any)?.version ?? ""));
   }
 
   private async getDbTables(

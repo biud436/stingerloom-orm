@@ -118,6 +118,8 @@
 | dirty tracking, dirty checking | 변경 추적 | 더티 트래킹, 더티 체킹 | 원어를 붙일 때는 dirty checking으로 씁니다. 엔티티 상태를 말할 때는 dirty를 그대로 씁니다. |
 | Identity Map | Identity Map | 아이덴티티 맵, identity 캐시 | 쓰기 버퍼에서 같은 행을 다시 조회해도 같은 객체를 반환하게 하는 구조입니다. 영어 이름을 그대로 씁니다. |
 | set operation | 집합 연산 | | |
+| auto-increment | 자동 증가 | | 처음 나올 때 원어를 붙입니다. |
+| cast | 캐스트 | | 값의 타입을 바꾸는 표기입니다. PostgreSQL의 `::type`과 TypeScript의 `as`가 그 예입니다. 처음 나올 때 원어를 붙입니다. |
 | tracking table | 추적 테이블 | | 마이그레이션 실행 기록을 담는 테이블입니다. |
 | side effect | 부수 효과 | 부작용, 사이드 이펙트 | |
 | pessimistic locking, optimistic locking | 비관적 잠금, 낙관적 잠금 | 비관적 락, 낙관적 락 | |
