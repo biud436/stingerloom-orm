@@ -101,6 +101,15 @@ describe("uncompared schema change notices", () => {
     );
   });
 
+  it("lists changed onDelete/onUpdate for migrate:generate on SQLite only, which cannot change a constraint", () => {
+    expect(kindsOf(describeGenerateGaps([Owner, Profile], "postgres"))).toBe(GENERATE_INDEXES);
+    expect(kindsOf(describeGenerateGaps([Owner, Profile], "mysql"))).toBe(GENERATE_INDEXES);
+    expect(kindsOf(describeGenerateGaps([Owner, Profile], "sqlite"))).toBe(
+      `changed foreign key onDelete/onUpdate, ${GENERATE_INDEXES}, ` +
+        "foreign key constraints for relations added to an existing table",
+    );
+  });
+
   it("reads defineEntity() declarations", () => {
     const Order = defineEntity("ucsc_order", {
       id: t.int().primary().generated(),

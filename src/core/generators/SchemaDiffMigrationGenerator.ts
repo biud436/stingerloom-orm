@@ -8,6 +8,7 @@ import {
   EnumChange,
   IndexDropChange,
   ColumnDefaultChange,
+  ForeignKeyActionChange,
   withDeclaredSize,
 } from "./SchemaDiff";
 import {
@@ -496,6 +497,11 @@ export class SchemaDiffMigrationGenerator {
       ...this.existingTableObjects(diff, dialect).map((object) => object.def.ddl),
     );
 
+    // Foreign keys whose onDelete / onUpdate changed: dropped, added again
+    for (const change of diff.alterForeignKeys ?? []) {
+      sqls.push(...this.alterForeignKeySql(change, "up", dialect));
+    }
+
     // Drop tables
     for (const table of diff.dropTables) {
       sqls.push(`DROP TABLE IF EXISTS ${this.escapeId(table, dialect)}`);
@@ -559,6 +565,12 @@ export class SchemaDiffMigrationGenerator {
     // Reverse of dropped indexes, once their columns are as before
     for (const change of diff.dropIndexes ?? []) {
       sqls.push(change.definition);
+    }
+
+    // Previous foreign key actions, after the index statements above: on
+    // MySQL they add a constraint back as the entity declares it.
+    for (const change of diff.alterForeignKeys ?? []) {
+      sqls.push(...this.alterForeignKeySql(change, "down", dialect));
     }
 
     // Reverse of add tables
@@ -673,6 +685,16 @@ export class SchemaDiffMigrationGenerator {
       stmts.push(this.wrapSqlInQuery(object.def.ddl));
     }
 
+    // Foreign keys whose onDelete / onUpdate changed: dropped, added again
+    for (const change of diff.alterForeignKeys ?? []) {
+      stmts.push(
+        `// ${change.constraintName}: ${change.entity.name} declares other onDelete / onUpdate actions`,
+      );
+      for (const sqlStr of this.alterForeignKeySql(change, "up", dialect)) {
+        stmts.push(this.wrapSqlInQuery(sqlStr));
+      }
+    }
+
     // Drop columns (dangerous — commented out)
     for (const col of diff.dropColumns) {
       stmts.push(
@@ -750,6 +772,13 @@ export class SchemaDiffMigrationGenerator {
     // Reverse of dropped indexes, once their columns are as before
     for (const change of diff.dropIndexes ?? []) {
       stmts.push(this.wrapSqlInQuery(change.definition));
+    }
+
+    // Previous foreign key actions, after the index statements above
+    for (const change of diff.alterForeignKeys ?? []) {
+      for (const sqlStr of this.alterForeignKeySql(change, "down", dialect)) {
+        stmts.push(this.wrapSqlInQuery(sqlStr));
+      }
     }
 
     // Reverse of new tables — drop them
@@ -985,6 +1014,38 @@ export class SchemaDiffMigrationGenerator {
     }
 
     return withDeclaredSize(type, col);
+  }
+
+  /**
+   * A foreign key whose actions changed, dropped and added again: in up() as
+   * the entity declares it, in down() as the database had it.
+   */
+  private alterForeignKeySql(
+    change: ForeignKeyActionChange,
+    direction: "up" | "down",
+    dialect: SchemaDialect,
+  ): string[] {
+    if (dialect === "sqlite") {
+      throw new OrmError(
+        OrmErrorCode.UNSUPPORTED_OPERATION,
+        `Cannot change foreign key constraint "${change.constraintName}" on the existing SQLite table "${change.tableName}"`,
+        `SQLite declares foreign keys only in CREATE TABLE. SchemaDiff.diff() never reports one for SQLite; remove it from alterForeignKeys, or recreate the table by hand.`,
+      );
+    }
+    const def = this.requireTableObject(
+      this.schemaGenerator(dialect).generateForeignKeyDefs(change.entity),
+      "foreign key constraint",
+      change.constraintName,
+      change.tableName,
+      change.entity,
+    );
+    if (direction === "up") return [def.drop, def.ddl];
+    const table =
+      def.target ?? this.escapeTable(change.tableName, change.schema, dialect);
+    return [
+      def.drop,
+      `ALTER TABLE ${table} ADD CONSTRAINT ${this.escapeId(change.constraintName, dialect)} ${change.definition}`,
+    ];
   }
 
   /**

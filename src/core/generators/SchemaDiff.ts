@@ -8,6 +8,7 @@ import {
   getEntitySchema,
 } from "../../decorators/Entity";
 import { ComputedColumnMetadata } from "../../decorators/ComputedColumn";
+import type { ReferentialAction } from "../../types/ReferentialAction";
 import {
   MANY_TO_MANY_TOKEN,
   ManyToManyMetadata,
@@ -269,6 +270,33 @@ export interface ForeignKeyChange {
 }
 
 /** A `@ManyToMany` join table that does not exist in the database. */
+/** A foreign key constraint's ON DELETE and ON UPDATE actions. */
+export interface ForeignKeyActions {
+  onDelete: ReferentialAction;
+  onUpdate: ReferentialAction;
+}
+
+/**
+ * A foreign key constraint whose declared `onDelete` / `onUpdate` differs
+ * from the database's — reported only under
+ * {@link SchemaDiffOptions.detectForeignKeys}. A migration drops it and
+ * adds it again.
+ */
+export interface ForeignKeyActionChange {
+  tableName: string;
+  /** PostgreSQL: the schema the table was found in (see {@link ColumnChange.schema}). */
+  schema?: string;
+  constraintName: string;
+  /** The actions the database has. */
+  current: ForeignKeyActions;
+  /**
+   * The constraint as the database has it, `FOREIGN KEY (…) REFERENCES …`,
+   * for a `down` migration to add it back.
+   */
+  definition: string;
+  entity: ClazzType<any>;
+}
+
 export interface JoinTableChange {
   tableName: string;
   /** The entity declaring the owning side (`joinTable`) of the relation. */
@@ -317,6 +345,12 @@ export interface SchemaDiffResult {
    * only under {@link SchemaDiffOptions.detectForeignKeys}.
    */
   addForeignKeys?: ForeignKeyChange[];
+  /**
+   * Foreign key constraints on tables that already exist whose `onDelete` /
+   * `onUpdate` changed — reported only under
+   * {@link SchemaDiffOptions.detectForeignKeys}.
+   */
+  alterForeignKeys?: ForeignKeyActionChange[];
   /**
    * Column defaults to set on tables that already exist — reported only
    * under {@link SchemaDiffOptions.detectDefaults}.
@@ -399,9 +433,12 @@ export interface SchemaDiffOptions {
   /**
    * If true, report in `addForeignKeys` the foreign key constraints of the
    * entities' relations that a table which already exists lacks, matched by
-   * name. Never reported on SQLite, which cannot add a constraint to an
-   * existing table. `migrate:generate` turns it on; `synchronize` leaves it
-   * off.
+   * name, and in `alterForeignKeys` the ones it has with other `onDelete` /
+   * `onUpdate` actions than the relation declares. A relation that declares
+   * none means `NO ACTION`; MySQL / MariaDB treat `NO ACTION` and `RESTRICT`
+   * alike, and so does the comparison there. Never reported on SQLite, which
+   * cannot add a constraint to an existing table. `migrate:generate` turns it
+   * on; `synchronize` leaves it off.
    */
   detectForeignKeys?: boolean;
 
@@ -438,6 +475,48 @@ export interface SchemaDiffOptions {
    * capabilities are the conservative "works everywhere" set.
    */
   columnBuilder?: ColumnDefinitionBuilder;
+}
+
+/** A foreign key constraint as the catalog has it. */
+interface DbForeignKey {
+  name: string;
+  onDelete: ReferentialAction;
+  onUpdate: ReferentialAction;
+  /** `FOREIGN KEY (…) REFERENCES … ON DELETE … ON UPDATE …`. */
+  definition: string;
+}
+
+/** `pg_constraint.confdeltype` / `confupdtype`. */
+const PG_ACTIONS: Record<string, ReferentialAction> = {
+  a: "NO ACTION",
+  r: "RESTRICT",
+  c: "CASCADE",
+  n: "SET NULL",
+  d: "SET DEFAULT",
+};
+
+/** A `DELETE_RULE` / `UPDATE_RULE` value of MySQL's catalog. */
+function mySqlAction(rule: unknown): ReferentialAction {
+  const action = String(rule ?? "").toUpperCase();
+  return (["CASCADE", "SET NULL", "SET DEFAULT", "RESTRICT"] as const).find(
+    (known) => known === action,
+  ) ?? "NO ACTION";
+}
+
+/**
+ * Whether two referential actions are the same. MySQL and MariaDB check a
+ * foreign key at once either way, so `NO ACTION` and `RESTRICT` are one
+ * there; MariaDB reports an action left out as `RESTRICT`.
+ */
+function sameAction(
+  declared: ReferentialAction,
+  current: ReferentialAction,
+  dialect: SchemaDialect,
+): boolean {
+  if (declared === current) return true;
+  const strict = (action: ReferentialAction) =>
+    action === "NO ACTION" || action === "RESTRICT";
+  return dialect === "mysql" && strict(declared) && strict(current);
 }
 
 interface QueryRunner {
@@ -688,7 +767,10 @@ export class SchemaDiff {
       result.addIndexes = [];
       result.dropIndexes = [];
     }
-    if (tableObjects?.foreignKeys) result.addForeignKeys = [];
+    if (tableObjects?.foreignKeys) {
+      result.addForeignKeys = [];
+      result.alterForeignKeys = [];
+    }
 
     const detectDefaults =
       options?.detectDefaults === true && dialect !== "sqlite";
@@ -1032,20 +1114,40 @@ export class SchemaDiff {
     }
 
     if (tableObjects.foreignKeys) {
-      const existing = new Set(
+      const existing = new Map<string, DbForeignKey | undefined>(
         (
-          await this.getDbForeignKeyNames(
+          await this.getDbForeignKeys(
             queryRunner,
             tableName,
             dialect,
             lookupSchema,
           )
-        ).map((name) => catalogName(name, dialect)),
+        ).map((fk) => [catalogName(fk.name, dialect), fk]),
       );
       for (const def of tableObjects.generator.generateForeignKeyDefs(entity)) {
         const key = catalogName(def.name, dialect);
-        if (existing.has(key)) continue;
-        existing.add(key);
+        if (existing.has(key)) {
+          const current = existing.get(key);
+          if (
+            current &&
+            def.actions &&
+            !(
+              sameAction(def.actions.onDelete, current.onDelete, dialect) &&
+              sameAction(def.actions.onUpdate, current.onUpdate, dialect)
+            )
+          ) {
+            result.alterForeignKeys!.push({
+              tableName,
+              ...pin,
+              constraintName: def.name,
+              current: { onDelete: current.onDelete, onUpdate: current.onUpdate },
+              definition: current.definition,
+              entity,
+            });
+          }
+          continue;
+        }
+        existing.set(key, undefined);
         result.addForeignKeys!.push({
           tableName,
           ...pin,
@@ -1227,26 +1329,56 @@ export class SchemaDiff {
     return indexes;
   }
 
-  /** The names of the foreign key constraints on a table (not SQLite). */
-  private async getDbForeignKeyNames(
+  /**
+   * The foreign key constraints on a table (not SQLite), with their actions and their
+   * definition as `FOREIGN KEY (…) REFERENCES … ON DELETE … ON UPDATE …`.
+   * PostgreSQL prints the definition itself; on MySQL it is put together
+   * from the catalog.
+   */
+  private async getDbForeignKeys(
     queryRunner: QueryRunner,
     tableName: string,
     dialect: SchemaDialect,
     schema?: string,
-  ): Promise<string[]> {
-    let rawResult: any;
+  ): Promise<DbForeignKey[]> {
     if (dialect === "mysql") {
-      rawResult = await queryRunner.query(
-        sql`SELECT CONSTRAINT_NAME AS name FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName} AND CONSTRAINT_TYPE = 'FOREIGN KEY'`,
-      );
-    } else {
-      rawResult = await queryRunner.query(
-        sql`SELECT con.conname AS name FROM pg_constraint con JOIN pg_class rel ON rel.oid = con.conrelid JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace WHERE con.contype = 'f' AND nsp.nspname = ${schema ?? "public"} AND rel.relname = ${tableName}`,
-      );
+      const rows = this.normalizeRows(
+        await queryRunner.query(
+          sql`SELECT r.CONSTRAINT_NAME AS name, r.DELETE_RULE AS delete_rule, r.UPDATE_RULE AS update_rule, r.REFERENCED_TABLE_NAME AS referenced_table, CASE WHEN r.UNIQUE_CONSTRAINT_SCHEMA = DATABASE() THEN NULL ELSE r.UNIQUE_CONSTRAINT_SCHEMA END AS referenced_schema, GROUP_CONCAT(k.COLUMN_NAME ORDER BY k.ORDINAL_POSITION SEPARATOR ',') AS columns, GROUP_CONCAT(k.REFERENCED_COLUMN_NAME ORDER BY k.ORDINAL_POSITION SEPARATOR ',') AS referenced_columns FROM information_schema.REFERENTIAL_CONSTRAINTS r JOIN information_schema.KEY_COLUMN_USAGE k ON k.CONSTRAINT_SCHEMA = r.CONSTRAINT_SCHEMA AND k.CONSTRAINT_NAME = r.CONSTRAINT_NAME AND k.TABLE_NAME = r.TABLE_NAME WHERE r.CONSTRAINT_SCHEMA = DATABASE() AND r.TABLE_NAME = ${tableName} GROUP BY r.CONSTRAINT_NAME, r.DELETE_RULE, r.UPDATE_RULE, r.REFERENCED_TABLE_NAME, r.UNIQUE_CONSTRAINT_SCHEMA`,
+        ),
+      ) as any[];
+      const wrap = (name: string) => `\`${name.replace(/`/g, "``")}\``;
+      const list = (names: unknown) =>
+        String(names ?? "")
+          .split(",")
+          .map(wrap)
+          .join(", ");
+      return rows.map((row) => {
+        const onDelete = mySqlAction(row.delete_rule);
+        const onUpdate = mySqlAction(row.update_rule);
+        // Qualified only when the referenced table is in another database.
+        const referenced =
+          (row.referenced_schema ? `${wrap(String(row.referenced_schema))}.` : "") +
+          wrap(String(row.referenced_table));
+        return {
+          name: String(row.name),
+          onDelete,
+          onUpdate,
+          definition: `FOREIGN KEY (${list(row.columns)}) REFERENCES ${referenced} (${list(row.referenced_columns)}) ON DELETE ${onDelete} ON UPDATE ${onUpdate}`,
+        };
+      });
     }
-    return this.normalizeRows(rawResult)
-      .map((row: any) => row.name ?? row.NAME)
-      .filter((name: unknown): name is string => typeof name === "string");
+    const rows = this.normalizeRows(
+      await queryRunner.query(
+        sql`SELECT con.conname AS name, con.confdeltype AS delete_action, con.confupdtype AS update_action, pg_get_constraintdef(con.oid) AS definition FROM pg_constraint con JOIN pg_class rel ON rel.oid = con.conrelid JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace WHERE con.contype = 'f' AND nsp.nspname = ${schema ?? "public"} AND rel.relname = ${tableName}`,
+      ),
+    ) as any[];
+    return rows.map((row) => ({
+      name: String(row.name),
+      onDelete: PG_ACTIONS[String(row.delete_action)] ?? "NO ACTION",
+      onUpdate: PG_ACTIONS[String(row.update_action)] ?? "NO ACTION",
+      definition: String(row.definition),
+    }));
   }
 
   /**
