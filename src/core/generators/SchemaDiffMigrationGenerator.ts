@@ -991,6 +991,10 @@ export class SchemaDiffMigrationGenerator {
    * `ALTER COLUMN … SET DEFAULT` for a default change, or `DROP DEFAULT`
    * when that side has none: in up() the declared default, in down() the
    * catalog's previous one, which is SQL already.
+   *
+   * MySQL leaves a nullable column with no default at all after DROP
+   * DEFAULT, where CREATE TABLE gives it DEFAULT NULL, so "none" is
+   * `SET DEFAULT NULL` there.
    */
   private alterDefaultSql(
     change: ColumnDefaultChange,
@@ -998,13 +1002,17 @@ export class SchemaDiffMigrationGenerator {
     dialect: SchemaDialect,
   ): string {
     const target = `ALTER TABLE ${this.escapeTable(change.tableName, change.schema, dialect)} ALTER COLUMN ${this.escapeId(change.columnName, dialect)}`;
+    const none =
+      dialect === "mysql" && change.nullable
+        ? `${target} SET DEFAULT NULL`
+        : `${target} DROP DEFAULT`;
     if (direction === "down") {
       return change.currentDefault === undefined
-        ? `${target} DROP DEFAULT`
+        ? none
         : `${target} SET DEFAULT ${change.currentDefault}`;
     }
     const value = change.defaultValue;
-    if (value === null) return `${target} DROP DEFAULT`;
+    if (value === null) return none;
     const sqlValue =
       typeof value === "boolean" && dialect === "mysql"
         ? value

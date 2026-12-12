@@ -192,6 +192,12 @@ export interface ColumnDefaultChange {
    * column has none.
    */
   currentDefault?: string;
+  /**
+   * MySQL: whether the column takes NULL. MySQL leaves a nullable column whose
+   * default was dropped with no default at all, so an INSERT that leaves it
+   * out fails; there "no default" is written `SET DEFAULT NULL`.
+   */
+  nullable?: boolean;
 }
 
 export interface IndexChange {
@@ -869,6 +875,7 @@ export class SchemaDiff {
               ...(currentDefault.sql !== undefined
                 ? { currentDefault: currentDefault.sql }
                 : {}),
+              ...(dialect === "mysql" ? { nullable: dbNullable } : {}),
             });
           }
         }

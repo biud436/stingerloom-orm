@@ -255,6 +255,21 @@ describe("SchemaDiff detectDefaults", () => {
       });
     });
 
+    it("writes SET DEFAULT NULL for a nullable column, which MySQL's DROP DEFAULT would leave with no default at all", async () => {
+      const { diff } = await diffOf(
+        "mysql",
+        mySqlColumns(
+          { status: "active", qty: "0", visible: "1", label: "x", createdAt: "CURRENT_TIMESTAMP" },
+          { createdAt: "DEFAULT_GENERATED" },
+        ),
+      );
+
+      expect(new SchemaDiffMigrationGenerator().dryRun(diff, "mysql")).toEqual({
+        up: ["ALTER TABLE `scd_item` ALTER COLUMN `label` SET DEFAULT NULL"],
+        down: ["ALTER TABLE `scd_item` ALTER COLUMN `label` SET DEFAULT 'x'"],
+      });
+    });
+
     it("lets MODIFY COLUMN keep an undeclared default, and restore the previous one in down()", async () => {
       const { diff } = await diffOf(
         "mysql",
