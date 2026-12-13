@@ -41,6 +41,16 @@ npx stingerloom introspect
 
 Entity files the importer already wrote keep working: they import only decorators and types the package still exports.
 
+## Fewer exports from `@stingerloom/orm/mysql`
+
+`IDatabaseType`, `MysqlSchemaInterface` and `AnyEntity` are not MySQL types: they describe the `type` option, the rows every driver's `ISqlDriver.getSchemas()` returns, and the `entities` option. An import of them from `@stingerloom/orm/mysql` fails to compile; import them from the package root:
+
+```typescript
+import { AnyEntity, IDatabaseType, MysqlSchemaInterface } from "@stingerloom/orm";
+```
+
+`MysqlConnection`, the connector's internal wrapper around a pooled connection, is no longer exported.
+
 ## `mysql2` 3.23.1 or later
 
 The `mysql2` peer dependency range is `^3.23.1`; Stingerloom 3.x accepted `^3.0.0`. Older `mysql2` releases have published security advisories, and these are in code the ORM runs on every connection:
@@ -81,6 +91,8 @@ Both errors also carry `constraint`, `table` and, for a unique key, `columns`, w
 ### Connection errors are `OrmError`s
 
 `DatabaseConnectionFailedError` and `NotSupportedDatabaseTypeError` extended `Exception`, so `e instanceof OrmError` was false and they had no `code`. They are `OrmError`s now, with `ORM_CONNECTION_FAILED` / `ORM_UNSUPPORTED_DATABASE`, and `e instanceof Exception` is false for both. A query run before `register()` throws `DatabaseNotConnectedError` (`ORM_NOT_CONNECTED`) instead of a wrapped connection failure.
+
+The errors the driver subpaths throw for a connector or data source that is not connected are `OrmError`s with `ORM_NOT_CONNECTED` too: `PoolNotFound`, `ConnectionNotFound`, `MySqlConnectionError`, `PostgresConnectionError` and `SqliteConnectionError`. Their names, exports and messages are unchanged.
 
 `register()` also opens one connection now. Against a server that is down, a wrong password or a database that does not exist, it throws `ORM_CONNECTION_FAILED` with the driver's error as `cause`, and `retry` retries it. In 3.x it succeeded, and the first query failed instead.
 

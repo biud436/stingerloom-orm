@@ -48,6 +48,22 @@ npx stingerloom introspect
 
 임포터가 이미 생성한 엔티티 파일은 그대로 동작합니다. 그 파일은 패키지가 계속 내보내는 데코레이터와 타입만 가져다 쓰기 때문입니다.
 
+## `@stingerloom/orm/mysql`에서 빠진 타입과 클래스
+
+다음 세 타입은 MySQL 전용이 아닙니다.
+
+- `IDatabaseType`: `type` 옵션의 타입
+- `MysqlSchemaInterface`: 모든 드라이버의 `ISqlDriver.getSchemas()` 등이 반환하는 행의 타입
+- `AnyEntity`: `entities` 옵션의 타입
+
+세 타입은 `@stingerloom/orm/mysql`이 더 이상 내보내지 않습니다. 이 서브패스에서 가져오면 컴파일 에러가 발생합니다. 패키지 루트(`@stingerloom/orm`)에서 가져오세요.
+
+```typescript
+import { AnyEntity, IDatabaseType, MysqlSchemaInterface } from "@stingerloom/orm";
+```
+
+`MysqlConnection`은 어느 경로에서도 더 이상 내보내지 않습니다. 이 클래스는 커넥터가 풀에서 꺼낸 연결을 감싸는 내부 클래스입니다.
+
 ## `mysql2` 최소 버전 3.23.1
 
 peer 의존성 `mysql2`의 버전 범위가 `^3.23.1`로 바뀌었습니다. Stingerloom 3.x의 범위는 `^3.0.0`이었습니다. 3.23.1보다 낮은 `mysql2`에는 공개된 보안 권고(security advisory)가 있습니다. 아래 권고가 다루는 코드는 모두 ORM이 연결마다 실행합니다.
@@ -92,6 +108,8 @@ if ((e.cause as { code?: string })?.code === "23505") { /* 중복 */ }
 `DatabaseConnectionFailedError`와 `NotSupportedDatabaseTypeError`는 `Exception`을 상속했습니다. 그래서 `e instanceof OrmError`가 false였고 `code`도 없었습니다. 이제 두 클래스는 `OrmError`이고 코드는 각각 `ORM_CONNECTION_FAILED`와 `ORM_UNSUPPORTED_DATABASE`입니다. 반면 `e instanceof Exception`은 false입니다.
 
 `register()` 전에 실행한 쿼리의 에러도 바뀌었습니다. 예전에는 `DatabaseNotConnectedError`를 `DatabaseConnectionFailedError`로 감싸서 던졌습니다. 이제는 감싸지 않고 그대로 던집니다. 코드는 `ORM_NOT_CONNECTED`입니다.
+
+드라이버 서브패스의 에러도 `OrmError`가 됐습니다. 대상은 `PoolNotFound`, `ConnectionNotFound`, `MySqlConnectionError`, `PostgresConnectionError`, `SqliteConnectionError`입니다. 연결하기 전이나 풀을 닫은 뒤에 커넥터를 사용하면 이 에러를 던집니다. 코드는 `ORM_NOT_CONNECTED`입니다. 클래스 이름과 메시지, 가져오는 경로는 그대로입니다.
 
 `register()`는 이제 연결 하나를 직접 엽니다. 서버가 꺼져 있거나 비밀번호가 틀렸거나 데이터베이스가 없으면 `ORM_CONNECTION_FAILED`를 던집니다. `retry`를 설정했으면 먼저 재시도합니다. 에러의 `cause`에는 드라이버 에러가 들어 있습니다. 3.x에서는 `register()`가 성공했고 첫 쿼리가 대신 실패했습니다.
 

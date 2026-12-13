@@ -600,7 +600,8 @@ export {
   SqliteDriver,
   SqliteTenantMigrationRunner,
 } from "./dialects/index";
-export { AnyEntity, MySqlConnector } from "./dialects/mysql/MySqlConnector";
+export { AnyEntity, IDatabaseType, MySqlConnector } from "./dialects/mysql/MySqlConnector";
+export { MysqlSchemaInterface } from "./dialects/mysql/BaseSchema";
 export { MySqlDataSource } from "./dialects/mysql/MySqlDataSource";
 export { MySqlDriver } from "./dialects/mysql/MySqlDriver";
 
