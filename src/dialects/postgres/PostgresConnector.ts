@@ -350,11 +350,17 @@ export class PostgresConnector extends IConnector {
   }
 
   async close(): Promise<void> {
-    if (!this.pool) {
+    const pool = this.pool;
+    if (!pool) {
       return;
     }
 
-    await this.pool.end();
+    await pool.end();
+    // An ended pool hands out nothing. Dropping it makes a later call fail
+    // with PoolNotFound instead of pg's "Cannot use a pool after calling
+    // end", and a second close() a no-op instead of "Called end on pool
+    // more than once".
+    if (this.pool === pool) this.pool = undefined;
   }
 
   async setTransactionIsolationLevel(

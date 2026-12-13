@@ -71,6 +71,7 @@ export class TransactionSessionManager extends IQueryEngine {
    * Establishes a connection to the database and initializes the data source.
    *
    * @throws {DatabaseConnectionFailedError} If the driver cannot hand out a connection.
+   * @throws {OrmError} `ORM_NOT_CONNECTED` if the connector has no pool or database.
    * @throws {DatabaseNotConnectedError} If nothing is registered under the connection name.
    */
   public async connect(connectionName?: string) {
@@ -108,6 +109,7 @@ export class TransactionSessionManager extends IQueryEngine {
    * @param connector The pool to take the connection from
    * @param dbType The database type of that pool
    * @throws {DatabaseConnectionFailedError} When no connection can be acquired
+   * @throws {OrmError} `ORM_NOT_CONNECTED` when the connector has no pool or database
    */
   public async connectWith(connector: IConnector, dbType: string): Promise<void> {
     try {
