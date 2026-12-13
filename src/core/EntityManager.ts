@@ -598,6 +598,9 @@ export class EntityManager implements BaseEntityManager {
    * Idempotent: re-running with the same strategy is a no-op because the
    * `nameExplicit` flag is preserved and column names are already
    * snake-cased on the second pass.
+   *
+   * @throws OrmError `INVALID_CONFIG` when an EntityManager that has not been
+   * shut down uses different names for one of the entities.
    */
   static applyNamingStrategyToEntities(
     entities: Iterable<ClazzType<any>>,
