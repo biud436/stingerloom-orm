@@ -18,6 +18,8 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
 
 ### Fixed
 
+- **Two connections can no longer rename an entity under each other.** Table and column names are written onto the entity class, so registering one class on a second connection with a different `namingStrategy` renamed the columns the first `EntityManager` was querying ("table ... has no column named displayName"). `register()` and `attach()` now throw `ORM_INVALID_CONFIG` when the strategy would change names an `EntityManager` that has not been shut down is using, before opening a pool; `EntityManager.applyNamingStrategyToEntities()` throws the same way. Strategies that resolve the same names, and entities whose names are all explicit, are unaffected.
+- **`@CreateTimestamp`, `@UpdateTimestamp`, `@DeletedAt` and `@Version` follow a later naming strategy.** They kept the column name the first strategy gave them, so after an `EntityManager` with `SnakeNamingStrategy` shut down, another with the default strategy queried `deleted_at` on a table whose column is `deletedAt`.
 - **A generated MySQL / MariaDB migration keeps a column's default when it changes the column's type.** `MODIFY COLUMN` restates the whole column, and it carried only a declared default, so a column whose type, length or ENUM values changed lost a default the entity did not declare. `down()` restated the declared default instead of the previous one. Both now use the default the database has.
 - **A failed migration that runs outside the runner's transaction no longer reports statements it rolled back as applied.** The runner's error listed every statement the migration ran; it now leaves out those between a `BEGIN` and a `ROLLBACK` the migration ran itself.
 

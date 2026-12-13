@@ -18,7 +18,11 @@ import type { IDataSource } from "../../dialects/IDataSource";
 import type { NamingStrategy } from "../generators/NamingStrategy";
 import type { StingerloomPlugin } from "../plugin/StingerloomPlugin";
 import type { EntityManagerInternals } from "../EntityManagerInternals";
-import { applyNamingStrategyToEntities } from "./applyNamingStrategy";
+import {
+  applyNamingStrategyToEntities,
+  assertNamingStrategyAvailable,
+  releaseNamingStrategyHolds,
+} from "./applyNamingStrategy";
 import { validateRelationGraph } from "../RelationGraphValidator";
 import { resolveDriverPair } from "./DriverResolver";
 
@@ -92,6 +96,14 @@ export class ConnectionLifecycle {
     // finish the async auto-detection before any query can deserialize rows.
     await DeserializerRegistry.ensureDefaultDetected();
 
+    // Before connecting, so a strategy that would rename entities another
+    // live manager uses opens no pool.
+    assertNamingStrategyAvailable(
+      (await resolveEntityGlobs(databaseClientOptions.entities ?? [])) as ClazzType<any>[],
+      databaseClientOptions.namingStrategy,
+      this.ctx,
+    );
+
     if (databaseClientOptions.namingStrategy) {
       this.host.useNamingStrategy(databaseClientOptions.namingStrategy);
     }
@@ -99,6 +111,7 @@ export class ConnectionLifecycle {
     applyNamingStrategyToEntities(
       this.ctx.getEntities(),
       databaseClientOptions.namingStrategy,
+      this.ctx,
     );
     // Before any DDL, so a broken relation graph creates no tables. Not on
     // attach(): an attached scope may be a subset of what another
@@ -165,15 +178,21 @@ export class ConnectionLifecycle {
       synchronize: false,
     } as DatabaseClientOptions;
 
+    const resolvedEntities = await resolveEntityGlobs(effective.entities ?? []);
+    assertNamingStrategyAvailable(
+      resolvedEntities as ClazzType<any>[],
+      effective.namingStrategy,
+      this.ctx,
+    );
+
     if (effective.namingStrategy) {
       this.host.useNamingStrategy(effective.namingStrategy);
     }
 
-    const resolvedEntities = await resolveEntityGlobs(effective.entities ?? []);
     this.host.setEntities(resolvedEntities as ClazzType<any>[]);
 
     await this.initializeFromConnection(effective, connectionName);
-    applyNamingStrategyToEntities(this.ctx.getEntities(), effective.namingStrategy);
+    applyNamingStrategyToEntities(this.ctx.getEntities(), effective.namingStrategy, this.ctx);
     // synchronize: false ensures registerEntities() runs metadata setup
     // without firing any DDL — same per-EM state as register(), just no
     // schema mutation.
@@ -338,6 +357,8 @@ export class ConnectionLifecycle {
 
     // 3. Clear event listeners / subscribers / dirty entities
     this.host.clearRuntimeState();
+    // ...and stop pinning the entity names this manager resolved.
+    releaseNamingStrategyHolds(this.ctx);
 
     // 4. Clean up QueryTracker
     queryTracker?.removeAllListeners();

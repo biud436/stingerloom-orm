@@ -819,6 +819,7 @@ Only the overridden method changes; all other identifiers continue to use the de
 - **Naming strategy is applied at registration time.** Changing the strategy on an already-live table requires a migration, not a code change.
 - **Identifier length matters.** PostgreSQL truncates identifiers at 63 bytes. `DefaultNamingStrategy` has a hash-fallback path to stay within that limit — replicate it in your custom strategy or your migration will silently rename constraints.
 - **The strategy does not control constraint-drop SQL.** It only produces names; if you change strategies after tables exist, old constraints keep their original names until you migrate them.
+- **Connections that share an entity class must agree on its names.** Table and column names are written onto the entity class, and every `EntityManager` reads them from there. If a second connection registers the same class with a strategy that resolves different names while the first `EntityManager` is still open, `register()` and `attach()` throw `ORM_INVALID_CONFIG`. Give both connections the same strategy, or call `propagateShutdown()` on the first `EntityManager` before you switch.
 
 ---
 
