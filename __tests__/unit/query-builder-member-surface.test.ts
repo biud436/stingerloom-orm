@@ -11,7 +11,11 @@ import * as ts from "typescript";
  * members are part of the API as much as the public ones. The members are
  * read from the checker, not from the declaration text: a member that moves
  * to another file or a base class keeps its entry, and only a change a
- * subclass or caller can see changes the fixture.
+ * subclass or caller can see changes the fixture. Types are printed as seen
+ * from the class, by name and with the members of each union sorted: the
+ * checker qualifies a type the declaring file does not import with its
+ * module path, and prints a union in the order its types were created, and
+ * moving a declaration changes both.
  *
  * When a member changes on purpose, regenerate the fixture in the same
  * commit with `UPDATE_QUERY_BUILDER_SURFACE=1 npx jest
@@ -28,6 +32,42 @@ const CLASSES: Record<string, string> = {
 };
 
 const FORMAT = ts.TypeFormatFlags.NoTruncation | ts.TypeFormatFlags.WriteArrowStyleSignature;
+/** The node builder flags `typeToString(type, at, FORMAT)` builds with. */
+const NODE_FORMAT =
+  ((FORMAT & ts.TypeFormatFlags.NodeBuilderFlagsMask) as number as ts.NodeBuilderFlags) |
+  ts.NodeBuilderFlags.IgnoreErrors |
+  ts.NodeBuilderFlags.NoTruncation;
+const printer = ts.createPrinter({ removeComments: true });
+
+/**
+ * `node` with every `import("…").Name` written as `Name` and the members of
+ * every union sorted by their text.
+ */
+function normalizeTypeNode(node: ts.Node, source: ts.SourceFile): ts.Node {
+  const text = (n: ts.Node) => printer.printNode(ts.EmitHint.Unspecified, n, source);
+  const visit = (n: ts.Node): ts.Node => {
+    const visited = ts.visitEachChild(n, visit, undefined);
+    if (ts.isImportTypeNode(visited) && visited.qualifier && !visited.isTypeOf) {
+      return ts.factory.createTypeReferenceNode(visited.qualifier, visited.typeArguments);
+    }
+    if (!ts.isUnionTypeNode(visited)) return visited;
+    const sorted = [...visited.types].sort((a, b) => {
+      const left = text(a);
+      const right = text(b);
+      return left < right ? -1 : left > right ? 1 : 0;
+    });
+    return ts.factory.updateUnionTypeNode(visited, ts.factory.createNodeArray(sorted));
+  };
+  return visit(node);
+}
+
+/** `type` as written from inside `enclosing`, normalized by {@link normalizeTypeNode}. */
+function printType(checker: ts.TypeChecker, type: ts.Type, enclosing: ts.Node): string {
+  const node = checker.typeToTypeNode(type, enclosing, NODE_FORMAT);
+  if (!node) return checker.typeToString(type, enclosing, FORMAT);
+  const source = enclosing.getSourceFile();
+  return printer.printNode(ts.EmitHint.Unspecified, normalizeTypeNode(node, source), source);
+}
 
 function collectMembers(): Record<string, Record<string, string>> {
   const configPath = path.join(ROOT, "tsconfig.json");
@@ -63,7 +103,7 @@ function collectMembers(): Record<string, Record<string, string>> {
         if (property.flags & ts.SymbolFlags.Optional) parts.push("optional");
         const memberType = checker.getTypeOfSymbolAtLocation(property, at);
         members[`${prefix}${property.name}`] =
-          `${parts.join(" ")}: ${checker.typeToString(memberType, at, FORMAT)}`;
+          `${parts.join(" ")}: ${printType(checker, memberType, declaration)}`;
       }
     };
     const constructorType = checker.getTypeOfSymbolAtLocation(symbol, declaration);
