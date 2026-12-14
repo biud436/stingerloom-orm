@@ -2,11 +2,7 @@
 import sql, { Sql, raw, join, type RawValue } from "../utils/sqlTag";
 import { Conditions } from "./Conditions";
 import { resolveWhereClause, type WhereResolverOptions } from "./WhereResolver";
-import {
-  attachWhereValueTransform,
-  attachedWhereValueTransform,
-  aggregateFromStored,
-} from "./WhereValueTransform";
+import { attachedWhereValueTransform } from "./WhereValueTransform";
 import type { WhereClause } from "../dialects/FindOption";
 import { LockMode } from "../dialects/FindOption";
 import { requestedRelationNames } from "./RelationTree";
@@ -41,7 +37,6 @@ import {
 } from "./entity-manager/CursorKeyset";
 import { coerceRows, type RawResultOptions } from "./RawValueCoercion";
 import { COLUMN_TOKEN } from "../decorators/Column";
-import { buildPropertyToColumnMap as buildSharedPropertyToColumnMap } from "./PropertyColumnMap";
 import { InheritanceResolver } from "./InheritanceResolver";
 import {
   collectTableComputedColumns,
@@ -73,7 +68,7 @@ import {
 } from "./expressions/ConditionLike";
 import { resolveConditionInput } from "./expressions/conditionInput";
 import { OrderExpression, isOrderExpression } from "./expressions/OrderExpression";
-import { resolveColumnOrExpression, withColumnNames } from "./expressions/bareColumnRef";
+import { resolveColumnOrExpression } from "./expressions/bareColumnRef";
 import {
   AggregateExpression,
   AggregateCondition,
@@ -112,11 +107,8 @@ import type {
   DateComponent,
   FullTextSearchOptions,
 } from "../dialects/DialectExpression";
-import type { InheritanceStrategy } from "../decorators/Inheritance";
 import type { ColumnMetadata } from "../scanner/ColumnScanner";
-import type { DialectExpression } from "../dialects/DialectExpression";
 import type { RelationMetadataResolver } from "./RelationMetadataResolver";
-import type { EntityManagerInternals } from "./EntityManagerInternals";
 import type { EntityScannerMetadata } from "../scanner";
 import { JoinOnBuilder } from "./query-builder/join/JoinOnBuilder";
 import {
@@ -136,20 +128,16 @@ import { WhereGroupBuilder } from "./query-builder/where-group/WhereGroupBuilder
 import { lockClause, lockDialectOf } from "./LockClause";
 import { resolveUndefinedOperatorValue } from "./query-builder/whereArguments";
 import { runInternalQuery } from "./entity-manager/internal-query";
+import {
+  SelectQueryBuilderCore,
+  emInternals,
+  internalState,
+} from "./select-query-builder/SelectQueryBuilderCore";
 import type {
   RowValidator,
   ArrayValidator,
   WhereOperator,
 } from "./query-builder/types";
-
-/**
- * Entry in the alias registry: maps a table alias to its entity metadata.
- */
-interface AliasEntry {
-  entity: ClazzType<any>;
-  tableName: string;
-  propertyToColumnMap: Map<string, string>;
-}
 
 export { JoinOnBuilder };
 
@@ -182,25 +170,6 @@ export type { QEntity, QEntityDynamicAccess };
 
 export { WhereGroupBuilder };
 export type { RowValidator, ArrayValidator, WhereOperator };
-
-/**
- * Narrow, typed view of the `EntityManager` internals this builder reads.
- *
- * `EntityManager` keeps `resolver` and `_ctx` private on its public type, so
- * the builder narrows through {@link SelectQueryBuilder.emInternals} — a
- * single sanctioned cast — instead of scattering `as any` at every access
- * site. Members mirror the real EntityManager, which always carries them;
- * the runtime guards at the call sites stay in place because query-builder
- * unit tests construct partial EM doubles that may omit any of these.
- */
-interface EntityManagerInternalView {
-  readonly resolver: RelationMetadataResolver;
-  readonly _ctx: EntityManagerInternals;
-  emitAfterLoad(
-    entityClass: ClazzType<unknown>,
-    entities: unknown,
-  ): Promise<void>;
-}
 
 /**
  * Type-safe column reference: entity property keys (string keys only).
@@ -243,193 +212,7 @@ type OrderBySpec<T> = {
  * users[0].email; // ✗ Compile error — "email" not in Pick<User, "id" | "name">
  * ```
  */
-export class SelectQueryBuilder<T, TResult = T> {
-  protected readonly alias: string;
-  protected readonly entity: ClazzType<T>;
-  protected readonly em: EntityManager;
-
-  /**
-   * Single narrowing point for the EntityManager internals (see
-   * {@link EntityManagerInternalView}). Read live on every access — never
-   * cached — so test-time reassignment of `em.resolver` etc. is honored.
-   */
-  private get emInternals(): EntityManagerInternalView {
-    return this.em as unknown as EntityManagerInternalView;
-  }
-
-  protected selectColumns: string[] | "*" = "*";
-  protected distinct = false;
-  protected whereClauses: Sql[] = [];
-  /**
-   * ORDER BY entries. `column` is a string when the source was a
-   * resolved column reference / pre-rendered identifier; it's a
-   * parameterized {@link Sql} when the source was a
-   * {@link ScalarExpression} carrying bound parameters (e.g.
-   * `Expressions.dateTrunc(col, "week")`).
-   */
-  protected orderByClauses: Array<{
-    column: string | Sql;
-    direction: "ASC" | "DESC";
-    /** Optional NULLS FIRST/LAST position (Postgres/SQLite native; emulated on MySQL). */
-    nulls?: "FIRST" | "LAST";
-    /** When true, `column` is a pre-rendered SQL fragment — bypass resolver. */
-    isRaw?: boolean;
-  }> = [];
-  /**
-   * GROUP BY entries. Stored as parameterized {@link Sql} so derived
-   * expressions (e.g. `Expressions.dateTrunc(col, "week")`) keep their
-   * bindings instead of being inlined as strings.
-   */
-  protected groupByCols: Sql[] = [];
-  protected havingClauses: Sql[] = [];
-  protected joinClauses: Array<{
-    type: "LEFT" | "INNER" | "RIGHT";
-    table: string;
-    alias: string;
-    condition: Sql;
-    /**
-     * Entity behind the joined table when known (entity-aware / relation
-     * joins). Lets the render step scope the JOIN by tenant at execution
-     * time. String-based joins stay undefined and unscoped by design.
-     */
-    joinedEntity?: ClazzType<any>;
-    /**
-     * Set by the relation joins (`leftJoinRelation*` / `innerJoinRelation*`),
-     * whose ON clause the ORM owns. Only these get the joined entity's
-     * soft-delete predicate at render time — an explicit `leftJoin(Entity,
-     * alias, on)` keeps the ON clause the caller wrote, so an audit query
-     * over soft-deleted rows stays expressible.
-     */
-    relationJoin?: boolean;
-    /**
-     * The derived table the JOIN reads in place of `table` when the joined
-     * entity spans tables of a JOINED hierarchy (see
-     * {@link hierarchyJoinSource}).
-     */
-    source?: Sql;
-  }> = [];
-  protected limitValue: number | [number, number] | undefined;
-  protected offsetValue: number | undefined;
-  protected lockClause: string | undefined;
-  /** Per-builder query result cache request (see {@link cache}). */
-  protected cacheOption:
-    | boolean
-    | number
-    | { ttl?: number; tag?: string }
-    | undefined;
-  protected withDeletedFlag = false;
-  protected withoutTenantScopeFlag = false;
-  protected extraSegments: Sql[] = [];
-  protected rowValidator: RowValidator<any> | undefined;
-  protected arrayValidatorFn: ArrayValidator<any> | undefined;
-  protected selectedPropertyKeys: string[] | null = null;
-  /**
-   * Deferred SELECT projections built from {@link AliasedExpression}s /
-   * {@link AggregateExpression}s via `select([...])`.
-   *
-   * Stored unresolved and rendered at build time (see
-   * {@link renderAliasedProjections}) rather than eagerly at `select()` call
-   * time. Deferral lets a projection reference a JOIN alias that is
-   * registered *after* the `select()` call — e.g. a nested-set self-join
-   * where `select([parent.name.as(...)])` precedes
-   * `innerJoin(Category, "parent", ...)`. Eager resolution left such columns
-   * unqualified (`parent.name` instead of `parent.CTGR_NM`).
-   *
-   * When non-null, this takes precedence over both {@link selectColumns} and
-   * {@link selectExpressions} in the build path — the SELECT segment is
-   * emitted via `RawQueryBuilder.selectFragments()` so bound values (e.g.
-   * JSON path literals on MySQL) are preserved through execution.
-   */
-  protected aliasedProjections:
-    | Array<AliasedExpression | AggregateExpression>
-    | null = null;
-  protected indexHints: Array<{
-    type: "USE" | "FORCE" | "IGNORE";
-    indexName: string;
-  }> = [];
-  protected pgHints: string[] = [];
-
-  /** Maps TypeScript property names to DB column names (NamingStrategy). */
-  protected propertyToColumnMap?: Map<string, string>;
-
-  /** Dialect-specific SQL expression generator (ILIKE, full-text search, etc.). */
-  protected dialectExpression?: DialectExpression;
-
-  /**
-   * Registry mapping table aliases to their entity metadata.
-   * Enables cross-entity column resolution: `"u.firstName"` → `"u"."first_name"`.
-   */
-  protected aliasRegistry: Map<string, AliasEntry> = new Map();
-
-  /**
-   * The resolver every string and expression of this builder renders
-   * through. It also knows the aliases' column names, so a string slot
-   * quotes a column whose name is not a plain identifier (`first-name`)
-   * instead of emitting it as SQL — see {@link namesColumn}.
-   */
-  private readonly columnResolver: ColumnResolver = withColumnNames(
-    (ref) => this.resolveColumn(ref),
-    (ref) => this.namesColumn(ref),
-  );
-
-  /**
-   * Parameterized SQL expressions for the SELECT clause.
-   * Unlike `selectColumns` (string[]), these preserve `sql-template-tag` parameter bindings.
-   * Used by `addSelectSubquery()` and `withCount()` for scalar subqueries in SELECT.
-   */
-  protected selectExpressions: Sql[] = [];
-
-  /**
-   * #370: joined-entity selections registered by the *AndSelect methods.
-   * Each entry drives result nesting in getMany()/getOne(): the row segment
-   * whose keys carry the `${alias}_` prefix hydrates into `property` on the
-   * entity bound to `sourceAlias`. `property` is null when the join target
-   * could not be matched to a relation (plain entity joins without a
-   * corresponding @ManyToOne/@OneToOne/@OneToMany) — those columns are
-   * stripped from the root entity but stay available via getRawMany().
-   */
-  protected joinedSelections: Array<{
-    alias: string;
-    sourceAlias: string;
-    property: string | null;
-    kind: "many-to-one" | "one-to-one" | "one-to-many";
-    entity: ClazzType<any>;
-  }> = [];
-
-  /** #370: true once the root `alias.*` has been expanded to `alias_col`-aliased columns. */
-  protected rootSelectExpanded = false;
-
-  // ── Inheritance state ──────────────────────────────────
-  protected inheritanceStrategy: InheritanceStrategy | null = null;
-  protected isInheritanceChild = false;
-  protected isPolymorphicQuery = false;
-  protected discriminatorColumnName?: string;
-  protected discriminatorMap?: Map<string, ClazzType<any>>;
-
-  /** TPT child: route parent-only columns to parent table alias. */
-  protected tptParentInfo?: {
-    alias: string;
-    tableName: string;
-    parentOnlyColumns: Set<string>;
-  };
-  /** TPT child: explicit SELECT list (child cols + parent cols from different tables). */
-  protected tptSelectColumns?: string[];
-
-  /** TPT polymorphic: discriminator value → child table name (for result prefix stripping). */
-  protected tptChildPrefixMap?: Map<string, string>;
-
-  /**
-   * TPT polymorphic: qualifies a column with the table that holds it — a
-   * subclass table (LEFT JOINed under its own name) for a column only
-   * subclasses hold, the queried alias otherwise.
-   */
-  protected tptRootColumn?: (dbCol: string) => string;
-  /** TPT polymorphic: extra SELECT expressions for child own columns (prefixed). */
-  protected tptPolymorphicSelectColumns?: string[];
-
-  /** TPC polymorphic: UNION ALL subquery for FROM clause. */
-  protected tpcFromSql?: Sql;
-
+export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderCore<T> {
   /**
    * STI / TPC polymorphic root: every column the hierarchy's rows occupy plus
    * the discriminator — what the root `alias.*` expands to when a joined
@@ -451,36 +234,6 @@ export class SelectQueryBuilder<T, TResult = T> {
    * caller asked for them by name.
    */
   private explicitColumns = new Set<string>();
-
-  constructor(entity: ClazzType<T>, alias: string, em: EntityManager) {
-    this.entity = entity;
-    this.alias = alias;
-    this.em = em;
-  }
-
-  /** Set the property-to-column mapping for NamingStrategy support. */
-  setPropertyToColumnMap(map: Map<string, string>): this {
-    this.propertyToColumnMap = map;
-    // Also register main entity in alias registry
-    const resolver = this.emInternals.resolver;
-    if (resolver) {
-      const metadata = resolver.resolveEntityMetadata(this.entity);
-      if (metadata) {
-        this.aliasRegistry.set(this.alias, {
-          entity: this.entity,
-          tableName: metadata.name,
-          propertyToColumnMap: map,
-        });
-      }
-    }
-    return this;
-  }
-
-  /** Set the dialect expression strategy for operator translation. */
-  setDialectExpression(expr: DialectExpression): this {
-    this.dialectExpression = expr;
-    return this;
-  }
 
   /**
    * Apply inheritance strategy setup. Called automatically by EntityManager.createQueryBuilder()
@@ -691,7 +444,7 @@ export class SelectQueryBuilder<T, TResult = T> {
         resolver,
         wrap: (n) => this.em.wrap(n),
         wrapTable: (n) => this.em.wrapTable(n),
-        typedNullPadding: this.emInternals._ctx?.isPostgres?.() ?? false,
+        typedNullPadding: emInternals(this.em)._ctx?.isPostgres?.() ?? false,
       },
       this.entity,
       discColumn,
@@ -707,68 +460,6 @@ export class SelectQueryBuilder<T, TResult = T> {
 
   // ── Helpers ──────────────────────────────────────────────
 
-  /** Qualify a column with the main alias: `"u"."name"` */
-  protected col(column: string): string {
-    const dbCol = this.propertyToColumnMap?.get(column) ?? column;
-    // TPT child: route parent-only columns to parent table alias
-    if (this.tptParentInfo?.parentOnlyColumns.has(dbCol)) {
-      return `${this.em.wrap(this.tptParentInfo.alias)}.${this.em.wrap(dbCol)}`;
-    }
-    if (this.tptRootColumn) return this.tptRootColumn(dbCol);
-    return `${this.em.wrap(this.alias)}.${this.em.wrap(dbCol)}`;
-  }
-
-  /** Qualify a column for a different alias, resolving property names via alias registry. */
-  protected qualifiedCol(tableAlias: string, column: string): string {
-    // The queried alias routes a column to the table of the hierarchy that
-    // holds it, as an unqualified reference does.
-    if (tableAlias === this.alias) return this.col(column);
-    const entry = this.aliasRegistry.get(tableAlias);
-    if (entry) {
-      const dbCol = entry.propertyToColumnMap.get(column) ?? column;
-      return `${this.em.wrap(tableAlias)}.${this.em.wrap(dbCol)}`;
-    }
-    return `${this.em.wrap(tableAlias)}.${this.em.wrap(column)}`;
-  }
-
-  /**
-   * Resolve a column reference that may use `"alias.property"` notation.
-   *
-   * - `"u.firstName"` → splits on dot, looks up alias `"u"` in registry,
-   *   maps property `"firstName"` → DB column `"first_name"` → `"u"."first_name"`
-   * - `"firstName"` → no dot, delegates to `col()` (main entity)
-   */
-  protected resolveColumn(ref: string): string {
-    const dotIndex = ref.indexOf(".");
-    if (dotIndex > 0) {
-      const alias = ref.substring(0, dotIndex);
-      const property = ref.substring(dotIndex + 1);
-      return this.qualifiedCol(alias, property);
-    }
-    return this.col(ref);
-  }
-
-  /**
-   * Whether `ref` is exactly a property key or DB column name of the queried
-   * alias, or `alias.name` for a registered alias. Only the string slots ask:
-   * a name that is not a plain identifier is a column when it is one of
-   * these, and SQL otherwise.
-   */
-  private namesColumn(ref: string): boolean {
-    const dotIndex = ref.indexOf(".");
-    if (dotIndex > 0) {
-      const entry = this.aliasRegistry.get(ref.substring(0, dotIndex));
-      return (
-        entry !== undefined &&
-        mapNamesColumn(entry.propertyToColumnMap, ref.substring(dotIndex + 1))
-      );
-    }
-    return (
-      mapNamesColumn(this.propertyToColumnMap, ref) ||
-      (this.tptParentInfo?.parentOnlyColumns.has(ref) ?? false)
-    );
-  }
-
   /**
    * @internal Build the {@link WhereResolverOptions} used to translate a
    * Prisma-style {@link WhereClause} object into qualified SQL conditions —
@@ -779,7 +470,7 @@ export class SelectQueryBuilder<T, TResult = T> {
    * `ilike` / `search` operators render correctly.
    */
   private whereClauseResolverOptions(): WhereResolverOptions {
-    const ctx = this.emInternals._ctx;
+    const ctx = emInternals(this.em)._ctx;
     const dialect: "mysql" | "postgres" | "sqlite" = ctx?.isMySqlFamily?.()
       ? "mysql"
       : ctx?.isSqlite?.()
@@ -883,71 +574,6 @@ export class SelectQueryBuilder<T, TResult = T> {
     );
     if (resolved.length === 0) return null;
     return resolved.length === 1 ? resolved[0] : Conditions.and(resolved);
-  }
-
-  /**
-   * Build a property-to-column map from entity metadata.
-   * Delegates to the shared {@link buildSharedPropertyToColumnMap} helper
-   * (also backing EntityManager and SchemaGenerator), kept as a protected
-   * method so subclass query builders retain their extension point.
-   *
-   * Folds in `@ManyToOne`/`@OneToOne` FK backing-property mappings
-   * (e.g. `workspaceId` → `workspace_id`) when the metadata carries an
-   * entity reference, so `qAlias(Entity).fkProp` resolves correctly.
-   */
-  protected buildPropertyToColumnMapFromMetadata(
-    metadata: { target?: ClazzType<any>; columns: ColumnMetadata[] },
-  ): Map<string, string> {
-    const map = buildSharedPropertyToColumnMap(
-      metadata,
-      this.emInternals.resolver,
-    );
-    attachWhereValueTransform(map, metadata.columns);
-    return map;
-  }
-
-  /**
-   * Maps the operand of a string-column where (`where("u.price", ">", 12)`)
-   * through the column's `transformer.to`, so it is compared in the stored
-   * representation. `null` and raw `sql` operands are left as written.
-   */
-  private toStoredOperand(ref: string, value: any): any {
-    if (
-      value === null ||
-      value === undefined ||
-      (typeof value === "object" && "sql" in value)
-    ) {
-      return value;
-    }
-    const dot = ref.indexOf(".");
-    const map =
-      dot > 0
-        ? this.aliasRegistry.get(ref.substring(0, dot))?.propertyToColumnMap
-        : this.propertyToColumnMap;
-    const transform = attachedWhereValueTransform(map);
-    return transform
-      ? transform(dot > 0 ? ref.substring(dot + 1) : ref, value)
-      : value;
-  }
-
-  private aggregateFromStored(fn: string, ref: string, value: number): number {
-    const dot = ref.indexOf(".");
-    const map =
-      dot > 0
-        ? this.aliasRegistry.get(ref.substring(0, dot))?.propertyToColumnMap
-        : this.propertyToColumnMap;
-    return aggregateFromStored(
-      map,
-      fn,
-      dot > 0 ? ref.substring(dot + 1) : ref,
-      value,
-    );
-  }
-
-  private toStoredOperands(ref: string, values: any): any {
-    return Array.isArray(values)
-      ? values.map((v) => this.toStoredOperand(ref, v))
-      : values;
   }
 
   // ── SELECT ───────────────────────────────────────────────
@@ -1078,7 +704,7 @@ export class SelectQueryBuilder<T, TResult = T> {
     for (const agg of aggregates) {
       const resolvedAlias = agg.alias ?? agg.getAlias();
       const fn = agg.renderFunction(
-        this.columnResolver,
+        internalState(this).columnResolver,
         this.dialectExpression,
       );
       fragments.push(`${fn.sql} AS ${this.em.wrap(resolvedAlias)}`);
@@ -1121,7 +747,7 @@ export class SelectQueryBuilder<T, TResult = T> {
    */
   private renderAliasedProjections(): Sql[] {
     const fragments: Sql[] = [];
-    const resolver = this.columnResolver;
+    const resolver = internalState(this).columnResolver;
     for (const p of this.aliasedProjections ?? []) {
       if (isAliasedExpression(p)) {
         const inner = p.renderer(resolver, this.dialectExpression);
@@ -1177,7 +803,7 @@ export class SelectQueryBuilder<T, TResult = T> {
    * raw-SQL caveat.
    */
   private resolveStringEntry(token: string, clause: string): string {
-    return resolveColumnOrExpression(token, this.columnResolver, clause);
+    return resolveColumnOrExpression(token, internalState(this).columnResolver, clause);
   }
 
   addSelect(expr: AggregateExpression): this;
@@ -1223,7 +849,7 @@ export class SelectQueryBuilder<T, TResult = T> {
           );
         }
         const inner = result.renderer(
-          this.columnResolver,
+          internalState(this).columnResolver,
           this.dialectExpression,
         );
         this.selectExpressions.push(
@@ -1246,7 +872,7 @@ export class SelectQueryBuilder<T, TResult = T> {
       // these fragments are appended to the existing SELECT list at
       // build time.
       const inner = expr.renderer(
-        this.columnResolver,
+        internalState(this).columnResolver,
         this.dialectExpression,
       );
       this.selectExpressions.push(
@@ -1263,7 +889,7 @@ export class SelectQueryBuilder<T, TResult = T> {
       // stringified path.
       if (this.aggregateNeedsParamPath(expr as AggregateExpression)) {
         const inner = expr.renderFunction(
-          this.columnResolver,
+          internalState(this).columnResolver,
           this.dialectExpression,
         );
         this.selectExpressions.push(
@@ -1271,7 +897,7 @@ export class SelectQueryBuilder<T, TResult = T> {
         );
         return this;
       }
-      const fn = expr.renderFunction(this.columnResolver);
+      const fn = expr.renderFunction(internalState(this).columnResolver);
       this.appendSelectFragment(`${fn.sql} AS ${this.em.wrap(resolvedAlias)}`);
       return this;
     }
@@ -1462,7 +1088,7 @@ export class SelectQueryBuilder<T, TResult = T> {
   whereIn(column: string, values: any[]): this;
   whereIn(column: string, values: any[]): this {
     this.whereClauses.push(
-      Conditions.in(this.resolveColumn(column), this.toStoredOperands(column, values)),
+      Conditions.in(this.resolveColumn(column), internalState(this).toStoredOperands(column, values)),
     );
     return this;
   }
@@ -1698,7 +1324,7 @@ export class SelectQueryBuilder<T, TResult = T> {
     onBuilder: (join: JoinOnBuilder) => JoinOnBuilder,
     andSelect = false,
   ): this {
-    const resolver = this.emInternals.resolver;
+    const resolver = emInternals(this.em).resolver;
     if (!resolver) {
       throw new OrmError(
         OrmErrorCode.ENTITY_METADATA_NOT_FOUND,
@@ -1720,7 +1346,7 @@ export class SelectQueryBuilder<T, TResult = T> {
       propertyToColumnMap: propToCol,
     });
 
-    const builder = new JoinOnBuilder(this.columnResolver);
+    const builder = new JoinOnBuilder(internalState(this).columnResolver);
     onBuilder(builder);
     const condition = builder.build();
 
@@ -1760,7 +1386,7 @@ export class SelectQueryBuilder<T, TResult = T> {
     property: string;
     kind: "many-to-one" | "one-to-one" | "one-to-many";
   } | null {
-    const resolver = this.emInternals.resolver;
+    const resolver = emInternals(this.em).resolver;
     if (!resolver) return null;
 
     const m2o = resolver
@@ -1863,7 +1489,7 @@ export class SelectQueryBuilder<T, TResult = T> {
     ) {
       return star;
     }
-    const resolver = this.emInternals.resolver;
+    const resolver = emInternals(this.em).resolver;
     const rootMeta = resolver?.resolveEntityMetadata?.(this.entity);
     if (!rootMeta) return star;
 
@@ -1888,7 +1514,7 @@ export class SelectQueryBuilder<T, TResult = T> {
     alias: string,
     andSelect = false,
   ): this {
-    const resolver = this.emInternals.resolver;
+    const resolver = emInternals(this.em).resolver;
     if (!resolver) {
       throw new OrmError(
         OrmErrorCode.ENTITY_METADATA_NOT_FOUND,
@@ -2159,7 +1785,7 @@ export class SelectQueryBuilder<T, TResult = T> {
     mode: "exists" | "count",
     fn?: (subQb: SelectQueryBuilder<any, any>) => void,
   ): Sql {
-    const resolver = this.emInternals.resolver;
+    const resolver = emInternals(this.em).resolver;
     if (!resolver) {
       throw new OrmError(
         OrmErrorCode.ENTITY_METADATA_NOT_FOUND,
@@ -2438,7 +2064,7 @@ export class SelectQueryBuilder<T, TResult = T> {
       (columnOrExpr as { __isScalarExpression?: unknown }).__isScalarExpression === true
     ) {
       const rendered = (columnOrExpr as ScalarExpression).renderer(
-        this.columnResolver,
+        internalState(this).columnResolver,
         this.dialectExpression,
       );
       this.orderByClauses.push({
@@ -2476,7 +2102,7 @@ export class SelectQueryBuilder<T, TResult = T> {
     let column: string | Sql;
     if (expr.renderer) {
       column = expr.renderer(
-        this.columnResolver,
+        internalState(this).columnResolver,
         this.dialectExpression,
       );
     } else if (expr.isRaw) {
@@ -2531,7 +2157,7 @@ export class SelectQueryBuilder<T, TResult = T> {
       if ((entry as { __isScalarExpression?: unknown }).__isScalarExpression === true) {
         return (entry as {
           renderer: (r: ColumnResolver, d?: any) => Sql;
-        }).renderer(this.columnResolver, this.dialectExpression);
+        }).renderer(internalState(this).columnResolver, this.dialectExpression);
       }
       if ((entry as { __isColumnExpression?: unknown }).__isColumnExpression === true) {
         return sql`${raw(this.resolveColumn((entry as { toString(): string }).toString()))}`;
@@ -2561,7 +2187,7 @@ export class SelectQueryBuilder<T, TResult = T> {
       resolveConditionInput(
         condition,
         "SelectQueryBuilder.having()",
-        this.columnResolver,
+        internalState(this).columnResolver,
         this.dialectExpression,
       ),
     );
@@ -2615,7 +2241,7 @@ export class SelectQueryBuilder<T, TResult = T> {
   forShare(): this {
     this.lockClause = lockClause(
       LockMode.PESSIMISTIC_READ,
-      lockDialectOf(this.emInternals._ctx),
+      lockDialectOf(emInternals(this.em)._ctx),
     );
     return this;
   }
@@ -2644,7 +2270,7 @@ export class SelectQueryBuilder<T, TResult = T> {
   forShareNowait(): this {
     this.lockClause = lockClause(
       LockMode.PESSIMISTIC_READ_NOWAIT,
-      lockDialectOf(this.emInternals._ctx),
+      lockDialectOf(emInternals(this.em)._ctx),
     );
     return this;
   }
@@ -2655,7 +2281,7 @@ export class SelectQueryBuilder<T, TResult = T> {
   forShareSkipLocked(): this {
     this.lockClause = lockClause(
       LockMode.PESSIMISTIC_READ_SKIP_LOCKED,
-      lockDialectOf(this.emInternals._ctx),
+      lockDialectOf(emInternals(this.em)._ctx),
     );
     return this;
   }
@@ -2910,7 +2536,7 @@ export class SelectQueryBuilder<T, TResult = T> {
    */
   andWhereGroup(fn: (group: WhereGroupBuilder<T>) => void): this {
     const group = new WhereGroupBuilder<T>(
-      this.columnResolver,
+      internalState(this).columnResolver,
       (id) => this.em.wrap(id),
       this.dialectExpression,
     );
@@ -2937,7 +2563,7 @@ export class SelectQueryBuilder<T, TResult = T> {
    */
   orWhereGroup(fn: (group: WhereGroupBuilder<T>) => void): this {
     const group = new WhereGroupBuilder<T>(
-      this.columnResolver,
+      internalState(this).columnResolver,
       (id) => this.em.wrap(id),
       this.dialectExpression,
     );
@@ -3244,7 +2870,7 @@ export class SelectQueryBuilder<T, TResult = T> {
     const qb = RawQueryBuilderFactory.create() as RawQueryBuilder;
 
     // Database type
-    const internals = this.emInternals._ctx;
+    const internals = emInternals(this.em)._ctx;
     if (internals.isMySqlFamily()) qb.setDatabaseType("mysql");
     else if (internals.isSqlite?.()) qb.setDatabaseType("sqlite");
     else qb.setDatabaseType("postgresql");
@@ -3327,7 +2953,7 @@ export class SelectQueryBuilder<T, TResult = T> {
 
     // Soft delete auto-filter (use local copy to avoid mutating shared state)
     const effectiveWhere = [...this.whereClauses];
-    const resolver = this.emInternals.resolver;
+    const resolver = emInternals(this.em).resolver;
     if (resolver) {
       const deletedAtColumn = resolver.getDeletedAtColumn(this.entity);
       if (deletedAtColumn && !this.withDeletedFlag) {
@@ -3416,7 +3042,7 @@ export class SelectQueryBuilder<T, TResult = T> {
     // PostgreSQL types a parameter in a DISTINCT select list as text, which
     // a timestamp or integer column then rejects. Outside the DISTINCT the
     // INSERT types it by its target column.
-    if (outputs.length > 0 && this.distinct && this.emInternals._ctx?.isPostgres?.()) {
+    if (outputs.length > 0 && this.distinct && emInternals(this.em)._ctx?.isPostgres?.()) {
       const src = raw(this.em.wrap("__src"));
       return sql`SELECT ${src}.*, ${join(outputs, ", ")} FROM (${this.toSql()}) AS ${src}`;
     }
@@ -3493,7 +3119,7 @@ export class SelectQueryBuilder<T, TResult = T> {
   private resolveCachePolicy(): QueryCachePolicy | undefined {
     if (!this.cacheOption || this.lockClause) return undefined;
     // Partial EM doubles in unit tests may omit any internals member.
-    const cacheManager = this.emInternals._ctx?.getQueryCache?.();
+    const cacheManager = emInternals(this.em)._ctx?.getQueryCache?.();
     if (!cacheManager) return undefined;
     const joined = this.joinedSelections
       .map((s) => s.entity)
@@ -3566,7 +3192,7 @@ export class SelectQueryBuilder<T, TResult = T> {
    */
   protected async notifyAfterLoad(entities: TResult[]): Promise<void> {
     if (!entities?.length) return;
-    const emit = this.emInternals.emitAfterLoad;
+    const emit = emInternals(this.em).emitAfterLoad;
     if (typeof emit !== "function") return;
     await emit.call(this.em, this.entity, entities);
   }
@@ -3588,7 +3214,7 @@ export class SelectQueryBuilder<T, TResult = T> {
    */
   protected transformJoinedEntityRows(rows: any[]): TResult[] {
     const transformer = ResultTransformerFactory.create();
-    const resolver = this.emInternals.resolver;
+    const resolver = emInternals(this.em).resolver;
     const rootMeta = resolver?.resolveEntityMetadata?.(this.entity);
     const pkNamesOf = (entity: ClazzType<any>): string[] => {
       const meta = resolver?.resolveEntityMetadata?.(entity);
@@ -4411,7 +4037,7 @@ export class SelectQueryBuilder<T, TResult = T> {
    * grouping in {@link transformJoinedEntityRows} (`options.primary`).
    */
   protected resolveRootPkColumns(): Array<{ name: string; propertyKey: string }> {
-    const resolver = this.emInternals.resolver;
+    const resolver = emInternals(this.em).resolver;
     const meta = resolver?.resolveEntityMetadata?.(this.entity);
     if (!meta) return [];
     const pks: Array<{ name: string; propertyKey: string }> = [];
@@ -4452,7 +4078,7 @@ export class SelectQueryBuilder<T, TResult = T> {
 
     // Soft delete auto-filter (re-derive, don't mutate shared state)
     const countWhere = [...this.whereClauses];
-    const resolver = this.emInternals.resolver;
+    const resolver = emInternals(this.em).resolver;
     if (resolver) {
       const deletedAtColumn = resolver.getDeletedAtColumn(this.entity);
       if (deletedAtColumn && !this.withDeletedFlag) {
@@ -4488,7 +4114,7 @@ export class SelectQueryBuilder<T, TResult = T> {
    * `addSelect(u.id.count().as("cnt"))` + `getRawMany()`.
    */
   async getCount(): Promise<number> {
-    const internals = this.emInternals._ctx;
+    const internals = emInternals(this.em)._ctx;
     const dbType = internals.isMySqlFamily()
       ? "mysql"
       : internals.isSqlite?.()
@@ -4589,7 +4215,7 @@ export class SelectQueryBuilder<T, TResult = T> {
     fn: "SUM" | "AVG" | "MIN" | "MAX",
     column: ColumnOf<T>,
   ): Promise<number> {
-    const internals = this.emInternals._ctx;
+    const internals = emInternals(this.em)._ctx;
     const dbType = internals.isMySqlFamily()
       ? "mysql"
       : internals.isSqlite?.()
@@ -4636,7 +4262,7 @@ export class SelectQueryBuilder<T, TResult = T> {
         const value = rows[0].result;
         return value === null || value === undefined
           ? 0
-          : this.aggregateFromStored(
+          : internalState(this).aggregateFromStored(
               fn,
               String(column),
               aggregateToNumber(value, `${fn}(${String(column)})`),
@@ -4659,7 +4285,7 @@ export class SelectQueryBuilder<T, TResult = T> {
     const value = rows[0].result;
     return value === null || value === undefined
       ? 0
-      : this.aggregateFromStored(
+      : internalState(this).aggregateFromStored(
           fn,
           String(column),
           aggregateToNumber(value, `${fn}(${String(column)})`),
@@ -4763,7 +4389,7 @@ export class SelectQueryBuilder<T, TResult = T> {
     offset: number,
     limit: number | undefined,
   ): Promise<Array<Record<string, unknown>>> {
-    const internals = this.emInternals._ctx;
+    const internals = emInternals(this.em)._ctx;
     const isMySql = internals.isMySqlFamily();
     const dbType = isMySql
       ? "mysql"
@@ -4904,7 +4530,7 @@ export class SelectQueryBuilder<T, TResult = T> {
     const tableName = this.resolveTableName();
     const qb = RawQueryBuilderFactory.create() as RawQueryBuilder;
 
-    const internals = this.emInternals._ctx;
+    const internals = emInternals(this.em)._ctx;
     if (internals.isMySqlFamily()) qb.setDatabaseType("mysql");
     else if (internals.isSqlite?.()) qb.setDatabaseType("sqlite");
     else qb.setDatabaseType("postgresql");
@@ -4929,7 +4555,7 @@ export class SelectQueryBuilder<T, TResult = T> {
 
     // Soft delete auto-filter (don't mutate shared state)
     const existsWhere = [...this.whereClauses];
-    const resolver = this.emInternals.resolver;
+    const resolver = emInternals(this.em).resolver;
     if (resolver) {
       const deletedAtColumn = resolver.getDeletedAtColumn(this.entity);
       if (deletedAtColumn && !this.withDeletedFlag) {
@@ -4967,7 +4593,7 @@ export class SelectQueryBuilder<T, TResult = T> {
    * @throws InvalidQueryError when the active driver does not support EXPLAIN.
    */
   async explain(): Promise<ExplainResult> {
-    const internals = this.emInternals._ctx;
+    const internals = emInternals(this.em)._ctx;
     const driver = internals.getDriver?.();
     if (!driver || !driver.supportsExplain()) {
       throw new InvalidQueryError(
@@ -4986,7 +4612,7 @@ export class SelectQueryBuilder<T, TResult = T> {
     // Reuse the dialect-aware parser EntityManager.explain() relies on so the
     // ExplainResult shape (rows/type/possibleKeys/key/cost) stays identical.
     const handler = new ExplainQueryHandler(
-      this.emInternals.resolver,
+      emInternals(this.em).resolver,
       internals,
     );
     return handler.parseExplainResult(rawRows ?? []);
@@ -5057,49 +4683,13 @@ export class SelectQueryBuilder<T, TResult = T> {
   // ── Private ─────────────────────────────────────────────
 
   /**
-   * Append the `tenant_id = <current>` predicate to a WHERE-clause accumulator
-   * under the `"tenant_column"` strategy. No-op when:
-   *   - strategy is not `"tenant_column"`
-   *   - the entity is `@NonTenantEntity()`
-   *   - the current context is unscoped (`MetadataContext.runUnscoped`)
-   *   - this builder has opted out via `withoutTenantScope()`
-   */
-  protected appendTenantPredicate(
-    whereAccumulator: Sql[],
-    entity: ClazzType<any>,
-    alias: string,
-  ): void {
-    if (this.withoutTenantScopeFlag) return;
-    const internals = this.emInternals._ctx;
-    if (!internals?.buildTenantWhereClause) return;
-    const predicate = internals.buildTenantWhereClause(entity, alias);
-    if (predicate) whereAccumulator.push(predicate);
-  }
-
-  /**
-   * Append `alias.deleted_at IS NULL` for an entity carrying `@DeletedAt`,
-   * unless this builder runs `withDeleted()`. The alias must be registered
-   * on this builder so the column name resolves through its property map.
-   */
-  protected appendSoftDeletePredicate(
-    whereAccumulator: Sql[],
-    entity: ClazzType<any>,
-    alias: string,
-  ): void {
-    if (this.withDeletedFlag) return;
-    const deletedAtColumn = this.emInternals.resolver?.getDeletedAtColumn(entity);
-    if (!deletedAtColumn) return;
-    whereAccumulator.push(Conditions.isNull(this.qualifiedCol(alias, deletedAtColumn)));
-  }
-
-  /**
    * The resolvers and identifier wrappers a JOINED hierarchy's derived table
    * is built with — undefined on an EntityManager double that lacks them
    * (query-builder unit tests).
    */
   private joinedSourceContext(): JoinedChildSourceContext | undefined {
-    const inheritanceResolver = this.emInternals._ctx?.getInheritanceResolver?.();
-    const resolver = this.emInternals.resolver;
+    const inheritanceResolver = emInternals(this.em)._ctx?.getInheritanceResolver?.();
+    const resolver = emInternals(this.em).resolver;
     if (!inheritanceResolver || !resolver) return undefined;
     return {
       inheritanceResolver,
@@ -5166,7 +4756,7 @@ export class SelectQueryBuilder<T, TResult = T> {
     if (j.relationJoin) {
       this.appendSoftDeletePredicate(joinPredicates, j.joinedEntity, j.alias);
     }
-    const subtype = this.emInternals._ctx
+    const subtype = emInternals(this.em)._ctx
       ?.getInheritanceResolver?.()
       ?.getSingleTableChildDiscriminator(j.joinedEntity);
     if (subtype) {
@@ -5254,24 +4844,6 @@ export class SelectQueryBuilder<T, TResult = T> {
     return result;
   }
 
-  protected resolveTableName(): string {
-    const resolver = this.emInternals.resolver;
-    if (!resolver) {
-      throw new OrmError(
-        OrmErrorCode.ENTITY_METADATA_NOT_FOUND,
-        `EntityManager not connected. Cannot resolve table name for ${this.entity.name}.`,
-      );
-    }
-    const metadata = resolver.resolveEntityMetadata(this.entity);
-    if (!metadata) {
-      throw new OrmError(
-        OrmErrorCode.ENTITY_METADATA_NOT_FOUND,
-        `Entity metadata not found for ${this.entity.name}. Did you register the entity?`,
-      );
-    }
-    return metadata.name;
-  }
-
   /**
    * @internal Render the accumulated ORDER BY list as a single SQL fragment.
    *
@@ -5319,118 +4891,6 @@ export class SelectQueryBuilder<T, TResult = T> {
     });
 
     return sql`ORDER BY ${join(parts, ", ")}`;
-  }
-
-  protected resolveCondition(
-    columnOrCondition:
-      | string
-      | Sql
-      | ColumnCondition
-      | JsonPathCondition
-      | AggregateCondition
-      | LogicalCondition
-      | ConditionLike,
-    operatorOrValue?: any,
-    value?: any,
-  ): Sql {
-    // All QueryDSL conditions share the ConditionLike contract: column
-    // refs are deferred, so resolve them through the builder's registry
-    // and thread the dialect through for JSON / case-insensitive ops.
-    // Overload 1: a raw Sql condition. Anything else that is not a column
-    // name (undefined, a number, a Date, ...) is not a condition and is
-    // refused rather than spliced into the statement.
-    if (typeof columnOrCondition !== "string") {
-      return resolveConditionInput(
-        columnOrCondition,
-        "SelectQueryBuilder where()/andWhere()/orWhere()",
-        this.columnResolver,
-        this.dialectExpression,
-      );
-    }
-
-    const column = columnOrCondition;
-    const qualified = this.resolveColumn(column);
-
-    // Overload 2: where("name", "Alice") — 2 args, equals
-    if (value === undefined) {
-      const val = operatorOrValue;
-      if (val === null) {
-        return Conditions.isNull(qualified);
-      }
-      if (val instanceof Object && "sql" in val) {
-        // Sql object passed as value
-        return sql`${raw(qualified)} = ${val}`;
-      }
-      if (Array.isArray(val)) {
-        return Conditions.in(qualified, this.toStoredOperands(column, val));
-      }
-      return Conditions.equals(qualified, this.toStoredOperand(column, val));
-    }
-
-    // Overload 3: where("age", ">=", 18) — 3 args, operator
-    const operator = operatorOrValue as string;
-    const stored = (v: any) => this.toStoredOperand(column, v);
-    const normalizedOp = operator.trim().toUpperCase() as WhereOperator;
-
-    switch (normalizedOp) {
-      case "=":
-        // `col = NULL` is always UNKNOWN; rewrite to IS NULL so the explicit
-        // operator form matches the two-arg `where(col, null)` shorthand.
-        if (value === null) return Conditions.isNull(qualified);
-        return Conditions.equals(qualified, stored(value));
-      case "!=":
-      case "<>":
-        if (value === null) return Conditions.isNotNull(qualified);
-        return Conditions.notEquals(qualified, stored(value));
-      case ">":
-        return Conditions.gt(qualified, stored(value));
-      case ">=":
-        return Conditions.gte(qualified, stored(value));
-      case "<":
-        return Conditions.lt(qualified, stored(value));
-      case "<=":
-        return Conditions.lte(qualified, stored(value));
-      case "LIKE":
-        return Conditions.like(qualified, value);
-      case "NOT LIKE":
-        return Conditions.notLike(qualified, value);
-      case "ILIKE":
-        if (this.dialectExpression) {
-          return this.dialectExpression.ilike(qualified, value);
-        }
-        return sql`${raw(qualified)} ILIKE ${value}`;
-      case "IN":
-        return Conditions.in(
-          qualified,
-          (Array.isArray(value) ? value : [value]).map(stored),
-        );
-      case "NOT IN":
-        return Conditions.notIn(
-          qualified,
-          (Array.isArray(value) ? value : [value]).map(stored),
-        );
-      case "IS NULL":
-        return Conditions.isNull(qualified);
-      case "IS NOT NULL":
-        return Conditions.isNotNull(qualified);
-      case "BETWEEN":
-        if (Array.isArray(value) && value.length === 2) {
-          return Conditions.between(
-            qualified,
-            stored(value[0]),
-            stored(value[1]),
-          );
-        }
-        throw new OrmError(
-          OrmErrorCode.INVALID_QUERY,
-          `BETWEEN operator requires an array of [min, max]. Got: ${typeof value}`,
-        );
-      default:
-        throw new OrmError(
-          OrmErrorCode.INVALID_QUERY,
-          `Unsupported operator: "${operator}". Use =, !=, <>, <, >, <=, >=, LIKE, IN, NOT IN, IS NULL, IS NOT NULL, BETWEEN.`,
-        );
-    }
   }
 
   // ── Inheritance deserialization ─────────────────────────
@@ -5505,14 +4965,4 @@ export class SelectQueryBuilder<T, TResult = T> {
       this.tptChildPrefixMap!,
     );
   }
-}
-
-/** Whether `name` is a property key or a DB column name in `map`. */
-function mapNamesColumn(map: Map<string, string> | undefined, name: string): boolean {
-  if (!map) return false;
-  if (map.has(name)) return true;
-  for (const column of map.values()) {
-    if (column === name) return true;
-  }
-  return false;
 }
