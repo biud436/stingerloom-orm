@@ -48,13 +48,8 @@ import {
   pruneTpcSiblingColumns,
 } from "./TpcUnionSource";
 import {
-  buildJoinedChildSelect,
-  buildJoinedRootSelect,
-  isJoinedChild,
-  isJoinedPolymorphicRoot,
   joinedRootColumnQualifier,
   joinedSubclassColumns,
-  type JoinedChildSourceContext,
 } from "./JoinedChildSource";
 import { polymorphicRowClassifier } from "./PolymorphicRows";
 import {
@@ -109,7 +104,6 @@ import type {
 } from "../dialects/DialectExpression";
 import type { ColumnMetadata } from "../scanner/ColumnScanner";
 import type { RelationMetadataResolver } from "./RelationMetadataResolver";
-import type { EntityScannerMetadata } from "../scanner";
 import { JoinOnBuilder } from "./query-builder/join/JoinOnBuilder";
 import {
   alias,
@@ -129,10 +123,14 @@ import { lockClause, lockDialectOf } from "./LockClause";
 import { resolveUndefinedOperatorValue } from "./query-builder/whereArguments";
 import { runInternalQuery } from "./entity-manager/internal-query";
 import {
-  SelectQueryBuilderCore,
   emInternals,
   internalState,
 } from "./select-query-builder/SelectQueryBuilderCore";
+import {
+  SelectQueryBuilderRelationJoins,
+  joinedSourceContext,
+} from "./select-query-builder/SelectQueryBuilderRelationJoins";
+import { registerSelectQueryBuilder } from "./select-query-builder/builderFactory";
 import type {
   RowValidator,
   ArrayValidator,
@@ -212,14 +210,7 @@ type OrderBySpec<T> = {
  * users[0].email; // ✗ Compile error — "email" not in Pick<User, "id" | "name">
  * ```
  */
-export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderCore<T> {
-  /**
-   * STI / TPC polymorphic root: every column the hierarchy's rows occupy plus
-   * the discriminator — what the root `alias.*` expands to when a joined
-   * selection needs the root's columns kept apart from its own.
-   */
-  private polymorphicRootColumns?: string[];
-
+export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderRelationJoins<T> {
   /** TPC polymorphic root: drops the columns a row's own table lacks. */
   private tpcRowPruner?: (rows: any[]) => any[];
   /**
@@ -272,7 +263,7 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderCore<T
         if (!columns.includes(this.discriminatorColumnName)) {
           columns.push(this.discriminatorColumnName);
         }
-        this.polymorphicRootColumns = columns;
+        internalState(this).polymorphicRootColumns = columns;
       }
     }
 
@@ -1303,702 +1294,6 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderCore<T
    */
   innerJoinRelationAndSelect(propertyName: string, alias: string): this {
     return this.addRelationJoin("INNER", propertyName, alias, true);
-  }
-
-  protected addJoin(
-    type: "LEFT" | "INNER" | "RIGHT",
-    table: string,
-    alias: string,
-    condition: Sql | string,
-  ): this {
-    const cond =
-      typeof condition === "string" ? sql`${raw(condition)}` : condition;
-    this.joinClauses.push({ type, table, alias, condition: cond });
-    return this;
-  }
-
-  protected addEntityJoin<U>(
-    type: "LEFT" | "INNER" | "RIGHT",
-    entity: ClazzType<U>,
-    alias: string,
-    onBuilder: (join: JoinOnBuilder) => JoinOnBuilder,
-    andSelect = false,
-  ): this {
-    const resolver = emInternals(this.em).resolver;
-    if (!resolver) {
-      throw new OrmError(
-        OrmErrorCode.ENTITY_METADATA_NOT_FOUND,
-        `EntityManager not connected. Cannot resolve entity metadata for ${entity.name}.`,
-      );
-    }
-    const metadata = resolver.resolveEntityMetadata(entity);
-    if (!metadata) {
-      throw new OrmError(
-        OrmErrorCode.ENTITY_METADATA_NOT_FOUND,
-        `Entity metadata not found for ${entity.name}. Did you register the entity?`,
-      );
-    }
-
-    const propToCol = this.buildPropertyToColumnMapFromMetadata(metadata);
-    this.aliasRegistry.set(alias, {
-      entity,
-      tableName: metadata.name,
-      propertyToColumnMap: propToCol,
-    });
-
-    const builder = new JoinOnBuilder(internalState(this).columnResolver);
-    onBuilder(builder);
-    const condition = builder.build();
-
-    this.joinClauses.push({
-      type,
-      table: metadata.name,
-      alias,
-      condition,
-      joinedEntity: entity,
-      source: this.hierarchyJoinSource(entity, andSelect),
-    });
-
-    if (andSelect) {
-      // Plain entity join: try to match the joined entity to a relation on
-      // the root so getMany()/getOne() can nest it; null when unmatched.
-      const relInfo = this.resolveRelationToEntity(this.entity, entity);
-      this.appendJoinedColumnsToSelect(alias, propToCol, {
-        sourceAlias: this.alias,
-        property: relInfo?.property ?? null,
-        kind: relInfo?.kind ?? "many-to-one",
-        entity,
-      });
-    }
-
-    return this;
-  }
-
-  /**
-   * #370: find the relation property on `sourceEntity` whose target is
-   * `joinedEntity`. Used by entity-based *AndSelect joins (which carry no
-   * relation property of their own) to locate the nesting target.
-   */
-  protected resolveRelationToEntity(
-    sourceEntity: ClazzType<any>,
-    joinedEntity: ClazzType<any>,
-  ): {
-    property: string;
-    kind: "many-to-one" | "one-to-one" | "one-to-many";
-  } | null {
-    const resolver = emInternals(this.em).resolver;
-    if (!resolver) return null;
-
-    const m2o = resolver
-      .resolveManyToOneMetadata(sourceEntity)
-      .find((r: any) => r.getMappingEntity?.() === joinedEntity);
-    if (m2o) return { property: (m2o as any).columnName, kind: "many-to-one" };
-
-    const o2o = resolver
-      .resolveOneToOneMetadata(sourceEntity)
-      .find(
-        (r: any) =>
-          (r.getRelatedEntity ?? r.getMappingEntity)?.() === joinedEntity,
-      );
-    if (o2o) return { property: (o2o as any).propertyKey, kind: "one-to-one" };
-
-    const o2m = resolver
-      .resolveOneToManyMetadata(sourceEntity)
-      .find((r: any) => r.getRelatedEntity?.() === joinedEntity);
-    if (o2m) return { property: (o2m as any).propertyKey, kind: "one-to-many" };
-
-    return null;
-  }
-
-  /**
-   * Append all columns from a joined entity to the SELECT clause.
-   * Used by *AndSelect methods.
-   *
-   * #370: every joined column is aliased as `alias_column`
-   * (`` `u`.`id` AS `u_id` ``) so joined values can never clobber
-   * same-named root columns when the driver objectifies rows. When a
-   * `selection` descriptor is supplied, the columns also hydrate into the
-   * relation property on getMany()/getOne() entity results.
-   */
-  protected appendJoinedColumnsToSelect(
-    alias: string,
-    propToCol: Map<string, string>,
-    selection?: {
-      sourceAlias: string;
-      property: string | null;
-      kind: "many-to-one" | "one-to-one" | "one-to-many";
-      entity: ClazzType<any>;
-    },
-  ): void {
-    const cols: string[] = [];
-    const seen = new Set<string>();
-    for (const [, dbCol] of propToCol) {
-      if (seen.has(dbCol)) continue;
-      seen.add(dbCol);
-      cols.push(
-        `${this.em.wrap(alias)}.${this.em.wrap(dbCol)} AS ${this.em.wrap(`${alias}_${dbCol}`)}`,
-      );
-    }
-    // The root of a JOINED hierarchy is joined with every subclass table
-    // (see hierarchyJoinSource): each subclass's own columns ride along so
-    // the row can be built as its subclass.
-    const hierarchy = selection ? this.joinedSourceContext() : undefined;
-    if (hierarchy && isJoinedPolymorphicRoot(hierarchy.inheritanceResolver, selection!.entity)) {
-      for (const column of joinedSubclassColumns(hierarchy, selection!.entity)) {
-        cols.push(
-          `${this.em.wrap(alias)}.${this.em.wrap(column.alias)} AS ${this.em.wrap(`${alias}_${column.alias}`)}`,
-        );
-      }
-    }
-    if (cols.length === 0) return;
-
-    if (this.selectColumns === "*") {
-      // Expand main entity's * to explicit columns, then append joined
-      this.selectColumns = [...this.expandRootSelectColumns(), ...cols];
-    } else {
-      (this.selectColumns as string[]).push(...cols);
-    }
-
-    if (selection) {
-      this.joinedSelections.push({ alias, ...selection });
-    }
-  }
-
-  /**
-   * #370: expand the root `alias.*` into explicit `alias_col`-aliased
-   * columns so root and joined columns can never collide in the row object
-   * (e.g. a root FK `user_id` vs. a joined `` `user`.`id` AS `user_id` ``).
-   * An STI / TPC polymorphic root expands to the hierarchy's columns; the
-   * JOINED strategy falls back to plain `alias.*`, its SELECT assembly
-   * managing its own column lists.
-   */
-  private expandRootSelectColumns(): string[] {
-    const star = [`${this.em.wrap(this.alias)}.*`];
-    if (this.polymorphicRootColumns) {
-      this.rootSelectExpanded = true;
-      return this.polymorphicRootColumns.map(
-        (dbCol) =>
-          `${this.em.wrap(this.alias)}.${this.em.wrap(dbCol)} AS ${this.em.wrap(`${this.alias}_${dbCol}`)}`,
-      );
-    }
-    if (
-      this.isPolymorphicQuery ||
-      this.tptSelectColumns ||
-      this.tptPolymorphicSelectColumns?.length ||
-      this.tpcFromSql
-    ) {
-      return star;
-    }
-    const resolver = emInternals(this.em).resolver;
-    const rootMeta = resolver?.resolveEntityMetadata?.(this.entity);
-    if (!rootMeta) return star;
-
-    const propToCol = this.buildPropertyToColumnMapFromMetadata(rootMeta);
-    const cols: string[] = [];
-    const seen = new Set<string>();
-    for (const [, dbCol] of propToCol) {
-      if (seen.has(dbCol)) continue;
-      seen.add(dbCol);
-      cols.push(
-        `${this.em.wrap(this.alias)}.${this.em.wrap(dbCol)} AS ${this.em.wrap(`${this.alias}_${dbCol}`)}`,
-      );
-    }
-    if (cols.length === 0) return star;
-    this.rootSelectExpanded = true;
-    return cols;
-  }
-
-  protected addRelationJoin(
-    type: "LEFT" | "INNER" | "RIGHT",
-    propertyName: string,
-    alias: string,
-    andSelect = false,
-  ): this {
-    const resolver = emInternals(this.em).resolver;
-    if (!resolver) {
-      throw new OrmError(
-        OrmErrorCode.ENTITY_METADATA_NOT_FOUND,
-        `EntityManager not connected. Cannot resolve relation metadata.`,
-      );
-    }
-
-    // Check source entity — may be a joined entity if propertyName is "alias.property"
-    let sourceAlias = this.alias;
-    let sourceEntity = this.entity as ClazzType<any>;
-    let relationProp = propertyName;
-
-    const dotIndex = propertyName.indexOf(".");
-    if (dotIndex > 0) {
-      sourceAlias = propertyName.substring(0, dotIndex);
-      relationProp = propertyName.substring(dotIndex + 1);
-      const entry = this.aliasRegistry.get(sourceAlias);
-      if (entry) {
-        sourceEntity = entry.entity;
-      }
-    }
-
-    // Try ManyToOne
-    const manyToOnes = resolver.resolveManyToOneMetadata(sourceEntity);
-    const m2oRel = manyToOnes.find((r) => r.columnName === relationProp);
-    if (m2oRel) {
-      return this.addRelationJoinFromManyToOne(type, m2oRel, alias, sourceAlias, resolver, andSelect);
-    }
-
-    // Try OneToMany
-    const oneToManys = resolver.resolveOneToManyMetadata(sourceEntity);
-    const o2mRel = oneToManys.find((r) => r.propertyKey === relationProp);
-    if (o2mRel) {
-      return this.addRelationJoinFromOneToMany(type, o2mRel, alias, sourceAlias, sourceEntity, resolver, andSelect);
-    }
-
-    // Try OneToOne
-    const oneToOnes = resolver.resolveOneToOneMetadata(sourceEntity);
-    const o2oRel = oneToOnes.find((r) => r.propertyKey === relationProp);
-    if (o2oRel) {
-      return this.addRelationJoinFromOneToOne(type, o2oRel, alias, sourceAlias, resolver, andSelect);
-    }
-
-    throw new OrmError(
-      OrmErrorCode.INVALID_QUERY,
-      `No relation found for property "${relationProp}" on entity ${sourceEntity.name}. ` +
-        `Available ManyToOne: [${manyToOnes.map((r) => r.columnName).join(", ")}], ` +
-        `OneToMany: [${oneToManys.map((r) => r.propertyKey).join(", ")}], ` +
-        `OneToOne: [${oneToOnes.map((r) => r.propertyKey).join(", ")}].`,
-    );
-  }
-
-  protected addRelationJoinFromManyToOne(
-    type: "LEFT" | "INNER" | "RIGHT",
-    rel: any,
-    alias: string,
-    sourceAlias: string,
-    resolver: RelationMetadataResolver,
-    andSelect = false,
-  ): this {
-    const RelatedEntity = rel.getMappingEntity() as ClazzType<any>;
-    const relatedMeta = resolver.resolveEntityMetadata(RelatedEntity);
-    if (!relatedMeta) {
-      throw new OrmError(
-        OrmErrorCode.ENTITY_METADATA_NOT_FOUND,
-        `Entity metadata not found for ${RelatedEntity.name}.`,
-      );
-    }
-
-    // FK column on source entity
-    const sourceEntry = this.aliasRegistry.get(sourceAlias);
-    const joinColumn = sourceEntry
-      ? (sourceEntry.propertyToColumnMap.get(rel.joinColumn ?? `${rel.columnName}Id`) ?? rel.joinColumn ?? `${rel.columnName}_id`)
-      : (rel.joinColumn ?? `${rel.columnName}_id`);
-
-    // PK column on related entity
-    const referencedColumn = rel.references ?? this.findPrimaryColumn(relatedMeta) ?? "id";
-
-    // Register alias
-    const propToCol = this.buildPropertyToColumnMapFromMetadata(relatedMeta);
-    this.aliasRegistry.set(alias, {
-      entity: RelatedEntity,
-      tableName: relatedMeta.name,
-      propertyToColumnMap: propToCol,
-    });
-
-    const left = `${this.em.wrap(sourceAlias)}.${this.em.wrap(joinColumn)}`;
-    const right = `${this.em.wrap(alias)}.${this.em.wrap(referencedColumn)}`;
-    const condition = Conditions.compareColumns(left, "=", right);
-
-    this.joinClauses.push({
-      type,
-      table: relatedMeta.name,
-      alias,
-      condition,
-      joinedEntity: RelatedEntity,
-      relationJoin: true,
-      source: this.hierarchyJoinSource(RelatedEntity, andSelect),
-    });
-    if (andSelect)
-      this.appendJoinedColumnsToSelect(alias, propToCol, {
-        sourceAlias,
-        property: rel.columnName,
-        kind: "many-to-one",
-        entity: RelatedEntity,
-      });
-    return this;
-  }
-
-  protected addRelationJoinFromOneToMany(
-    type: "LEFT" | "INNER" | "RIGHT",
-    rel: any,
-    alias: string,
-    sourceAlias: string,
-    sourceEntity: ClazzType<any>,
-    resolver: RelationMetadataResolver,
-    andSelect = false,
-  ): this {
-    const RelatedEntity = rel.getRelatedEntity() as ClazzType<any>;
-    const relatedMeta = resolver.resolveEntityMetadata(RelatedEntity);
-    if (!relatedMeta) {
-      throw new OrmError(
-        OrmErrorCode.ENTITY_METADATA_NOT_FOUND,
-        `Entity metadata not found for ${RelatedEntity.name}.`,
-      );
-    }
-
-    // Find the ManyToOne on the related entity that maps back
-    const relatedM2Os = resolver.resolveManyToOneMetadata(RelatedEntity);
-    const reverseRel = relatedM2Os.find((r) => r.columnName === rel.mappedBy);
-
-    const propToCol = this.buildPropertyToColumnMapFromMetadata(relatedMeta);
-
-    // FK column on related entity
-    let fkColumn: string;
-    if (reverseRel?.joinColumn) {
-      fkColumn = reverseRel.joinColumn;
-    } else {
-      // fallback: use mappedById from propToCol, or convention
-      fkColumn = propToCol.get(`${rel.mappedBy}Id`) ?? `${rel.mappedBy}_id`;
-    }
-
-    // PK column on source entity
-    const sourceMeta = resolver.resolveEntityMetadata(sourceEntity);
-    const pk = sourceMeta ? this.findPrimaryColumn(sourceMeta) ?? "id" : "id";
-
-    this.aliasRegistry.set(alias, {
-      entity: RelatedEntity,
-      tableName: relatedMeta.name,
-      propertyToColumnMap: propToCol,
-    });
-
-    const left = `${this.em.wrap(sourceAlias)}.${this.em.wrap(pk)}`;
-    const right = `${this.em.wrap(alias)}.${this.em.wrap(fkColumn)}`;
-    const condition = Conditions.compareColumns(left, "=", right);
-
-    this.joinClauses.push({
-      type,
-      table: relatedMeta.name,
-      alias,
-      condition,
-      joinedEntity: RelatedEntity,
-      relationJoin: true,
-      source: this.hierarchyJoinSource(RelatedEntity, andSelect),
-    });
-    if (andSelect)
-      this.appendJoinedColumnsToSelect(alias, propToCol, {
-        sourceAlias,
-        property: rel.propertyKey,
-        kind: "one-to-many",
-        entity: RelatedEntity,
-      });
-    return this;
-  }
-
-  protected addRelationJoinFromOneToOne(
-    type: "LEFT" | "INNER" | "RIGHT",
-    rel: any,
-    alias: string,
-    sourceAlias: string,
-    resolver: RelationMetadataResolver,
-    andSelect = false,
-  ): this {
-    const RelatedEntity = (rel.getRelatedEntity ?? rel.getMappingEntity)() as ClazzType<any>;
-    const relatedMeta = resolver.resolveEntityMetadata(RelatedEntity);
-    if (!relatedMeta) {
-      throw new OrmError(
-        OrmErrorCode.ENTITY_METADATA_NOT_FOUND,
-        `Entity metadata not found for ${RelatedEntity.name}.`,
-      );
-    }
-
-    const sourceEntry = this.aliasRegistry.get(sourceAlias);
-    const joinColumn = sourceEntry
-      ? (sourceEntry.propertyToColumnMap.get(rel.joinColumn ?? `${rel.propertyKey}Id`) ?? rel.joinColumn ?? `${rel.propertyKey}_id`)
-      : (rel.joinColumn ?? `${rel.propertyKey}_id`);
-
-    const referencedColumn = this.findPrimaryColumn(relatedMeta) ?? "id";
-
-    const propToCol = this.buildPropertyToColumnMapFromMetadata(relatedMeta);
-    this.aliasRegistry.set(alias, {
-      entity: RelatedEntity,
-      tableName: relatedMeta.name,
-      propertyToColumnMap: propToCol,
-    });
-
-    const left = `${this.em.wrap(sourceAlias)}.${this.em.wrap(joinColumn)}`;
-    const right = `${this.em.wrap(alias)}.${this.em.wrap(referencedColumn)}`;
-    const condition = Conditions.compareColumns(left, "=", right);
-
-    this.joinClauses.push({
-      type,
-      table: relatedMeta.name,
-      alias,
-      condition,
-      joinedEntity: RelatedEntity,
-      relationJoin: true,
-      source: this.hierarchyJoinSource(RelatedEntity, andSelect),
-    });
-    if (andSelect)
-      this.appendJoinedColumnsToSelect(alias, propToCol, {
-        sourceAlias,
-        property: rel.propertyKey,
-        kind: "one-to-one",
-        entity: RelatedEntity,
-      });
-    return this;
-  }
-
-  protected findPrimaryColumn(metadata: EntityScannerMetadata): string | null {
-    const pk = metadata.columns.find(
-      (c: ColumnMetadata) => c.options?.primary || (c.options as any)?.autoIncrement,
-    );
-    return pk?.name ?? null;
-  }
-
-  /**
-   * Build a correlated EXISTS subquery for a relation.
-   * Used by `whereHas()`, `whereNotHas()`.
-   *
-   * @returns A `Sql` fragment: `SELECT 1 FROM related_table WHERE correlation [AND ...]`
-   */
-  protected buildRelationExistsSubquery(
-    propertyName: string,
-    fn?: (subQb: SelectQueryBuilder<any, any>) => void,
-  ): Sql {
-    return this.buildRelationSubquery(propertyName, "exists", fn);
-  }
-
-  /**
-   * Build a correlated COUNT subquery for a relation.
-   * Used by `withCount()`.
-   *
-   * @returns A `Sql` fragment: `SELECT COUNT(*) FROM related_table WHERE correlation [AND ...]`
-   */
-  protected buildRelationCountSubquery(
-    propertyName: string,
-    fn?: (subQb: SelectQueryBuilder<any, any>) => void,
-  ): Sql {
-    return this.buildRelationSubquery(propertyName, "count", fn);
-  }
-
-  /**
-   * Core helper: build a correlated subquery (EXISTS or COUNT) for a relation.
-   */
-  protected buildRelationSubquery(
-    propertyName: string,
-    mode: "exists" | "count",
-    fn?: (subQb: SelectQueryBuilder<any, any>) => void,
-  ): Sql {
-    const resolver = emInternals(this.em).resolver;
-    if (!resolver) {
-      throw new OrmError(
-        OrmErrorCode.ENTITY_METADATA_NOT_FOUND,
-        `EntityManager not connected. Cannot resolve relation metadata.`,
-      );
-    }
-
-    // Determine source
-    let sourceAlias = this.alias;
-    let sourceEntity = this.entity as ClazzType<any>;
-    let relationProp = propertyName;
-
-    const dotIndex = propertyName.indexOf(".");
-    if (dotIndex > 0) {
-      sourceAlias = propertyName.substring(0, dotIndex);
-      relationProp = propertyName.substring(dotIndex + 1);
-      const entry = this.aliasRegistry.get(sourceAlias);
-      if (entry) sourceEntity = entry.entity;
-    }
-
-    // Try ManyToOne
-    const manyToOnes = resolver.resolveManyToOneMetadata(sourceEntity);
-    const m2oRel = manyToOnes.find((r) => r.columnName === relationProp);
-    if (m2oRel) {
-      return this.buildM2OSubquery(m2oRel, sourceAlias, resolver, mode, fn);
-    }
-
-    // Try OneToMany
-    const oneToManys = resolver.resolveOneToManyMetadata(sourceEntity);
-    const o2mRel = oneToManys.find((r) => r.propertyKey === relationProp);
-    if (o2mRel) {
-      return this.buildO2MSubquery(o2mRel, sourceAlias, sourceEntity, resolver, mode, fn);
-    }
-
-    // Try OneToOne
-    const oneToOnes = resolver.resolveOneToOneMetadata(sourceEntity);
-    const o2oRel = oneToOnes.find((r) => r.propertyKey === relationProp);
-    if (o2oRel) {
-      return this.buildO2OSubquery(o2oRel, sourceAlias, resolver, mode, fn);
-    }
-
-    throw new OrmError(
-      OrmErrorCode.INVALID_QUERY,
-      `No relation found for property "${relationProp}" on entity ${sourceEntity.name}. ` +
-        `Available ManyToOne: [${manyToOnes.map((r) => r.columnName).join(", ")}], ` +
-        `OneToMany: [${oneToManys.map((r) => r.propertyKey).join(", ")}], ` +
-        `OneToOne: [${oneToOnes.map((r) => r.propertyKey).join(", ")}].`,
-    );
-  }
-
-  private buildM2OSubquery(
-    rel: any,
-    sourceAlias: string,
-    resolver: RelationMetadataResolver,
-    mode: "exists" | "count",
-    fn?: (subQb: SelectQueryBuilder<any, any>) => void,
-  ): Sql {
-    const RelatedEntity = rel.getMappingEntity() as ClazzType<any>;
-    const relatedMeta = resolver.resolveEntityMetadata(RelatedEntity);
-    if (!relatedMeta) {
-      throw new OrmError(OrmErrorCode.ENTITY_METADATA_NOT_FOUND, `Entity metadata not found for ${RelatedEntity.name}.`);
-    }
-
-    const sourceEntry = this.aliasRegistry.get(sourceAlias);
-    const joinColumn = sourceEntry
-      ? (sourceEntry.propertyToColumnMap.get(rel.joinColumn ?? `${rel.columnName}Id`) ?? rel.joinColumn ?? `${rel.columnName}_id`)
-      : (rel.joinColumn ?? `${rel.columnName}_id`);
-    const referencedColumn = rel.references ?? this.findPrimaryColumn(relatedMeta) ?? "id";
-
-    const innerAlias = `__sub_${rel.columnName}`;
-    const selectExpr = mode === "exists" ? "1" : "COUNT(*)";
-
-    const outerRef = `${this.em.wrap(sourceAlias)}.${this.em.wrap(joinColumn)}`;
-    const innerRef = `${this.em.wrap(innerAlias)}.${this.em.wrap(referencedColumn)}`;
-
-    const subQb = new SelectQueryBuilder<any>(RelatedEntity, innerAlias, this.em);
-    subQb.propertyToColumnMap = this.buildPropertyToColumnMapFromMetadata(relatedMeta);
-    subQb.aliasRegistry.set(innerAlias, {
-      entity: RelatedEntity,
-      tableName: relatedMeta.name,
-      propertyToColumnMap: subQb.propertyToColumnMap,
-    });
-    subQb.dialectExpression = this.dialectExpression;
-    // The subquery inherits the outer builder's soft-delete stance as it
-    // stands when the relation predicate is declared; the callback may
-    // still lift it per relation with `sub.withDeleted()`.
-    subQb.withDeletedFlag = this.withDeletedFlag;
-    subQb.withoutTenantScopeFlag = this.withoutTenantScopeFlag;
-
-    subQb.whereClauses.push(Conditions.compareColumns(innerRef, "=", outerRef));
-    if (fn) fn(subQb);
-
-    subQb.appendSoftDeletePredicate(subQb.whereClauses, RelatedEntity, innerAlias);
-    this.appendTenantPredicate(subQb.whereClauses, RelatedEntity, innerAlias);
-
-    const innerWhere = subQb.whereClauses.length > 0
-      ? sql`WHERE ${join(subQb.whereClauses, " AND ")}`
-      : sql``;
-
-    return sql`SELECT ${raw(selectExpr)} FROM ${raw(this.em.wrapTable(relatedMeta.name))} AS ${raw(this.em.wrap(innerAlias))} ${innerWhere}`;
-  }
-
-  private buildO2MSubquery(
-    rel: any,
-    sourceAlias: string,
-    sourceEntity: ClazzType<any>,
-    resolver: RelationMetadataResolver,
-    mode: "exists" | "count",
-    fn?: (subQb: SelectQueryBuilder<any, any>) => void,
-  ): Sql {
-    const RelatedEntity = rel.getRelatedEntity() as ClazzType<any>;
-    const relatedMeta = resolver.resolveEntityMetadata(RelatedEntity);
-    if (!relatedMeta) {
-      throw new OrmError(OrmErrorCode.ENTITY_METADATA_NOT_FOUND, `Entity metadata not found for ${RelatedEntity.name}.`);
-    }
-
-    const relatedM2Os = resolver.resolveManyToOneMetadata(RelatedEntity);
-    const reverseRel = relatedM2Os.find((r) => r.columnName === rel.mappedBy);
-    const propToCol = this.buildPropertyToColumnMapFromMetadata(relatedMeta);
-
-    let fkColumn: string;
-    if (reverseRel?.joinColumn) {
-      fkColumn = reverseRel.joinColumn;
-    } else {
-      fkColumn = propToCol.get(`${rel.mappedBy}Id`) ?? `${rel.mappedBy}_id`;
-    }
-
-    const sourceMeta = resolver.resolveEntityMetadata(sourceEntity);
-    const pk = sourceMeta ? this.findPrimaryColumn(sourceMeta) ?? "id" : "id";
-
-    const innerAlias = `__sub_${rel.propertyKey}`;
-    const selectExpr = mode === "exists" ? "1" : "COUNT(*)";
-
-    const outerRef = `${this.em.wrap(sourceAlias)}.${this.em.wrap(pk)}`;
-    const innerRef = `${this.em.wrap(innerAlias)}.${this.em.wrap(fkColumn)}`;
-
-    const subQb = new SelectQueryBuilder<any>(RelatedEntity, innerAlias, this.em);
-    subQb.propertyToColumnMap = propToCol;
-    subQb.aliasRegistry.set(innerAlias, {
-      entity: RelatedEntity,
-      tableName: relatedMeta.name,
-      propertyToColumnMap: propToCol,
-    });
-    subQb.dialectExpression = this.dialectExpression;
-    // The subquery inherits the outer builder's soft-delete stance as it
-    // stands when the relation predicate is declared; the callback may
-    // still lift it per relation with `sub.withDeleted()`.
-    subQb.withDeletedFlag = this.withDeletedFlag;
-    subQb.withoutTenantScopeFlag = this.withoutTenantScopeFlag;
-
-    subQb.whereClauses.push(Conditions.compareColumns(innerRef, "=", outerRef));
-    if (fn) fn(subQb);
-
-    subQb.appendSoftDeletePredicate(subQb.whereClauses, RelatedEntity, innerAlias);
-    this.appendTenantPredicate(subQb.whereClauses, RelatedEntity, innerAlias);
-
-    const innerWhere = subQb.whereClauses.length > 0
-      ? sql`WHERE ${join(subQb.whereClauses, " AND ")}`
-      : sql``;
-
-    return sql`SELECT ${raw(selectExpr)} FROM ${raw(this.em.wrapTable(relatedMeta.name))} AS ${raw(this.em.wrap(innerAlias))} ${innerWhere}`;
-  }
-
-  private buildO2OSubquery(
-    rel: any,
-    sourceAlias: string,
-    resolver: RelationMetadataResolver,
-    mode: "exists" | "count",
-    fn?: (subQb: SelectQueryBuilder<any, any>) => void,
-  ): Sql {
-    const RelatedEntity = (rel.getRelatedEntity ?? rel.getMappingEntity)() as ClazzType<any>;
-    const relatedMeta = resolver.resolveEntityMetadata(RelatedEntity);
-    if (!relatedMeta) {
-      throw new OrmError(OrmErrorCode.ENTITY_METADATA_NOT_FOUND, `Entity metadata not found for ${RelatedEntity.name}.`);
-    }
-
-    const sourceEntry = this.aliasRegistry.get(sourceAlias);
-    const joinColumn = sourceEntry
-      ? (sourceEntry.propertyToColumnMap.get(rel.joinColumn ?? `${rel.propertyKey}Id`) ?? rel.joinColumn ?? `${rel.propertyKey}_id`)
-      : (rel.joinColumn ?? `${rel.propertyKey}_id`);
-    const referencedColumn = this.findPrimaryColumn(relatedMeta) ?? "id";
-
-    const innerAlias = `__sub_${rel.propertyKey}`;
-    const selectExpr = mode === "exists" ? "1" : "COUNT(*)";
-
-    const outerRef = `${this.em.wrap(sourceAlias)}.${this.em.wrap(joinColumn)}`;
-    const innerRef = `${this.em.wrap(innerAlias)}.${this.em.wrap(referencedColumn)}`;
-
-    const subQb = new SelectQueryBuilder<any>(RelatedEntity, innerAlias, this.em);
-    subQb.propertyToColumnMap = this.buildPropertyToColumnMapFromMetadata(relatedMeta);
-    subQb.aliasRegistry.set(innerAlias, {
-      entity: RelatedEntity,
-      tableName: relatedMeta.name,
-      propertyToColumnMap: subQb.propertyToColumnMap,
-    });
-    subQb.dialectExpression = this.dialectExpression;
-    // The subquery inherits the outer builder's soft-delete stance as it
-    // stands when the relation predicate is declared; the callback may
-    // still lift it per relation with `sub.withDeleted()`.
-    subQb.withDeletedFlag = this.withDeletedFlag;
-    subQb.withoutTenantScopeFlag = this.withoutTenantScopeFlag;
-
-    subQb.whereClauses.push(Conditions.compareColumns(innerRef, "=", outerRef));
-    if (fn) fn(subQb);
-
-    subQb.appendSoftDeletePredicate(subQb.whereClauses, RelatedEntity, innerAlias);
-    this.appendTenantPredicate(subQb.whereClauses, RelatedEntity, innerAlias);
-
-    const innerWhere = subQb.whereClauses.length > 0
-      ? sql`WHERE ${join(subQb.whereClauses, " AND ")}`
-      : sql``;
-
-    return sql`SELECT ${raw(selectExpr)} FROM ${raw(this.em.wrapTable(relatedMeta.name))} AS ${raw(this.em.wrap(innerAlias))} ${innerWhere}`;
   }
 
   // ── ORDER BY / GROUP BY / HAVING ────────────────────────
@@ -3241,7 +2536,7 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderCore<T
       transformer.toEntity(entity, { results: [row], fields: [] } as any);
     // A join of a hierarchy's root builds each row as the subclass its
     // discriminator names, holding that class's columns, as find() does.
-    const hierarchy = this.joinedSourceContext();
+    const hierarchy = joinedSourceContext(this.em);
     const classifiers = new Map(
       this.joinedSelections.map((sel) => [
         sel.alias,
@@ -3264,7 +2559,7 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderCore<T
     };
 
     const polymorphic =
-      this.polymorphicRootColumns && this.discriminatorMap?.size
+      internalState(this).polymorphicRootColumns && this.discriminatorMap?.size
         ? { column: this.discriminatorColumnName!, map: this.discriminatorMap }
         : undefined;
     const rowShape = this.rowShape();
@@ -4673,7 +3968,7 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderCore<T
     cloned.tptPolymorphicSelectColumns = this.tptPolymorphicSelectColumns
       ? [...this.tptPolymorphicSelectColumns] : undefined;
     cloned.tpcFromSql = this.tpcFromSql;
-    cloned.polymorphicRootColumns = this.polymorphicRootColumns;
+    internalState(cloned).polymorphicRootColumns = internalState(this).polymorphicRootColumns;
     cloned.tpcRowPruner = this.tpcRowPruner;
     cloned.stiRowShape = this.stiRowShape;
     cloned.explicitColumns = new Set(this.explicitColumns);
@@ -4681,49 +3976,6 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderCore<T
   }
 
   // ── Private ─────────────────────────────────────────────
-
-  /**
-   * The resolvers and identifier wrappers a JOINED hierarchy's derived table
-   * is built with — undefined on an EntityManager double that lacks them
-   * (query-builder unit tests).
-   */
-  private joinedSourceContext(): JoinedChildSourceContext | undefined {
-    const inheritanceResolver = emInternals(this.em)._ctx?.getInheritanceResolver?.();
-    const resolver = emInternals(this.em).resolver;
-    if (!inheritanceResolver || !resolver) return undefined;
-    return {
-      inheritanceResolver,
-      resolver,
-      wrap: (n) => this.em.wrap(n),
-      wrapTable: (n) => this.em.wrapTable(n),
-    };
-  }
-
-  /**
-   * The derived table a JOIN of `entity` reads when the entity spans tables
-   * of a JOINED hierarchy; undefined reads the entity's own table.
-   *
-   * - A child keeps its inherited columns on the root's table: its table is
-   *   joined to the root's, so `alias.column` reads every column of the
-   *   child, as find(Child) does.
-   * - The root, when the JOIN selects it (`andSelect`), is joined to every
-   *   subclass table, each subclass's own columns named
-   *   `<childTable>_<column>`, so each row is built as its subclass. A JOIN
-   *   that only filters reads the root's table, which holds every column
-   *   the root declares.
-   */
-  private hierarchyJoinSource(entity: ClazzType<any>, andSelect: boolean): Sql | undefined {
-    const ctx = this.joinedSourceContext();
-    if (!ctx) return undefined;
-    if (isJoinedChild(ctx.inheritanceResolver, entity)) {
-      return buildJoinedChildSelect(ctx, entity) ?? undefined;
-    }
-    if (!andSelect || !isJoinedPolymorphicRoot(ctx.inheritanceResolver, entity)) return undefined;
-    const metadata = ctx.resolver.resolveEntityMetadata(entity);
-    if (!metadata) return undefined;
-    const columns = new Set(this.buildPropertyToColumnMapFromMetadata(metadata).values());
-    return buildJoinedRootSelect(ctx, entity, [...columns]) ?? undefined;
-  }
 
   /** What a JOIN reads: its derived table under the join's alias, or its table. */
   private joinTarget(j: { table: string; alias: string; source?: Sql }): string | Sql {
@@ -4966,3 +4218,5 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderCore<T
     );
   }
 }
+
+registerSelectQueryBuilder(SelectQueryBuilder);

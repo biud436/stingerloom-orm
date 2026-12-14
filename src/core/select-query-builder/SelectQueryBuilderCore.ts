@@ -95,6 +95,12 @@ export interface SelectQueryBuilderInternals {
   toStoredOperands(ref: string, values: any): any;
   /** The builder's `aggregateFromStored()`. */
   aggregateFromStored(fn: string, ref: string, value: number): number;
+  /**
+   * STI / TPC polymorphic root: every column the hierarchy's rows occupy plus
+   * the discriminator — what the root `alias.*` expands to when a joined
+   * selection needs the root's columns kept apart from its own.
+   */
+  polymorphicRootColumns?: string[];
 }
 
 const builderInternals = new WeakMap<object, SelectQueryBuilderInternals>();
