@@ -6,7 +6,7 @@ import { attachedWhereValueTransform } from "./WhereValueTransform";
 import type { WhereClause } from "../dialects/FindOption";
 import { LockMode } from "../dialects/FindOption";
 import { requestedRelationNames } from "./RelationTree";
-import { singleTableRowShape, type RowShape } from "./SingleTableRows";
+import type { RowShape } from "./SingleTableRows";
 import { EntityManager } from "./EntityManager";
 import { ClazzType } from "../utils/types";
 import { RawQueryBuilder } from "./RawQueryBuilder";
@@ -37,20 +37,6 @@ import {
 } from "./entity-manager/CursorKeyset";
 import { coerceRows, type RawResultOptions } from "./RawValueCoercion";
 import { COLUMN_TOKEN } from "../decorators/Column";
-import { InheritanceResolver } from "./InheritanceResolver";
-import {
-  collectTableComputedColumns,
-  declaredComputedColumns,
-} from "./generators/entityColumns";
-import {
-  buildTpcUnionSource,
-  hierarchyRowColumns,
-  pruneTpcSiblingColumns,
-} from "./TpcUnionSource";
-import {
-  joinedRootColumnQualifier,
-  joinedSubclassColumns,
-} from "./JoinedChildSource";
 import { polymorphicRowClassifier } from "./PolymorphicRows";
 import {
   JsonPathCondition,
@@ -126,10 +112,8 @@ import {
   emInternals,
   internalState,
 } from "./select-query-builder/SelectQueryBuilderCore";
-import {
-  SelectQueryBuilderRelationJoins,
-  joinedSourceContext,
-} from "./select-query-builder/SelectQueryBuilderRelationJoins";
+import { joinedSourceContext } from "./select-query-builder/SelectQueryBuilderRelationJoins";
+import { SelectQueryBuilderInheritance } from "./select-query-builder/SelectQueryBuilderInheritance";
 import { registerSelectQueryBuilder } from "./select-query-builder/builderFactory";
 import type {
   RowValidator,
@@ -210,14 +194,7 @@ type OrderBySpec<T> = {
  * users[0].email; // ✗ Compile error — "email" not in Pick<User, "id" | "name">
  * ```
  */
-export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderRelationJoins<T> {
-  /** TPC polymorphic root: drops the columns a row's own table lacks. */
-  private tpcRowPruner?: (rows: any[]) => any[];
-  /**
-   * SINGLE_TABLE: cuts a row to the columns of the class it is built as —
-   * see {@link singleTableRowShape}. Undefined outside such a hierarchy.
-   */
-  private stiRowShape?: RowShape;
+export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderInheritance<T> {
   /**
    * DB columns of the queried alias the caller named in `select()` /
    * `addSelect()`. The SINGLE_TABLE row shape keeps them even where it would
@@ -225,229 +202,6 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderRelati
    * caller asked for them by name.
    */
   private explicitColumns = new Set<string>();
-
-  /**
-   * Apply inheritance strategy setup. Called automatically by EntityManager.createQueryBuilder()
-   * when the entity participates in an inheritance hierarchy.
-   *
-   * - **STI child:** auto-adds discriminator WHERE clause
-   * - **STI root:** enables polymorphic deserialization in getMany()
-   * - **TPT child:** auto INNER JOINs parent table, routes columns correctly
-   * - **TPT root:** LEFT JOINs all child tables, polymorphic deserialization
-   * - **TPC child:** no changes (each child has its own table)
-   * - **TPC root:** replaces FROM with UNION ALL subquery, polymorphic deserialization
-   *
-   * @internal
-   */
-  applyInheritance(
-    ir: InheritanceResolver,
-    resolver: RelationMetadataResolver,
-  ): this {
-    const strategy = ir.getStrategy(this.entity);
-    if (!strategy) return this;
-
-    this.inheritanceStrategy = strategy;
-    this.isInheritanceChild = ir.isChildEntity(this.entity);
-    this.isPolymorphicQuery = ir.isPolymorphicQuery(this.entity);
-
-    const discCol = ir.getDiscriminatorColumn(this.entity);
-    this.discriminatorColumnName = discCol?.name ?? "dtype";
-
-    if (this.isPolymorphicQuery) {
-      this.discriminatorMap = ir.buildDiscriminatorMap(this.entity);
-      if (strategy !== "JOINED") {
-        const columns = hierarchyRowColumns(
-          { inheritanceResolver: ir, resolver },
-          this.entity,
-        );
-        if (!columns.includes(this.discriminatorColumnName)) {
-          columns.push(this.discriminatorColumnName);
-        }
-        internalState(this).polymorphicRootColumns = columns;
-      }
-    }
-
-    switch (strategy) {
-      case "SINGLE_TABLE":
-        this.applySTI(ir, resolver);
-        break;
-      case "JOINED":
-        this.applyTPT(ir, resolver);
-        break;
-      case "TABLE_PER_CLASS":
-        this.applyTPC(ir, resolver);
-        break;
-    }
-
-    return this;
-  }
-
-  private applySTI(ir: InheritanceResolver, resolver: RelationMetadataResolver): void {
-    this.stiRowShape = singleTableRowShape({ inheritanceResolver: ir, resolver }, this.entity);
-    // STI child: auto-add discriminator WHERE
-    if (this.isInheritanceChild) {
-      const discVal = ir.getDiscriminatorValue(this.entity);
-      if (discVal && this.discriminatorColumnName) {
-        this.whereClauses.push(
-          Conditions.equals(
-            `${this.em.wrap(this.alias)}.${this.em.wrap(this.discriminatorColumnName)}`,
-            discVal,
-          ),
-        );
-      }
-    }
-    // STI root (polymorphic): discriminatorMap already set — getMany() handles deserialization
-  }
-
-  private applyTPT(ir: InheritanceResolver, resolver: RelationMetadataResolver): void {
-    const metadata = resolver.resolveEntityMetadata(this.entity);
-    if (!metadata) return;
-
-    const pk = metadata.columns.find((c: any) => c.options?.primary);
-    if (!pk) return;
-
-    if (this.isInheritanceChild) {
-      // TPT child: INNER JOIN parent table
-      const root = ir.getRoot(this.entity)!;
-      const rootMeta = resolver.resolveEntityMetadata(root);
-      if (!rootMeta) return;
-
-      const rootTableName = rootMeta.name;
-      const tableName = metadata.name;
-      const parentAlias = "__inh";
-
-      // Identify which columns belong to parent vs child
-      const pkColNames = new Set(
-        metadata.columns
-          .filter((c: any) => c.options?.primary)
-          .map((c: any) => c.name),
-      );
-      const rootColNames = new Set(
-        rootMeta.columns.map((c: any) => c.name),
-      );
-      // The root's generated columns live on the root's table, next to the
-      // columns their expressions read; the child's own on the child's.
-      const rootComputed = declaredComputedColumns(root).map((c) => c.name);
-      const parentOnlyColumns = new Set<string>(rootComputed);
-      for (const colName of rootColNames) {
-        if (!pkColNames.has(colName)) {
-          parentOnlyColumns.add(colName);
-        }
-      }
-
-      this.tptParentInfo = { alias: parentAlias, tableName: rootTableName, parentOnlyColumns };
-
-      // Build explicit SELECT column list: child own columns + parent columns
-      const selectCols: string[] = [];
-      for (const col of metadata.columns) {
-        const isRootOnly = rootColNames.has(col.name) && !pkColNames.has(col.name);
-        if (!isRootOnly) {
-          selectCols.push(`${this.em.wrap(this.alias)}.${this.em.wrap(col.name)}`);
-        }
-      }
-      for (const computed of collectTableComputedColumns(this.entity)) {
-        selectCols.push(`${this.em.wrap(this.alias)}.${this.em.wrap(computed.name)}`);
-      }
-      for (const col of rootMeta.columns) {
-        if (!pkColNames.has(col.name)) {
-          selectCols.push(`${this.em.wrap(parentAlias)}.${this.em.wrap(col.name)}`);
-        }
-      }
-      for (const name of rootComputed) {
-        selectCols.push(`${this.em.wrap(parentAlias)}.${this.em.wrap(name)}`);
-      }
-      this.tptSelectColumns = selectCols;
-
-      // Add INNER JOIN
-      const joinCond = sql`${raw(`${this.em.wrap(this.alias)}.${this.em.wrap(pk.name)}`)
-        } = ${raw(`${this.em.wrap(parentAlias)}.${this.em.wrap(pk.name)}`)}`;
-      this.joinClauses.push({
-        type: "INNER",
-        table: rootTableName,
-        alias: parentAlias,
-        condition: joinCond,
-      });
-
-      // Register parent in alias registry
-      const parentPropMap = this.buildPropertyToColumnMapFromMetadata(rootMeta);
-      this.aliasRegistry.set(parentAlias, {
-        entity: root,
-        tableName: rootTableName,
-        propertyToColumnMap: parentPropMap,
-      });
-    } else if (this.isPolymorphicQuery) {
-      // TPT root (polymorphic): LEFT JOIN all child tables
-      const tableName = metadata.name;
-      const children = ir.getConcreteEntities(this.entity).filter((c) => c !== this.entity);
-      const extraSelectCols: string[] = [];
-      const childPrefixMap = new Map<string, string>();
-
-      for (const ChildEntity of children) {
-        const childMeta = resolver.resolveEntityMetadata(ChildEntity);
-        if (!childMeta) continue;
-        const childTableName = childMeta.name;
-        const dv = ir.getDiscriminatorValue(ChildEntity);
-
-        // LEFT JOIN child table on PK
-        const joinCond = sql`${raw(`${this.em.wrap(this.alias)}.${this.em.wrap(pk.name)}`)
-          } = ${raw(`${this.em.wrap(childTableName)}.${this.em.wrap(pk.name)}`)}`;
-        this.joinClauses.push({
-          type: "LEFT",
-          table: childTableName,
-          alias: childTableName,
-          condition: joinCond,
-        });
-
-        if (dv) {
-          childPrefixMap.set(dv, childTableName);
-        }
-      }
-
-      // Each child's own columns — generated ones and the join columns of
-      // the relations it declares included — with prefix aliases, as find()
-      // reads them.
-      const sourceContext = {
-        inheritanceResolver: ir,
-        resolver,
-        wrap: (n: string) => this.em.wrap(n),
-      };
-      extraSelectCols.push(
-        ...joinedSubclassColumns(sourceContext, this.entity).map((col) => col.select),
-      );
-
-      this.tptPolymorphicSelectColumns = extraSelectCols;
-      this.tptChildPrefixMap = childPrefixMap;
-      this.tptRootColumn = joinedRootColumnQualifier(sourceContext, this.entity, {
-        root: (column) => `${this.em.wrap(this.alias)}.${this.em.wrap(column)}`,
-        child: (table, column) => `${this.em.wrap(table)}.${this.em.wrap(column)}`,
-      });
-    }
-  }
-
-  private applyTPC(ir: InheritanceResolver, resolver: RelationMetadataResolver): void {
-    if (!this.isPolymorphicQuery) return;
-
-    // TPC root (polymorphic): FROM is the UNION ALL over every concrete table
-    const discColumn = this.discriminatorColumnName ?? "dtype";
-    this.tpcFromSql = buildTpcUnionSource(
-      {
-        inheritanceResolver: ir,
-        resolver,
-        wrap: (n) => this.em.wrap(n),
-        wrapTable: (n) => this.em.wrapTable(n),
-        typedNullPadding: emInternals(this.em)._ctx?.isPostgres?.() ?? false,
-      },
-      this.entity,
-      discColumn,
-    );
-    this.tpcRowPruner = (rows) =>
-      pruneTpcSiblingColumns(
-        { inheritanceResolver: ir, resolver },
-        this.entity,
-        rows,
-        discColumn,
-      );
-  }
 
   // ── Helpers ──────────────────────────────────────────────
 
@@ -2563,6 +2317,7 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderRelati
         ? { column: this.discriminatorColumnName!, map: this.discriminatorMap }
         : undefined;
     const rowShape = this.rowShape();
+    const tpcRowPruner = internalState(this).tpcRowPruner;
 
     const ordered: any[] = [];
     const rootsByKey = new Map<string, any>();
@@ -2607,7 +2362,7 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderRelati
           (discValue != null ? polymorphic.map.get(String(discValue)) : undefined) ??
           this.entity;
         if (rootPkKey !== null) rootPkKey = `${rootPkKey}${String(discValue)}`;
-        if (this.tpcRowPruner) rootRow = this.tpcRowPruner([rootRow])[0];
+        if (tpcRowPruner) rootRow = tpcRowPruner([rootRow])[0];
       }
       if (rowShape) rootRow = rowShape(rootClass, rootRow);
       const rootKey = rootPkKey ?? `row:${syntheticRootSeq++}`;
@@ -3968,9 +3723,11 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderRelati
     cloned.tptPolymorphicSelectColumns = this.tptPolymorphicSelectColumns
       ? [...this.tptPolymorphicSelectColumns] : undefined;
     cloned.tpcFromSql = this.tpcFromSql;
-    internalState(cloned).polymorphicRootColumns = internalState(this).polymorphicRootColumns;
-    cloned.tpcRowPruner = this.tpcRowPruner;
-    cloned.stiRowShape = this.stiRowShape;
+    const state = internalState(this);
+    const clonedState = internalState(cloned);
+    clonedState.polymorphicRootColumns = state.polymorphicRootColumns;
+    clonedState.tpcRowPruner = state.tpcRowPruner;
+    clonedState.stiRowShape = state.stiRowShape;
     cloned.explicitColumns = new Set(this.explicitColumns);
     return cloned;
   }
@@ -4156,9 +3913,10 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderRelati
    * under its DB name. A TPC row keeps only its own table's columns.
    */
   private deserializePolymorphic(rows: any[]): any[] {
+    const tpcRowPruner = internalState(this).tpcRowPruner;
     return ResultTransformerFactory.create().toPolymorphicEntities(
       this.entity,
-      { results: this.tpcRowPruner ? this.tpcRowPruner(rows) : rows } as any,
+      { results: tpcRowPruner ? tpcRowPruner(rows) : rows } as any,
       this.discriminatorMap!,
       this.discriminatorColumnName!,
       undefined,
@@ -4177,7 +3935,7 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderRelati
    * put back — see {@link explicitColumns}. Undefined outside a hierarchy.
    */
   private rowShape(): RowShape | undefined {
-    const shape = this.stiRowShape;
+    const shape = internalState(this).stiRowShape;
     if (!shape || this.explicitColumns.size === 0) return shape;
     const keep = [...this.explicitColumns];
     return (entityClass, row) => {
