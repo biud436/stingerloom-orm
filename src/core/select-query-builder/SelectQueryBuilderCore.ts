@@ -22,6 +22,7 @@ import type {
 import type { LogicalCondition } from "../expressions/LogicalCondition";
 import type { AliasedExpression } from "../expressions/AliasedExpression";
 import type { InheritanceStrategy } from "../../decorators/Inheritance";
+import type { RowShape } from "../SingleTableRows";
 import type { ColumnMetadata } from "../../scanner/ColumnScanner";
 import type { DialectExpression } from "../../dialects/DialectExpression";
 import type { RelationMetadataResolver } from "../RelationMetadataResolver";
@@ -101,6 +102,13 @@ export interface SelectQueryBuilderInternals {
    * selection needs the root's columns kept apart from its own.
    */
   polymorphicRootColumns?: string[];
+  /** TPC polymorphic root: drops the columns a row's own table lacks. */
+  tpcRowPruner?: (rows: any[]) => any[];
+  /**
+   * SINGLE_TABLE: cuts a row to the columns of the class it is built as
+   * (see `singleTableRowShape`). Undefined outside such a hierarchy.
+   */
+  stiRowShape?: RowShape;
 }
 
 const builderInternals = new WeakMap<object, SelectQueryBuilderInternals>();
