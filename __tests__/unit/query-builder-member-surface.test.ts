@@ -12,10 +12,11 @@ import * as ts from "typescript";
  * read from the checker, not from the declaration text: a member that moves
  * to another file or a base class keeps its entry, and only a change a
  * subclass or caller can see changes the fixture. Types are printed as seen
- * from the class, by name and with the members of each union sorted: the
- * checker qualifies a type the declaring file does not import with its
- * module path, and prints a union in the order its types were created, and
- * moving a declaration changes both.
+ * from the class, by name, with `Array<X>` written as `X[]` and the members
+ * of each union sorted: the checker qualifies a type the declaring file does
+ * not import with its module path, reuses a member's written annotation only
+ * when it prints from the member's own file, and prints a union in the order
+ * its types were created, and moving a declaration changes all three.
  *
  * When a member changes on purpose, regenerate the fixture in the same
  * commit with `UPDATE_QUERY_BUILDER_SURFACE=1 npx jest
@@ -40,8 +41,8 @@ const NODE_FORMAT =
 const printer = ts.createPrinter({ removeComments: true });
 
 /**
- * `node` with every `import("…").Name` written as `Name` and the members of
- * every union sorted by their text.
+ * `node` with every `import("…").Name` written as `Name`, every `Array<X>` as
+ * `X[]`, and the members of every union sorted by their text.
  */
 function normalizeTypeNode(node: ts.Node, source: ts.SourceFile): ts.Node {
   const text = (n: ts.Node) => printer.printNode(ts.EmitHint.Unspecified, n, source);
@@ -49,6 +50,14 @@ function normalizeTypeNode(node: ts.Node, source: ts.SourceFile): ts.Node {
     const visited = ts.visitEachChild(n, visit, undefined);
     if (ts.isImportTypeNode(visited) && visited.qualifier && !visited.isTypeOf) {
       return ts.factory.createTypeReferenceNode(visited.qualifier, visited.typeArguments);
+    }
+    if (
+      ts.isTypeReferenceNode(visited) &&
+      ts.isIdentifier(visited.typeName) &&
+      visited.typeName.text === "Array" &&
+      visited.typeArguments?.length === 1
+    ) {
+      return ts.factory.createArrayTypeNode(visited.typeArguments[0]);
     }
     if (!ts.isUnionTypeNode(visited)) return visited;
     const sorted = [...visited.types].sort((a, b) => {
@@ -65,6 +74,23 @@ function normalizeTypeNode(node: ts.Node, source: ts.SourceFile): ts.Node {
 function printType(checker: ts.TypeChecker, type: ts.Type, enclosing: ts.Node): string {
   const node = checker.typeToTypeNode(type, enclosing, NODE_FORMAT);
   if (!node) return checker.typeToString(type, enclosing, FORMAT);
+  const source = enclosing.getSourceFile();
+  return printer.printNode(ts.EmitHint.Unspecified, normalizeTypeNode(node, source), source);
+}
+
+/** `signature` as an arrow type written from inside `enclosing`, normalized like {@link printType}. */
+function printSignature(
+  checker: ts.TypeChecker,
+  signature: ts.Signature,
+  enclosing: ts.Node,
+): string {
+  const node = checker.signatureToSignatureDeclaration(
+    signature,
+    ts.SyntaxKind.FunctionType,
+    enclosing,
+    NODE_FORMAT,
+  );
+  if (!node) return checker.signatureToString(signature, enclosing, FORMAT);
   const source = enclosing.getSourceFile();
   return printer.printNode(ts.EmitHint.Unspecified, normalizeTypeNode(node, source), source);
 }
@@ -111,7 +137,7 @@ function collectMembers(): Record<string, Record<string, string>> {
     record(constructorType, "static ");
     members["constructor"] = checker
       .getSignaturesOfType(constructorType, ts.SignatureKind.Construct)
-      .map((signature) => checker.signatureToString(signature, declaration, FORMAT))
+      .map((signature) => printSignature(checker, signature, declaration))
       .join(" | ");
 
     result[className] = Object.fromEntries(
