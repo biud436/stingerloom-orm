@@ -35,6 +35,13 @@ import type {
 } from "../query-builder/types";
 
 /**
+ * Type-safe column reference: entity property keys (string keys only).
+ *
+ * @internal
+ */
+export type ColumnOf<T> = keyof T & string;
+
+/**
  * Entry in the alias registry: maps a table alias to its entity metadata.
  */
 interface AliasEntry {
@@ -109,6 +116,13 @@ export interface SelectQueryBuilderInternals {
    * (see `singleTableRowShape`). Undefined outside such a hierarchy.
    */
   stiRowShape?: RowShape;
+  /**
+   * DB columns of the queried alias the caller named in `select()` /
+   * `addSelect()`. The SINGLE_TABLE row shape keeps them even where it would
+   * cut them — the discriminator, a sibling subtype's column — since the
+   * caller asked for them by name.
+   */
+  explicitColumns: Set<string>;
 }
 
 const builderInternals = new WeakMap<object, SelectQueryBuilderInternals>();
@@ -308,6 +322,7 @@ export abstract class SelectQueryBuilderCore<T> {
       toStoredOperand: (ref, value) => this.toStoredOperand(ref, value),
       toStoredOperands: (ref, values) => this.toStoredOperands(ref, values),
       aggregateFromStored: (fn, ref, value) => this.aggregateFromStored(fn, ref, value),
+      explicitColumns: new Set(),
     });
   }
 
