@@ -18,7 +18,7 @@ import { EntityState } from "./EntityUnitState";
 import { sortForInsert, sortForDelete, buildTopologicalIndexMap, sortByIndex } from "./DependencyGraph";
 import {
   snapshotCollections, diffCollection, readLoadedRelationValue,
-  resolveFkWriteKeys, assignFkValue,
+  resolveFkWriteKeys, assignFkValue, fkWriteKeysFromManyToOne,
 } from "./CollectionTracker";
 import { hasCascade } from "../../../types/CascadeType";
 import type { CollectionSnapshot, CollectionDiff } from "./CollectionTracker";
@@ -56,6 +56,12 @@ function notTracked(method: string, instance: any): OrmError {
     `Cannot ${method}: instance of "${instance?.constructor?.name}" is not tracked.`,
     `Load the instance through this buffer (find/findOne/getReference) or track() it first.`,
   );
+}
+
+/** An instance's state when a flush starts, kept to undo that flush. */
+interface PreFlushColumnState {
+  columns: Record<string, any>;
+  foreignKeys: Map<string, PropertyDescriptor | undefined>;
 }
 
 /** A tracked entry as a flush found it, kept to undo that flush on failure. */
@@ -1118,7 +1124,7 @@ export class WriteBuffer {
     }
 
     // 4. Collection diffs — same two-pass reparent handling as flush
-    const { reparented, pendingDiffs } = this.collectCollectionDiffs(eligible);
+    const { reparented, pendingDiffs } = this.collectCollectionDiffs(eligible, this.persistQueue);
     for (const { entry, colSnap, diff } of pendingDiffs) {
       if (colSnap.relationType === "oneToMany") {
         const childInfo = this.idMap.getColumnInfo(colSnap.relatedEntity);
@@ -1234,12 +1240,25 @@ export class WriteBuffer {
    * can spare reparented children (a child moved from parent A to B lands in
    * A.removed AND B.added).
    */
-  private collectCollectionDiffs(trackedList: TrackedEntry[]): {
+  private collectCollectionDiffs(
+    trackedList: TrackedEntry[],
+    persisted: readonly PersistEntry[],
+  ): {
     reparented: ReparentedChildren;
     pendingDiffs: Array<{ entry: TrackedEntry; colSnap: CollectionSnapshot; diff: CollectionDiff }>;
   } {
     const reparented: ReparentedChildren = { instances: new Set(), pks: new Map() };
     const pendingDiffs: Array<{ entry: TrackedEntry; colSnap: CollectionSnapshot; diff: CollectionDiff }> = [];
+    const addReparented = (relatedEntity: ClazzType<any>, child: any): void => {
+      reparented.instances.add(child);
+      const childPks = this.idMap.getColumnInfo(relatedEntity).pkColumns;
+      if (childPks.length !== 1) return;
+      const pk = child[childPks[0]];
+      if (pk == null) return;
+      let set = reparented.pks.get(relatedEntity.name);
+      if (!set) { set = new Set(); reparented.pks.set(relatedEntity.name, set); }
+      set.add(pk);
+    };
     for (const entry of trackedList) {
       if (!entry.collectionSnapshots) continue;
       for (const colSnap of entry.collectionSnapshots) {
@@ -1247,20 +1266,16 @@ export class WriteBuffer {
         if (!diff) continue;
         pendingDiffs.push({ entry, colSnap, diff });
         if (colSnap.relationType === "oneToMany") {
-          const childPks = this.idMap.getColumnInfo(colSnap.relatedEntity).pkColumns;
-          for (const child of diff.added) {
-            reparented.instances.add(child);
-            if (childPks.length === 1) {
-              const pk = child[childPks[0]];
-              if (pk != null) {
-                const name = colSnap.relatedEntity.name;
-                let set = reparented.pks.get(name);
-                if (!set) { set = new Set(); reparented.pks.set(name, set); }
-                set.add(pk);
-              }
-            }
-          }
+          for (const child of diff.added) addReparented(colSnap.relatedEntity, child);
         }
+      }
+    }
+    // A child a persisted parent holds moves to that parent when the persist
+    // step cascades, so it is no orphan of the tracked parent it left.
+    for (const { instance, entity } of persisted) {
+      for (const colSnap of snapshotCollections(instance, entity)) {
+        if (colSnap.relationType !== "oneToMany") continue;
+        for (const child of colSnap.originalItems) addReparented(colSnap.relatedEntity, child);
       }
     }
     return { reparented, pendingDiffs };
@@ -1364,6 +1379,7 @@ export class WriteBuffer {
     // of tracking. The rollback undoes the rows, so both have to go back
     // too, or the retry finds the entry clean and drops the change.
     const preFlushTracking = this.capturePreFlushTracking();
+    this.cascade.resetCascadeInserted();
 
     try {
       const flushFn = async (txEm: EntityManager) => {
@@ -1508,7 +1524,7 @@ export class WriteBuffer {
         // First pass (shared with preview()): compute every diff and collect
         // the children ADDED to any parent's O2M collection, so orphan
         // removal below spares reparented children.
-        const { reparented, pendingDiffs } = this.collectCollectionDiffs(sortedTracked);
+        const { reparented, pendingDiffs } = this.collectCollectionDiffs(sortedTracked, persistsCopy);
         for (const { entry, colSnap, diff } of pendingDiffs) {
           if (colSnap.relationType === "oneToMany") {
             await this.cascade.processOneToManyCollectionDiff(
@@ -1608,11 +1624,15 @@ export class WriteBuffer {
       // re-runs the caller's workflow, which re-queues its own work.
       const ambientSession = ambientSessionFor(em.getConnectionName(), em);
       if (ambientSession) {
+        const insertedByCascade = this.cascade.cascadeInserted();
         ambientSession.onTransactionEnd((committed) => {
           if (committed) return;
           this.restorePreFlushColumnState(preFlushState);
           for (const entry of persistsCopy) {
             this.idMap.stateMap.delete(entry.instance);
+          }
+          for (const child of insertedByCascade) {
+            this.idMap.stateMap.delete(child);
           }
           this.trackedEntries.clear();
           this.idMap.identityMap.clear();
@@ -1646,6 +1666,17 @@ export class WriteBuffer {
             this.track(entry.instance);
           }
           this.idMap.stateMap.set(entry.instance, EntityState.MANAGED);
+        }
+        // So are the children a cascade inserted. Left untracked, a later
+        // edit to one was never written, and a findOne of its key built a
+        // second instance for the row.
+        for (const child of this.cascade.cascadeInserted()) {
+          if (this.trackedEntries.has(child)) continue;
+          const { pkColumns } = this.idMap.getColumnInfo(child.constructor);
+          const key = this.idMap.buildIdentityKey(child.constructor, child, pkColumns);
+          if (this.idMap.identityMap.has(key)) continue;
+          this.track(child);
+          this.idMap.stateMap.set(child, EntityState.MANAGED);
         }
       } else {
         this.trackedEntries.clear();
@@ -1703,17 +1734,25 @@ export class WriteBuffer {
    */
   private capturePreFlushColumnState(
     persists: PersistEntry[],
-  ): Map<any, Record<string, any>> {
-    const state = new Map<any, Record<string, any>>();
+  ): Map<any, PreFlushColumnState> {
+    const state = new Map<any, PreFlushColumnState>();
     const record = (instance: any): void => {
       if (instance === null || typeof instance !== "object" || state.has(instance)) return;
       const ctor = instance.constructor as ClazzType<any>;
       if (typeof ctor !== "function" || (ctor as unknown) === Object) return;
       const { columnNames } = this.idMap.getColumnInfo(ctor);
       if (columnNames.length === 0) return;
-      const snap: Record<string, any> = {};
-      for (const col of columnNames) snap[col] = instance[col];
-      state.set(instance, snap);
+      const columns: Record<string, any> = {};
+      for (const col of columnNames) columns[col] = instance[col];
+      // A cascade writes the parent's key onto the child's relation and key
+      // properties, replacing a lazy accessor with a plain value. Their
+      // descriptors are kept, so a failed flush can put the accessor back;
+      // reading a descriptor never fires a getter.
+      const foreignKeys = new Map<string, PropertyDescriptor | undefined>();
+      for (const name of this.foreignKeyPropertyNames(ctor)) {
+        foreignKeys.set(name, Object.getOwnPropertyDescriptor(instance, name));
+      }
+      state.set(instance, { columns, foreignKeys });
       // Recurse into cascade-reachable children (loaded relations only).
       this.cascade.forEachLoadedRelated(instance, ctor, record);
     };
@@ -1770,13 +1809,42 @@ export class WriteBuffer {
    * after a rolled-back transaction.
    */
   private restorePreFlushColumnState(
-    state: Map<any, Record<string, any>>,
+    state: Map<any, PreFlushColumnState>,
   ): void {
-    for (const [instance, snap] of state) {
-      for (const col of Object.keys(snap)) {
-        instance[col] = snap[col];
+    for (const [instance, { columns, foreignKeys }] of state) {
+      for (const col of Object.keys(columns)) {
+        instance[col] = columns[col];
+      }
+      for (const [name, descriptor] of foreignKeys) {
+        try {
+          if (descriptor) Object.defineProperty(instance, name, descriptor);
+          else delete instance[name];
+        } catch {
+          // A non-configurable property keeps the value the flush gave it.
+        }
       }
     }
+  }
+
+  /**
+   * The properties other than columns that a flush writes a foreign key
+   * onto: each @ManyToOne relation property, its `${relation}Id` key and
+   * the `fkProperty` it names.
+   */
+  private foreignKeyPropertyNames(entityClass: ClazzType<any>): string[] {
+    const names = new Set<string>();
+    for (const field of this.idMap.foreignKeyFields(entityClass)) {
+      names.add(field.relation);
+      names.add(field.property);
+    }
+    const manyToOne: any[] = Reflect.getMetadata(MANY_TO_ONE_TOKEN, entityClass) ?? [];
+    for (const rel of manyToOne) {
+      const keys = fkWriteKeysFromManyToOne(rel, rel.columnName);
+      names.add(keys.fkColumn);
+      names.add(keys.shadowKey);
+      if (keys.fkPropertyKey) names.add(keys.fkPropertyKey);
+    }
+    return [...names];
   }
 
   /**

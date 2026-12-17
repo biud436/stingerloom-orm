@@ -111,6 +111,28 @@ export class CascadeProcessor {
     this.flushHooks = hooks;
   }
 
+  /** Entity instances the running flush inserted through a cascade. */
+  private insertedThisFlush = new Set<EntityInstance>();
+
+  /** Starts a flush with no cascade insert recorded. */
+  resetCascadeInserted(): void {
+    this.insertedThisFlush = new Set();
+  }
+
+  /**
+   * The entity instances the last flush inserted through a cascade, in
+   * insert order. The buffer tracks them once that flush commits.
+   */
+  cascadeInserted(): EntityInstance[] {
+    return [...this.insertedThisFlush];
+  }
+
+  private recordCascadeInsert(entityClass: ClazzType<any>, child: EntityInstance): void {
+    // A plain object pushed into a collection is saved but has no entity
+    // class to be tracked by.
+    if (child instanceof entityClass) this.insertedThisFlush.add(child);
+  }
+
   /**
    * Assign the parent PK to every FK write target of `child`, reporting
    * whether any target actually changed. The report matters for tracked
@@ -214,7 +236,10 @@ export class CascadeProcessor {
       }
     }
     if (wasUpdate) result.updates++;
-    else result.inserts++;
+    else {
+      result.inserts++;
+      this.recordCascadeInsert(ChildEntity, child);
+    }
     return wasUpdate ? "updated" : "inserted";
   }
 
@@ -256,10 +281,15 @@ export class CascadeProcessor {
       );
 
       for (const child of children) {
-        if (visited.has(child)) continue;
+        // A TRACKED child is not skipped on `visited`: the dirty-tracked pass
+        // may have written its columns already, but the key assigned below
+        // moves it to this parent, which that pass did not know. The
+        // clean/dirty gate in saveCascadeChild keeps a second visit free.
+        const childTracked = this.idMap.getTrackedEntry(child) !== undefined;
+        const seen = visited.has(child);
+        if (seen && !childTracked) continue;
         visited.add(child);
 
-        const childTracked = this.idMap.getTrackedEntry(child) !== undefined;
         const fkChanged = this.assignFkDetectingChange(child, fkKeys, parentPk);
         await this.saveCascadeChild(txEm, ChildEntity, child, result, {
           keys: fkKeys,
@@ -267,6 +297,8 @@ export class CascadeProcessor {
           changed: fkChanged,
           relation: rel.mappedBy,
         });
+        // Its own relations were cascaded on the first visit.
+        if (seen) continue;
 
         // A tracked child's M2M pivot rows are managed by the collection-diff
         // step — recursing with isNewParent=true re-INSERTed them on every
@@ -360,6 +392,7 @@ export class CascadeProcessor {
             }
           }
           result.inserts++;
+          this.recordCascadeInsert(RelatedEntity, child);
         }
       }
 

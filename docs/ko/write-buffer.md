@@ -553,6 +553,8 @@ COMMIT;
 
 orphan removal로 삭제한 자식은 버퍼에서도 빠집니다. 더 이상 추적 대상이 아닙니다. 그 행을 PK로 `findOne`하면 `null`을 반환합니다.
 
+cascade로 삽입한 자식은 flush가 커밋되면 추적 대상이 됩니다. `persist()`한 엔티티와 같은 방식으로 추적합니다. 그래서 이후에 바꾼 값은 다음 flush에서 저장됩니다. 조회한 부모의 컬렉션에서 자식을 빼서 `persist()`한 새 부모의 컬렉션에 넣으면 자식은 새 부모에 속하게 됩니다. orphan removal은 이 자식을 삭제하지 않습니다.
+
 ### Cascade merge / detach / refresh
 
 cascade가 켜져 있으면 이 연산들도 관계 그래프를 따라 전파됩니다.
