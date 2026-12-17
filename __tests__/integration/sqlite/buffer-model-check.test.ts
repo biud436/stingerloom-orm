@@ -8,7 +8,9 @@
  * what each one must do. After every flush it compares three things with
  * the model: the table's rows, the values of every instance the buffer
  * manages, and the set of instances it tracks. A PK lookup of every deleted
- * row must miss.
+ * row must miss. Some flushes are made to fail at a random flush event: the
+ * table, every instance and the tracked set must then be as they were before
+ * it, and the next flush must still do all the queued work.
  *
  * A failure prints the seed and the operations that led to it, so the
  * sequence can be replayed with `BUFFER_MODEL_SEED=<seed>`.
@@ -85,6 +87,32 @@ class Model {
   pendingDeletes: number[] = [];
   pendingBulkUpdates: Array<{ id: number; title: string }> = [];
   pendingBulkDeletes: number[] = [];
+
+  /** A copy of the model to go back to when a flush is made to fail. */
+  save(): () => void {
+    const db = new Map([...this.db].map(([id, row]) => [id, { ...row }]));
+    const deleted = new Set(this.deleted);
+    const handles = this.handles.map((h) => ({ h, state: h.state, baseline: h.baseline }));
+    const pending = {
+      deletes: [...this.pendingDeletes],
+      bulkUpdates: [...this.pendingBulkUpdates],
+      bulkDeletes: [...this.pendingBulkDeletes],
+    };
+    return () => {
+      this.db.clear();
+      for (const [id, row] of db) this.db.set(id, row);
+      this.deleted.clear();
+      for (const id of deleted) this.deleted.add(id);
+      this.handles = handles.map(({ h, state, baseline }) => {
+        h.state = state;
+        h.baseline = baseline;
+        return h;
+      });
+      this.pendingDeletes = pending.deletes;
+      this.pendingBulkUpdates = pending.bulkUpdates;
+      this.pendingBulkDeletes = pending.bulkDeletes;
+    };
+  }
 
   managedFor(id: number): Handle | undefined {
     return this.handles.find((h) => h.state === "managed" && h.obj.id === id);
@@ -195,7 +223,22 @@ async function runSequence(ctx: RunContext, seed: number): Promise<void> {
     }
   };
 
-  const checkAfterFlush = async (): Promise<void> => {
+  // Flush events throw once, at the event counted by failAtEvent.
+  let failAtEvent = -1;
+  let eventsSeen = 0;
+  let injected = false;
+  for (const type of ["preInsert", "postInsert", "preUpdate", "postUpdate", "preDelete", "postDelete"] as const) {
+    buf.onFlushEvent(type, () => {
+      if (failAtEvent < 0) return;
+      if (eventsSeen++ === failAtEvent) {
+        failAtEvent = -1;
+        injected = true;
+        throw new Error("injected flush failure");
+      }
+    });
+  }
+
+  const checkTable = async (): Promise<void> => {
     const rows: any[] = await ctx.em.query(
       `SELECT "id", "title", "n", "version" FROM "${ctx.table}" ORDER BY "id"`,
     );
@@ -205,7 +248,10 @@ async function runSequence(ctx: RunContext, seed: number): Promise<void> {
       .map(([id, r]) => `${id}:${r.title}:${r.n}:v${r.version}`)
       .join(" ");
     if (actual !== expected) fail(`table differs\n  expected ${expected}\n  actual   ${actual}`);
+  };
 
+  const checkAfterFlush = async (): Promise<void> => {
+    await checkTable();
     for (const h of model.managed()) {
       const row = model.db.get(h.obj.id)!;
       const got = `${h.obj.title}:${h.obj.n}:v${h.obj.version}`;
@@ -366,6 +412,41 @@ async function runSequence(ctx: RunContext, seed: number): Promise<void> {
           fail(`refresh left ${label(h)} at ${h.obj.title}:${h.obj.n}:v${h.obj.version}`);
         }
         h.baseline = valuesOf(h.obj);
+      },
+    },
+    {
+      name: "failing flush",
+      when: () => true,
+      run: async () => {
+        const at = Math.floor(rand() * 3);
+        trace.push(`flush failing at event ${at}`);
+        const restoreModel = model.save();
+        const before = new Map(
+          model.handles.map((h) => [h, `${h.obj.id}:${h.obj.title}:${h.obj.n}:v${h.obj.version}`]),
+        );
+        model.applyFlush();
+        failAtEvent = at;
+        eventsSeen = 0;
+        injected = false;
+        try {
+          await buf.flush();
+        } catch (e) {
+          if (!injected) fail(`flush threw ${(e as any)?.code ?? ""} ${(e as Error).message}`);
+        }
+        failAtEvent = -1;
+        if (!injected) {
+          // Fewer events than `at`: the flush ran through.
+          model.afterFlush();
+          await checkAfterFlush();
+          return;
+        }
+        restoreModel();
+        await checkTable();
+        for (const [h, was] of before) {
+          const now = `${h.obj.id}:${h.obj.title}:${h.obj.n}:v${h.obj.version}`;
+          if (now !== was) fail(`failed flush left ${label(h)} at ${now}, it was ${was}`);
+        }
+        checkTracked();
       },
     },
     {

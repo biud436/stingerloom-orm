@@ -435,6 +435,8 @@ try {
 }
 ```
 
+The tracked entities go back to where they were before the flush too. The keys, `@Version` values and timestamps the flush wrote onto them are undone, and a change the flush had already written to a row is pending again, so the retry writes it.
+
 ### preview — Dry run
 
 Before flushing, inspect what operations will execute without touching the database:
