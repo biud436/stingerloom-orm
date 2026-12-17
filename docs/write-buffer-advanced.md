@@ -225,7 +225,7 @@ COMMIT;
 ```
 
 These execute as raw SQL statements during flush, **after** all tracked entity operations. If any tracked entities match the criteria, the buffer syncs them in memory:
-- Bulk updates: matching tracked entities get the SET values applied in memory
+- Bulk updates with a plain equality `where`: matching tracked entities get the SET values applied in memory, along with the `@Version` and `@UpdateTimestamp` values the UPDATE wrote, so a later flush of them passes the version check. With any other `where` (an operator such as `lt`, or `OR`), the buffer cannot tell which rows matched, so it stops tracking every entity of that class; read them again to keep working with them.
 - Bulk deletes: matching tracked entities are evicted from the Identity Map
 
 ### Batch INSERT — Multiple rows in one statement

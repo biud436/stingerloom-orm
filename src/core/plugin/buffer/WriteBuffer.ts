@@ -1495,7 +1495,7 @@ export class WriteBuffer {
         for (const bu of bulkUpdatesCopy) {
           await this.flushExec.executeBulkUpdate(txEm, bu);
           result.updates++;
-          this.flushExec.syncTrackedAfterBulkUpdate(bu, this.trackedEntries);
+          await this.flushExec.syncTrackedAfterBulkUpdate(txEm, bu, this.trackedEntries);
         }
 
         // 8. Bulk DELETE — evict matching tracked entries after execution
