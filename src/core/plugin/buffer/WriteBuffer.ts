@@ -81,6 +81,11 @@ export class WriteBuffer {
   // NOT yet hydrated. findOne() must treat a stub as a cache miss and load it
   // from the DB (then hydrate it in place) instead of returning the stub.
   private readonly referenceStubs = new WeakSet<object>();
+  // The tracked entry of an instance remove() took off tracking, kept until
+  // its DELETE runs: persist() before then cancels the DELETE and tracks the
+  // instance again against the values it was loaded with, so the edits made
+  // before or after remove() are still written.
+  private removedEntries = new WeakMap<object, TrackedEntry>();
   private readonly insertQueue: InsertEntry[] = [];
   private readonly deleteQueue: DeleteEntry[] = [];
   private readonly persistQueue: PersistEntry[] = [];
@@ -565,6 +570,14 @@ export class WriteBuffer {
     });
 
     if (hasPk) {
+      // persist() of a removed instance whose DELETE has not run cancels it.
+      if (
+        this.idMap.stateMap.get(instance) === EntityState.REMOVED &&
+        this.cancelQueuedDelete(entityClass, instance, pkColumns)
+      ) {
+        const removed = this.removedEntries.get(instance);
+        if (removed) return this.trackRemovedAgain(instance, removed);
+      }
       // An auto-increment PK is only present once the row exists, so a present
       // value means the entity was loaded → track it as managed. A key the
       // application chooses (@PrimaryColumn, or a uuid the caller set) is set
@@ -624,7 +637,11 @@ export class WriteBuffer {
     }
 
     // Untrack if tracked
-    if (this.trackedEntries.has(instance)) this.untrack(instance);
+    const entry = this.trackedEntries.get(instance);
+    if (entry) {
+      this.removedEntries.set(instance, entry);
+      this.untrack(instance);
+    }
 
     this.deleteQueue.push({ entity: entityClass, criteria });
     this.idMap.stateMap.set(instance, EntityState.REMOVED);
@@ -643,7 +660,8 @@ export class WriteBuffer {
     entityClass: ClazzType<any>,
     instance: any,
     pkColumns: string[],
-  ): void {
+  ): boolean {
+    let cancelled = false;
     for (let i = this.deleteQueue.length - 1; i >= 0; i--) {
       const e = this.deleteQueue[i];
       if (
@@ -652,8 +670,28 @@ export class WriteBuffer {
         pkColumns.every(pk => e.criteria[pk] === instance[pk])
       ) {
         this.deleteQueue.splice(i, 1);
+        cancelled = true;
       }
     }
+    return cancelled;
+  }
+
+  /**
+   * Tracks a removed instance again with the entry remove() took it off
+   * with. A fresh track() would take the instance's current values as the
+   * baseline and drop every edit not yet flushed.
+   */
+  private trackRemovedAgain(instance: any, removed: TrackedEntry): this {
+    this.removedEntries.delete(instance);
+    this.track(instance);
+    const entry = this.trackedEntries.get(instance);
+    if (entry) {
+      entry.snapshot = removed.snapshot;
+      entry.collectionSnapshots = removed.collectionSnapshots;
+      entry.explicitDirty = removed.explicitDirty;
+      entry.readOnly = removed.readOnly;
+    }
+    return this;
   }
 
   /**
@@ -963,6 +1001,7 @@ export class WriteBuffer {
    */
   clear(): this {
     this.trackedEntries.clear();
+    this.removedEntries = new WeakMap();
     this.idMap.identityMap.clear();
     this.insertQueue.length = 0;
     this.deleteQueue.length = 0;
