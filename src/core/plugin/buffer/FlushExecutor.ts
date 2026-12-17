@@ -500,22 +500,60 @@ export class FlushExecutor {
    * cannot be reproduced faithfully in memory — so every tracked instance of
    * this entity is conservatively detached, forcing the next read to reload
    * fresh instead of serving a stale identity-map hit.
+   *
+   * The UPDATE also bumps `@Version` and stamps `@UpdateTimestamp` on every
+   * row it matches, values the SET does not name. Those are read back for
+   * the synced instances: an instance left on its old version would make
+   * the buffer's next write of it fail its own version check.
    */
-  syncTrackedAfterBulkUpdate(
+  async syncTrackedAfterBulkUpdate(
+    txEm: EntityManager,
     entry: BulkUpdateEntry,
     trackedEntries: Map<EntityInstance, TrackedEntry>,
-  ): void {
+  ): Promise<void> {
     if (!this.idMap.isPureEqualityWhere(entry.where) || !this.idMap.isPlainSetData(entry.set)) {
       this.detachAllTrackedOfEntity(entry.entity, trackedEntries);
       return;
     }
+    const synced: TrackedEntry[] = [];
     for (const tracked of trackedEntries.values()) {
       if (tracked.entity !== entry.entity) continue;
       if (!this.idMap.matchesWhere(tracked.instance, entry.where)) continue;
       for (const [col, val] of Object.entries(entry.set)) {
         tracked.instance[col] = val;
       }
+      synced.push(tracked);
+    }
+    await this.readBackManagedColumns(txEm, entry.entity, synced);
+    for (const tracked of synced) {
       tracked.snapshot = this.strategy.snapshot(tracked.instance, tracked.columnNames);
+    }
+  }
+
+  /**
+   * Copies the `@Version` and `@UpdateTimestamp` values a criteria UPDATE
+   * wrote onto the tracked instances of the rows it matched.
+   */
+  private async readBackManagedColumns(
+    txEm: EntityManager,
+    entityClass: ClazzType<any>,
+    synced: readonly TrackedEntry[],
+  ): Promise<void> {
+    if (synced.length === 0) return;
+    const managed = [
+      this.idMap.getVersionColumn(entityClass),
+      this.idMap.getUpdateTimestampColumn(entityClass),
+    ].filter((col): col is string => col !== null);
+    if (managed.length === 0) return;
+    for (const tracked of synced) {
+      const row = await txEm.findOne(entityClass, {
+        where: this.idMap.buildPkWhere(tracked.instance, tracked.pkColumns) as any,
+        withDeleted: true,
+      });
+      if (!row) continue;
+      for (const col of managed) {
+        tracked.instance[col] = (row as EntityInstance)[col];
+      }
     }
   }
 
