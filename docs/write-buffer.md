@@ -152,7 +152,7 @@ Every entity instance tracked by the buffer has a lifecycle state:
 | `NEW` | Queued for INSERT, not yet in DB | `persist()` on an object without PK | → `MANAGED` after flush |
 | `MANAGED` | Tracked and synced with DB | Loaded via `find()`/`findOne()`, or flushed | → `DETACHED` or `REMOVED` |
 | `DETACHED` | No longer tracked by the buffer | `detach()` or `untrack()` | → `MANAGED` via `merge()`/`track()` |
-| `REMOVED` | Marked for DELETE on next flush | `remove()` | → gone after flush |
+| `REMOVED` | Marked for DELETE on next flush | `remove()` | → gone after flush, or → `MANAGED` via `persist()` before it |
 
 Here's the full lifecycle in code:
 
@@ -341,6 +341,8 @@ DELETE FROM "user" WHERE "id" = $1
 ```
 
 If the entity was `persist()`-ed but not yet flushed, `remove()` simply cancels the pending INSERT — no DELETE is needed since the row doesn't exist in the database yet.
+
+It works the other way too: `persist()` on a removed entity before the flush cancels the pending DELETE. The entity is `MANAGED` again, and the changes made to it since it was loaded are written at the next flush.
 
 ### delete — Criteria-based DELETE
 

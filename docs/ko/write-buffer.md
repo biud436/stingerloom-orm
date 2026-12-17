@@ -151,7 +151,7 @@ UPDATE "user" SET "email" = $1 WHERE "id" = $2
 | `NEW` | INSERT 대기 중, 아직 DB에 없음 | 기본 키 없는 객체에 `persist()` | → flush 후 `MANAGED` |
 | `MANAGED` | 추적 중이며 DB와 동기화됨 | `find()`나 `findOne()`으로 조회했거나 flush됨 | → `DETACHED` 또는 `REMOVED` |
 | `DETACHED` | 더 이상 버퍼가 추적하지 않음 | `detach()` 또는 `untrack()` | → `merge()`/`track()`으로 `MANAGED` |
-| `REMOVED` | 다음 flush에서 DELETE 예정 | `remove()` | → flush 후 삭제됨 |
+| `REMOVED` | 다음 flush에서 DELETE 예정 | `remove()` | → flush 후 삭제됨. flush 전에 `persist()`하면 `MANAGED` |
 
 생명주기 전체를 코드로 보면 다음과 같습니다.
 
@@ -340,6 +340,8 @@ DELETE FROM "user" WHERE "id" = $1
 ```
 
 `persist()`했지만 아직 flush하지 않은 엔티티를 `remove()`하면 대기 중인 INSERT를 취소하는 것으로 끝납니다. 데이터베이스에 행이 없으므로 DELETE가 필요 없습니다.
+
+반대로 `remove()`한 엔티티를 flush 전에 `persist()`하면 대기 중인 DELETE가 취소됩니다. 엔티티는 다시 `MANAGED` 상태가 됩니다. 조회한 뒤 바꾼 값은 다음 flush에서 그대로 저장됩니다.
 
 ### delete: 조건 기반 DELETE
 
