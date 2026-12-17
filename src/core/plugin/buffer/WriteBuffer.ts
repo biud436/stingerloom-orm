@@ -1349,6 +1349,11 @@ export class WriteBuffer {
     // / a timestamp for a row that no longer exists — ghost state that also
     // triggers a spurious OptimisticLockError on retry.
     const preFlushState = this.capturePreFlushColumnState(persistsCopy);
+    // A cascade write or a bulk-update sync re-baselines a tracked entry in
+    // the middle of the flush. The rollback undoes the row, so the baseline
+    // has to go back too, or the retry finds the entry clean and drops the
+    // change.
+    const preFlushBaselines = this.capturePreFlushBaselines();
 
     try {
       const flushFn = async (txEm: EntityManager) => {
@@ -1653,6 +1658,7 @@ export class WriteBuffer {
       // transaction back, so restoring the pre-flush column values leaves each
       // instance exactly as the user left it — ready for a clean retry.
       this.restorePreFlushColumnState(preFlushState);
+      this.restorePreFlushBaselines(preFlushBaselines);
       // On failure, restore queues so the user can retry
       this.insertQueue.length = 0;
       this.insertQueue.push(...insertsCopy);
@@ -1703,6 +1709,32 @@ export class WriteBuffer {
       record(entry.instance);
     }
     return state;
+  }
+
+  /**
+   * The baselines every tracked entry starts the flush with. Snapshots are
+   * replaced, never changed in place, while a flush runs, so keeping the
+   * references is enough.
+   */
+  private capturePreFlushBaselines(): Map<TrackedEntry, Pick<TrackedEntry, "snapshot" | "collectionSnapshots">> {
+    const baselines = new Map<TrackedEntry, Pick<TrackedEntry, "snapshot" | "collectionSnapshots">>();
+    for (const entry of this.trackedEntries.values()) {
+      baselines.set(entry, {
+        snapshot: entry.snapshot,
+        collectionSnapshots: entry.collectionSnapshots ? [...entry.collectionSnapshots] : undefined,
+      });
+    }
+    return baselines;
+  }
+
+  /** Puts back the baselines {@link capturePreFlushBaselines} kept. */
+  private restorePreFlushBaselines(
+    baselines: Map<TrackedEntry, Pick<TrackedEntry, "snapshot" | "collectionSnapshots">>,
+  ): void {
+    for (const [entry, baseline] of baselines) {
+      entry.snapshot = baseline.snapshot;
+      entry.collectionSnapshots = baseline.collectionSnapshots;
+    }
   }
 
   /**

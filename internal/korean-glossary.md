@@ -145,6 +145,7 @@
 | created at | 생성 일시 | 생성 시각, 처음 넣은 시각 | |
 | updated at | 수정 일시 | 수정 시각, 갱신 시각 | |
 | deleted at | 삭제 일시 | 삭제 시각 | |
+| timestamp | 타임스탬프 | 시각 값 | `@CreateTimestamp`, `@UpdateTimestamp` 같은 데코레이터가 기록하는 값을 통틀어 부를 때 씁니다. 특정 속성을 가리킬 때는 생성 일시, 수정 일시를 씁니다. |
 | lazy proxy | 지연 로딩 프록시 | lazy proxy | 처음 나올 때 원어를 붙입니다. 문맥이 분명하면 "프록시"로 줄입니다. |
 | join table | 조인 테이블 | 중간 테이블, 피벗 테이블, 정션 테이블 | ManyToMany 관계를 잇는 테이블입니다. |
 | escape (identifier) | 이스케이프 | escape 처리 | 식별자를 큰따옴표나 백틱으로 감싸는 일입니다. |
