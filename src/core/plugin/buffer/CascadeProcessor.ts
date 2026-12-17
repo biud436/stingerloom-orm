@@ -413,6 +413,7 @@ export class CascadeProcessor {
     visited: Set<EntityInstance>,
     result: BufferFlushResult,
     reparented?: ReparentedChildren,
+    onDeleted?: (entity: ClazzType<any>, criteria: ColumnValueMap) => void,
   ): Promise<void> {
     const { snapshot } = diff;
 
@@ -484,6 +485,9 @@ export class CascadeProcessor {
 
         await txEm.delete(ChildEntity, criteria);
         result.deletes++;
+        // The orphan's row is gone: a tracked orphan must leave the
+        // identity map too, or a PK findOne serves the deleted row.
+        onDeleted?.(ChildEntity, criteria);
       }
     }
   }
