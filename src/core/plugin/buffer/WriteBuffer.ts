@@ -58,6 +58,16 @@ function notTracked(method: string, instance: any): OrmError {
   );
 }
 
+/** A tracked entry as a flush found it, kept to undo that flush on failure. */
+interface PreFlushTracked {
+  instance: any;
+  entry: TrackedEntry;
+  key: string;
+  state: string | undefined;
+  snapshot: TrackedEntry["snapshot"];
+  collectionSnapshots: TrackedEntry["collectionSnapshots"];
+}
+
 /**
  * WriteBuffer — buffers entity writes and flushes them in a single transaction.
  *
@@ -1350,10 +1360,10 @@ export class WriteBuffer {
     // triggers a spurious OptimisticLockError on retry.
     const preFlushState = this.capturePreFlushColumnState(persistsCopy);
     // A cascade write or a bulk-update sync re-baselines a tracked entry in
-    // the middle of the flush. The rollback undoes the row, so the baseline
-    // has to go back too, or the retry finds the entry clean and drops the
-    // change.
-    const preFlushBaselines = this.capturePreFlushBaselines();
+    // the middle of the flush, and a DELETE takes the entries it matched out
+    // of tracking. The rollback undoes the rows, so both have to go back
+    // too, or the retry finds the entry clean and drops the change.
+    const preFlushTracking = this.capturePreFlushTracking();
 
     try {
       const flushFn = async (txEm: EntityManager) => {
@@ -1501,7 +1511,10 @@ export class WriteBuffer {
         const { reparented, pendingDiffs } = this.collectCollectionDiffs(sortedTracked);
         for (const { entry, colSnap, diff } of pendingDiffs) {
           if (colSnap.relationType === "oneToMany") {
-            await this.cascade.processOneToManyCollectionDiff(txEm, entry, diff, visited, result, reparented);
+            await this.cascade.processOneToManyCollectionDiff(
+              txEm, entry, diff, visited, result, reparented,
+              (entity, criteria) => this.flushExec.evictTrackedMatching(entity, criteria, this.trackedEntries),
+            );
           } else if (colSnap.relationType === "manyToMany") {
             await this.cascade.processManyToManyCollectionDiff(txEm, entry, diff, result);
           }
@@ -1658,7 +1671,7 @@ export class WriteBuffer {
       // transaction back, so restoring the pre-flush column values leaves each
       // instance exactly as the user left it — ready for a clean retry.
       this.restorePreFlushColumnState(preFlushState);
-      this.restorePreFlushBaselines(preFlushBaselines);
+      this.restorePreFlushTracking(preFlushTracking);
       // On failure, restore queues so the user can retry
       this.insertQueue.length = 0;
       this.insertQueue.push(...insertsCopy);
@@ -1712,28 +1725,42 @@ export class WriteBuffer {
   }
 
   /**
-   * The baselines every tracked entry starts the flush with. Snapshots are
-   * replaced, never changed in place, while a flush runs, so keeping the
-   * references is enough.
+   * What the buffer tracks when a flush starts: every tracked entry with its
+   * baseline, identity key and state. Snapshots are replaced, never changed
+   * in place, while a flush runs, so keeping the references is enough.
    */
-  private capturePreFlushBaselines(): Map<TrackedEntry, Pick<TrackedEntry, "snapshot" | "collectionSnapshots">> {
-    const baselines = new Map<TrackedEntry, Pick<TrackedEntry, "snapshot" | "collectionSnapshots">>();
-    for (const entry of this.trackedEntries.values()) {
-      baselines.set(entry, {
-        snapshot: entry.snapshot,
-        collectionSnapshots: entry.collectionSnapshots ? [...entry.collectionSnapshots] : undefined,
-      });
-    }
-    return baselines;
+  private capturePreFlushTracking(): PreFlushTracked[] {
+    return [...this.trackedEntries].map(([instance, entry]) => ({
+      instance,
+      entry,
+      key: this.idMap.buildIdentityKey(entry.entity, instance, entry.pkColumns),
+      state: this.idMap.stateMap.get(instance),
+      snapshot: entry.snapshot,
+      collectionSnapshots: entry.collectionSnapshots ? [...entry.collectionSnapshots] : undefined,
+    }));
   }
 
-  /** Puts back the baselines {@link capturePreFlushBaselines} kept. */
-  private restorePreFlushBaselines(
-    baselines: Map<TrackedEntry, Pick<TrackedEntry, "snapshot" | "collectionSnapshots">>,
-  ): void {
-    for (const [entry, baseline] of baselines) {
-      entry.snapshot = baseline.snapshot;
-      entry.collectionSnapshots = baseline.collectionSnapshots;
+  /**
+   * Puts back what {@link capturePreFlushTracking} kept after a failed
+   * flush: the baselines, and the entries a DELETE of that flush took out of
+   * tracking, whose rows the rollback brought back.
+   */
+  private restorePreFlushTracking(kept: PreFlushTracked[]): void {
+    const keptInstances = new Set(kept.map((k) => k.instance));
+    const trackedDuringFlush = [...this.trackedEntries].filter(
+      ([instance]) => !keptInstances.has(instance),
+    );
+    this.trackedEntries.clear();
+    for (const k of kept) {
+      k.entry.snapshot = k.snapshot;
+      k.entry.collectionSnapshots = k.collectionSnapshots;
+      this.trackedEntries.set(k.instance, k.entry);
+      this.idMap.identityMap.set(k.key, k.instance);
+      if (k.state === undefined) this.idMap.stateMap.delete(k.instance);
+      else this.idMap.stateMap.set(k.instance, k.state);
+    }
+    for (const [instance, entry] of trackedDuringFlush) {
+      this.trackedEntries.set(instance, entry);
     }
   }
 

@@ -441,7 +441,7 @@ try {
 }
 ```
 
-추적 중인 엔티티도 flush 전 상태로 돌아갑니다. flush가 인스턴스에 기록한 키, `@Version` 값, 타임스탬프 값은 원래 값으로 복원됩니다. flush가 실패하기 전에 이미 행에 기록한 변경은 다시 대기 중인 변경이 됩니다. 그래서 재시도할 때 저장됩니다.
+추적 중인 엔티티도 flush 전 상태로 돌아갑니다. flush가 인스턴스에 기록한 키, `@Version` 값, 타임스탬프 값은 원래 값으로 복원됩니다. flush가 실패하기 전에 이미 행에 기록한 변경은 다시 대기 중인 변경이 됩니다. 그래서 재시도할 때 저장됩니다. 실패한 flush의 DELETE로 버퍼에서 빠졌던 엔티티는 다시 추적 대상이 됩니다.
 
 ### preview: 드라이 런
 
@@ -550,6 +550,8 @@ COMMIT;
 | `@OneToMany` | 새 자식 자동 insert | dirty 자식 자동 update | 재귀 delete | 활성화 시 지원 |
 | `@OneToOne` | 소유 측 자동 insert | 소유 측 자동 update | 외래 키 컬럼이 해석되면 지원 | 해당 없음 |
 | `@ManyToMany` | 새 자식 + 피벗 행 | 해당 없음 | 해당 없음 | 피벗 행 제거 |
+
+orphan removal로 삭제한 자식은 버퍼에서도 빠집니다. 더 이상 추적 대상이 아닙니다. 그 행을 PK로 `findOne`하면 `null`을 반환합니다.
 
 ### Cascade merge / detach / refresh
 

@@ -435,7 +435,7 @@ try {
 }
 ```
 
-The tracked entities go back to where they were before the flush too. The keys, `@Version` values and timestamps the flush wrote onto them are undone, and a change the flush had already written to a row is pending again, so the retry writes it.
+The tracked entities go back to where they were before the flush too. The keys, `@Version` values and timestamps the flush wrote onto them are undone, and a change the flush had already written to a row is pending again, so the retry writes it. An entity a DELETE in the failed flush took out of the buffer is tracked again.
 
 ### preview — Dry run
 
@@ -538,6 +538,8 @@ The buffer recursively collects all cascade targets (including grandchildren) be
 | `@OneToMany` | New children auto-inserted | Dirty children auto-updated | Recursive delete | If enabled |
 | `@OneToOne` | Owning side auto-inserted | Owning side auto-updated | If the FK column is resolved | — |
 | `@ManyToMany` | New children + pivot rows | — | — | Pivot rows removed |
+
+A child that orphan removal deletes leaves the buffer too. It is no longer tracked, and a PK `findOne` of its row returns `null`.
 
 ### Cascade merge / detach / refresh
 
