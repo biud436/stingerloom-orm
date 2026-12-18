@@ -7,10 +7,12 @@ import type { OneToOneMetadata } from "../../decorators/OneToOne";
 import {
   RELATION_COLUMN_TOKEN,
   RelationColumnMetadata,
+  relationJoinColumns,
+  type JoinColumnRef,
 } from "../../decorators/RelationColumn";
 import type { CreateTableForeignKey } from "../../dialects/SqlDriver";
 import { InheritanceResolver } from "../InheritanceResolver";
-import { RelationMetadataResolver } from "../RelationMetadataResolver";
+import { RelationMetadataResolver, joinColumnPairsIn } from "../RelationMetadataResolver";
 import type { NamingStrategy } from "./NamingStrategy";
 
 /** A relation whose join column a table holds, and the class declaring it. */
@@ -90,25 +92,27 @@ export function collectTableRelations(
 
   if (strategy === "SINGLE_TABLE" && root === entity) {
     const joinColumns = new Set(
-      [...result.manyToOnes, ...result.oneToOnes]
-        .map((r) => r.relation.joinColumn)
-        .filter((c): c is string => !!c),
+      [...result.manyToOnes, ...result.oneToOnes].flatMap((r) =>
+        relationJoinColumns(r.relation).map((c) => c.name),
+      ),
     );
-    const isNew = (joinColumn?: string) => {
-      if (!joinColumn || joinColumns.has(joinColumn)) return false;
-      joinColumns.add(joinColumn);
+    // A child's relation is new when its (first) join column is: siblings
+    // that declare the same relation share its columns.
+    const isNew = (refs: readonly JoinColumnRef[]) => {
+      if (refs.length === 0 || joinColumns.has(refs[0].name)) return false;
+      for (const ref of refs) joinColumns.add(ref.name);
       return true;
     };
     for (const child of inheritance.getConcreteEntities(root)) {
       if (child === root) continue;
       const childRelations = own(child, true);
       for (const r of childRelations.manyToOnes) {
-        if (!rootM2o.has(r.relation.columnName) && isNew(r.relation.joinColumn)) {
+        if (!rootM2o.has(r.relation.columnName) && isNew(relationJoinColumns(r.relation))) {
           result.manyToOnes.push(r);
         }
       }
       for (const r of childRelations.oneToOnes) {
-        if (!rootO2o.has(r.relation.propertyKey) && isNew(r.relation.joinColumn)) {
+        if (!rootO2o.has(r.relation.propertyKey) && isNew(relationJoinColumns(r.relation))) {
           result.oneToOnes.push(r);
         }
       }
@@ -119,29 +123,39 @@ export function collectTableRelations(
 
 /**
  * Builds a column definition for a join column that has no explicit entity
- * column, typed after the referenced entity's PK (#284) and nullable unless
- * the relation's `@RelationColumn` says otherwise.
+ * column, typed after the column it references — the referenced entity's
+ * PK unless `referenced` names another (#284) — and nullable unless the
+ * relation's `@RelationColumn` says otherwise.
  */
 export function buildJoinColumnDef(
   joinColumn: string,
   referencedEntity: ClazzType<any>,
   owningEntity?: ClazzType<any>,
+  referenced?: ColumnMetadata,
 ): JoinColumnDef {
   const columns = (Reflect.getMetadata(
     COLUMN_TOKEN,
     referencedEntity.prototype,
   ) ?? []) as ColumnMetadata[];
-  const pkCol = columns.find((c) => c.options?.primary);
+  const pkCol = referenced ?? columns.find((c) => c.options?.primary);
 
   // An explicit @RelationColumn wins over the inferred target-PK shape: it
-  // is the only place the FK column's own type and NOT NULL live.
-  const declared = owningEntity
-    ? ((Reflect.getMetadata(RELATION_COLUMN_TOKEN, owningEntity) ??
-        Reflect.getMetadata(RELATION_COLUMN_TOKEN, owningEntity.prototype) ??
-        []) as RelationColumnMetadata[]).find(
-        (rc) => (rc.name ?? `${rc.propertyKey}Id`) === joinColumn,
-      )
-    : undefined;
+  // is the only place the FK column's own type and NOT NULL live. A key over
+  // several columns declares them per column.
+  let declared: { type?: RelationColumnMetadata["type"]; nullable?: boolean } | undefined;
+  if (owningEntity) {
+    const relationColumns = (Reflect.getMetadata(RELATION_COLUMN_TOKEN, owningEntity) ??
+      Reflect.getMetadata(RELATION_COLUMN_TOKEN, owningEntity.prototype) ??
+      []) as RelationColumnMetadata[];
+    for (const rc of relationColumns) {
+      declared = rc.columns
+        ? rc.columns.find((part) => part.name === joinColumn)
+        : (rc.name ?? `${rc.propertyKey}Id`) === joinColumn
+          ? rc
+          : undefined;
+      if (declared) break;
+    }
+  }
 
   return {
     name: joinColumn,
@@ -194,16 +208,55 @@ export function collectTableForeignKeys(
     joinColumn: string,
     referencedEntity: ClazzType<any>,
     { declaredBy, shared }: Omit<TableRelation<unknown>, "relation">,
+    referenced?: ColumnMetadata,
   ) => {
     const key = joinColumn.toLowerCase();
     if (existingCols.has(key)) return;
     existingCols.add(key);
-    const def = buildJoinColumnDef(joinColumn, referencedEntity, declaredBy);
+    const def = buildJoinColumnDef(joinColumn, referencedEntity, declaredBy, referenced);
     if (shared) def.options.nullable = true;
     extraColumns.push(def);
   };
 
   const { manyToOnes, oneToOnes } = collectTableRelations(entity, resolver);
+
+  // A key over several columns: one constraint over all of them, each
+  // column typed after the target column it holds.
+  const addCompositeRelation = (
+    owned: Omit<TableRelation<unknown>, "relation">,
+    joinColumns: readonly JoinColumnRef[],
+    referencedEntity: ClazzType<any>,
+    option: ManyToOneMetadata<any>["option"] | OneToOneMetadata<any>["option"],
+  ) => {
+    const referencedMeta = resolver.resolveEntityMetadata(referencedEntity);
+    if (!referencedMeta) return;
+    const pairs = joinColumnPairsIn(joinColumns, referencedMeta.columns);
+    if (!pairs) return;
+    for (const pair of pairs) {
+      pushJoinColumnIfMissing(pair.joinColumn, referencedEntity, owned, pair.referenced);
+    }
+    if (option?.createForeignKeyConstraints === false) return;
+    const columnNames = pairs.map((pair) => pair.joinColumn);
+    const referencedColumns = pairs.map((pair) => pair.referenced.name);
+    const referencedTable = referencedMeta.name || tableNameOf(referencedEntity);
+    foreignKeys.push({
+      columnName: columnNames[0],
+      referencedTable,
+      referencedColumn: referencedColumns[0],
+      columnNames,
+      referencedColumns,
+      referencedEntity,
+      // The naming strategy names a key by one column; a key over several
+      // passes their names joined.
+      constraintName: namingStrategy.foreignKeyName(
+        tableName,
+        columnNames.join("_"),
+        referencedTable,
+      ),
+      onDelete: option?.onDelete,
+      onUpdate: option?.onUpdate,
+    });
+  };
 
   const addRelation = (
     owned: Omit<TableRelation<unknown>, "relation">,
@@ -211,8 +264,13 @@ export function collectTableForeignKeys(
     referencedEntity: ClazzType<any> | undefined,
     option: ManyToOneMetadata<any>["option"] | OneToOneMetadata<any>["option"],
     references?: string,
+    joinColumns?: readonly JoinColumnRef[],
   ) => {
     if (!joinColumn || !referencedEntity) return;
+    if (joinColumns && joinColumns.length > 1) {
+      addCompositeRelation(owned, joinColumns, referencedEntity, option);
+      return;
+    }
     const referencedMeta = resolver.resolveEntityMetadata(referencedEntity);
     if (!referencedMeta) return;
     if (option?.createForeignKeyConstraints === false) {
@@ -248,6 +306,7 @@ export function collectTableForeignKeys(
       rel.getMappingEntity() as ClazzType<any> | undefined,
       rel.option,
       rel.references,
+      rel.joinColumns,
     );
   }
 
@@ -259,6 +318,8 @@ export function collectTableForeignKeys(
       rel.joinColumn,
       rel.getRelatedEntity() as ClazzType<any> | undefined,
       rel.option,
+      undefined,
+      rel.joinColumns,
     );
   }
 

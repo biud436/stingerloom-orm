@@ -30,6 +30,16 @@ export interface CreateTableForeignKey {
   constraintName?: string;
   onDelete?: ReferentialAction;
   onUpdate?: ReferentialAction;
+  /**
+   * Every column of a key over several columns, in order, with
+   * `referencedColumns` holding the referenced column at each position.
+   * `columnName` and `referencedColumn` are then the first of each.
+   *
+   * @internal Package-internal — not a public API.
+   */
+  columnNames?: readonly string[];
+  /** @internal See {@link columnNames}. */
+  referencedColumns?: readonly string[];
 }
 
 /**
@@ -179,6 +189,25 @@ export interface ISqlDriver<T = any> {
      * this argument existed keeps working — its constraints just stay
      * `NO ACTION`.
      */
+    actions?: ForeignKeyActions,
+  ): Promise<T>;
+
+  /**
+   * Adds a foreign key constraint over several columns: `columnNames[i]`
+   * references `foreignColumnNames[i]`. The other arguments are those of
+   * {@link addForeignKey}.
+   *
+   * @internal Package-internal — synchronize adds a key over several
+   * columns through it. Without it, synchronize reports that it could not
+   * create the constraint.
+   */
+  addForeignKeyColumns?(
+    tableName: string,
+    columnNames: readonly string[],
+    foreignTableName: string,
+    foreignColumnNames: readonly string[],
+    constraintName: string,
+    foreignTableSchema?: string,
     actions?: ForeignKeyActions,
   ): Promise<T>;
 

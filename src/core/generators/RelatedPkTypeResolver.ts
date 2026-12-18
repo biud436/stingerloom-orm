@@ -51,6 +51,26 @@ export function inferRelatedPkLength<T>(
   return columns.find((col) => col.options?.primary)?.options?.length;
 }
 
+/**
+ * The column of the entity a relation targets that one column of a key
+ * over several columns holds, named by DB column or property — the column
+ * whose type and length that FK column takes.
+ */
+export function inferRelatedColumn<T>(
+  entity: ClazzType<T>,
+  propertyKey: string,
+  referencedColumn: string,
+): ColumnMetadata | undefined {
+  const related = findRelatedEntity(entity, propertyKey);
+  if (!related) return undefined;
+  const columns = (Reflect.getMetadata(COLUMN_TOKEN, related.prototype) ??
+    []) as ColumnMetadata[];
+  return (
+    columns.find((col) => col.name === referencedColumn) ??
+    columns.find((col) => col.propertyKey === referencedColumn)
+  );
+}
+
 function findRelatedEntity<T>(
   entity: ClazzType<T>,
   propertyKey: string,
@@ -72,10 +92,9 @@ function findRelatedEntity<T>(
 /**
  * Returns the declared type of the entity's primary-key column.
  *
- * Limitation: for a composite PK (multiple `@PrimaryColumn`s) only the first
- * primary column's type is returned — composite-PK foreign keys are outside
- * the supported scope of `@RelationColumn` type inference, so a multi-column
- * FK must declare its column types explicitly.
+ * For a composite PK (multiple `@PrimaryColumn`s) only the first primary
+ * column's type is returned; a key over several columns types each of its
+ * columns from the column it references ({@link inferRelatedColumn}).
  */
 export function findPrimaryKeyType<T>(
   entity: ClazzType<T>,

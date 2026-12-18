@@ -6,7 +6,7 @@
  * its SQLite counterpart.
  */
 import "reflect-metadata";
-import { oneToOneUniqueColumns } from "../../src/core/oneToOneUniqueColumns";
+import { oneToOneUniqueKeys } from "../../src/core/oneToOneUniqueKeys";
 import { declaredUniqueKeys } from "../../src/core/entity-manager/upsertUniqueKeys";
 import { SchemaGenerator } from "../../src/core/generators/SchemaGenerator";
 import { Entity } from "../../src/decorators/Entity";
@@ -17,36 +17,75 @@ import { RelationColumn } from "../../src/decorators/RelationColumn";
 import { UniqueIndex } from "../../src/decorators/UniqueIndex";
 import type { ColumnMetadata } from "../../src/scanner/ColumnScanner";
 
-describe("oneToOneUniqueColumns", () => {
+describe("oneToOneUniqueKeys", () => {
   it("lists the join column of each owning side", () => {
     expect(
-      oneToOneUniqueColumns([{ joinColumn: "profile_id" }, { joinColumn: "badge_id" }], [["id"]]),
-    ).toEqual(["profile_id", "badge_id"]);
+      oneToOneUniqueKeys([{ joinColumn: "profile_id" }, { joinColumn: "badge_id" }], [["id"]]),
+    ).toEqual([["profile_id"], ["badge_id"]]);
   });
 
   it("leaves out the inverse side, which has no join column", () => {
-    expect(oneToOneUniqueColumns([{ joinColumn: undefined }], [["id"]])).toEqual([]);
+    expect(oneToOneUniqueKeys([{ joinColumn: undefined }], [["id"]])).toEqual([]);
   });
 
   it("leaves out a relation with unique: false", () => {
     expect(
-      oneToOneUniqueColumns([{ joinColumn: "card_id", option: { unique: false } }], [["id"]]),
+      oneToOneUniqueKeys([{ joinColumn: "card_id", option: { unique: false } }], [["id"]]),
     ).toEqual([]);
   });
 
   it("leaves out a column already unique by itself, but not one in a composite key", () => {
     expect(
-      oneToOneUniqueColumns(
+      oneToOneUniqueKeys(
         [{ joinColumn: "user_id" }, { joinColumn: "profile_id" }, { joinColumn: "team_id" }],
         [["user_id"], ["profile_id"], ["team_id", "slot"]],
       ),
-    ).toEqual(["team_id"]);
+    ).toEqual([["team_id"]]);
   });
 
   it("lists a column two relations share once", () => {
     expect(
-      oneToOneUniqueColumns([{ joinColumn: "profile_id" }, { joinColumn: "profile_id" }], []),
-    ).toEqual(["profile_id"]);
+      oneToOneUniqueKeys([{ joinColumn: "profile_id" }, { joinColumn: "profile_id" }], []),
+    ).toEqual([["profile_id"]]);
+  });
+
+  it("lists every column of a key over several columns as one key", () => {
+    expect(
+      oneToOneUniqueKeys(
+        [
+          {
+            joinColumn: "order_region",
+            joinColumns: [
+              { name: "order_region", referencedColumn: "region" },
+              { name: "order_no", referencedColumn: "no" },
+            ],
+          },
+        ],
+        [["id"]],
+      ),
+    ).toEqual([["order_region", "order_no"]]);
+  });
+
+  it("leaves out a key over several columns that an existing unique key lies within", () => {
+    const joinColumns = [
+      { name: "order_region", referencedColumn: "region" },
+      { name: "order_no", referencedColumn: "no" },
+    ];
+    expect(
+      oneToOneUniqueKeys([{ joinColumn: "order_region", joinColumns }], [["order_no"]]),
+    ).toEqual([]);
+    expect(
+      oneToOneUniqueKeys(
+        [{ joinColumn: "order_region", joinColumns }],
+        [["order_no", "order_region"]],
+      ),
+    ).toEqual([]);
+    expect(
+      oneToOneUniqueKeys(
+        [{ joinColumn: "order_region", joinColumns }],
+        [["order_no", "line_no"]],
+      ),
+    ).toEqual([["order_region", "order_no"]]);
   });
 });
 

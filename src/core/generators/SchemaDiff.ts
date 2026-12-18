@@ -586,17 +586,23 @@ function sqliteAction(value: unknown): ReferentialAction {
 }
 
 /** Whether a SQLite foreign key is the one a relation declares. */
-function sqliteForeignKeyMatches(
-  fk: SqliteForeignKey,
-  declared: { column: string; referencedTable: string; referencedColumn: string },
+export function sqliteForeignKeyMatches(
+  fk: Pick<SqliteForeignKey, "columns" | "referencedTable" | "referencedColumns">,
+  declared: {
+    columns: readonly string[];
+    referencedTable: string;
+    referencedColumns: readonly string[];
+  },
 ): boolean {
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-  const to = fk.referencedColumns[0];
   return (
-    fk.columns.length === 1 &&
-    same(fk.columns[0], declared.column) &&
+    fk.columns.length === declared.columns.length &&
+    fk.columns.every((column, i) => same(column, declared.columns[i])) &&
     same(fk.referencedTable, declared.referencedTable) &&
-    (to === null || same(to, declared.referencedColumn))
+    // A key that names no columns references the primary key.
+    fk.referencedColumns.every(
+      (to, i) => to === null || same(to, declared.referencedColumns[i] ?? ""),
+    )
   );
 }
 
