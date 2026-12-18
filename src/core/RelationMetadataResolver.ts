@@ -646,6 +646,19 @@ export class RelationMetadataResolver {
   }
 
   /**
+   * The property a row of `entity` carries a column of a key over several
+   * columns under: the one a `@Column` declares for it, else the column name
+   * (see {@link collectFkPropertyMappings}). Reads find the key there, and
+   * the writes and cascades put it there.
+   */
+  joinColumnProperty(entity: ClazzType<any>, joinColumn: string): string {
+    const declared = this.resolveEntityMetadata(entity)?.columns.find(
+      (col) => col.name === joinColumn,
+    );
+    return declared ? (declared.propertyKey ?? declared.name) : joinColumn;
+  }
+
+  /**
    * The column of `RelatedEntity` a join column holds the value of: the one
    * the relation's `references` names (by DB column or property), otherwise
    * the primary key. Reads, writes and cascades all match rows through this

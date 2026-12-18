@@ -46,7 +46,8 @@ import {
   normalizePage,
 } from "../PagePagination";
 import { EntityManagerInternals } from "../EntityManagerInternals";
-import { RelationMetadataResolver } from "../RelationMetadataResolver";
+import { RelationMetadataResolver, isCompositeJoin } from "../RelationMetadataResolver";
+import { relationJoinColumns } from "../../decorators/RelationColumn";
 import {
   requestedRelationNames,
   resolveRelationTree,
@@ -244,16 +245,13 @@ export class ReadExecutor {
       .map((c) => c.name as string | undefined)
       .filter((n): n is string => !!n);
     const seen = new Set<string>(allColNames);
-    for (const rel of manyToOne) {
-      if (rel.joinColumn && !seen.has(rel.joinColumn)) {
-        allColNames.push(rel.joinColumn);
-        seen.add(rel.joinColumn);
-      }
-    }
-    for (const rel of oneToOne) {
-      if (rel.joinColumn && !seen.has(rel.joinColumn)) {
-        allColNames.push(rel.joinColumn);
-        seen.add(rel.joinColumn);
+    // Every column of a key over several columns.
+    for (const rel of [...manyToOne, ...oneToOne]) {
+      for (const { name } of relationJoinColumns(rel)) {
+        if (!seen.has(name)) {
+          allColNames.push(name);
+          seen.add(name);
+        }
       }
     }
     // A SINGLE_TABLE root's rows may be any subclass's, and the shared table
@@ -318,7 +316,7 @@ export class ReadExecutor {
         ...this.resolver.resolveManyToOneMetadata(subclass),
         ...this.resolver.resolveOneToOneMetadata(subclass),
       ]) {
-        if (rel.joinColumn) columns.push(rel.joinColumn);
+        for (const { name } of relationJoinColumns(rel)) columns.push(name);
       }
     }
     return columns;
@@ -404,10 +402,16 @@ export class ReadExecutor {
     }
     const nested = children?.names ?? [];
     for (const rel of this.resolver.resolveManyToOneMetadata(entity)) {
-      if (nested.includes(rel.columnName)) keep.add(rel.joinColumn ?? rel.columnName);
+      if (!nested.includes(rel.columnName)) continue;
+      if (isCompositeJoin(rel)) {
+        for (const { name } of relationJoinColumns(rel)) keep.add(name);
+      } else {
+        keep.add(rel.joinColumn ?? rel.columnName);
+      }
     }
     for (const rel of this.resolver.resolveOneToOneMetadata(entity)) {
-      if (rel.joinColumn && nested.includes(rel.propertyKey)) keep.add(rel.joinColumn);
+      if (!rel.joinColumn || !nested.includes(rel.propertyKey)) continue;
+      for (const { name } of relationJoinColumns(rel)) keep.add(name);
     }
     const discriminator = this.inheritanceResolver.getDiscriminatorColumn(entity)?.name;
     if (discriminator) keep.add(discriminator);
@@ -1217,6 +1221,40 @@ export class ReadExecutor {
   }
 
   /**
+   * The ON condition that JOINs a to-one relation of the read: each join
+   * column equal to the target column it holds, under the relation's alias.
+   * A single-column key holds the target's primary key unless the relation
+   * references another column; every column of a key over several columns
+   * holds the target column it names. Undefined when a target column is
+   * missing, which the relation graph check reports at register().
+   */
+  private eagerJoinCondition<T>(
+    op: FindOperation<T>,
+    rel: { joinColumn?: string; columnName?: string; references?: string; joinColumns?: readonly { name: string; referencedColumn?: string }[] },
+    RelatedEntity: ClazzType<any>,
+    relAlias: string,
+  ): Sql | undefined {
+    const pairs = isCompositeJoin(rel)
+      ? this.resolver.resolveJoinColumnPairs(rel, RelatedEntity)
+      : (() => {
+          const referenced = this.resolver.resolveReferencedColumn(rel.references, RelatedEntity);
+          return referenced
+            ? [{ joinColumn: rel.joinColumn ?? rel.columnName!, referenced }]
+            : undefined;
+        })();
+    if (!pairs) return undefined;
+    // A TPT child reads a join column from the table that holds it: the
+    // root's for a relation the root declares.
+    const equalities = pairs.map(({ joinColumn, referenced }) => {
+      const fkColumn = op.tptQualifyColumn
+        ? op.tptQualifyColumn(joinColumn)
+        : `${this.ctx.wrap(op.tableName)}.${this.ctx.wrap(joinColumn)}`;
+      return sql`${raw(fkColumn)} = ${raw(this.ctx.wrap(relAlias))}.${raw(this.ctx.wrap(referenced.name))}`;
+    });
+    return equalities.length === 1 ? equalities[0] : join(equalities, " AND ");
+  }
+
+  /**
    * LEFT JOINs for the eagerly loaded ManyToOne / owning-side OneToOne
    * relations, under the aliases {@link appendEagerRelationColumns} selected
    * from. Soft-delete and tenant predicates go in the ON clause, not WHERE,
@@ -1227,7 +1265,6 @@ export class ReadExecutor {
     op: FindOperation<T>,
     qb: BaseRawQueryBuilder,
   ): void {
-    const { entity, tableName } = op;
 
     // Eager ManyToOne LEFT JOIN
     for (const rel of op.eagerM2O) {
@@ -1236,26 +1273,14 @@ export class ReadExecutor {
       if (!relatedMetadata) continue;
 
       const relatedTableName = relatedMetadata.name || RelatedEntity.name;
-      const joinColumn = rel.joinColumn ?? rel.columnName;
-
-      // The column the join column holds: the target's primary key, unless
-      // the relation references another one.
-      const relatedPk = this.resolver.resolveReferencedColumn(rel.references, RelatedEntity);
-      if (!relatedPk) continue;
-
-      // A TPT child reads the join column from the table that holds it:
-      // the root's for a relation the root declares.
-      const fkColumn = op.tptQualifyColumn
-        ? op.tptQualifyColumn(joinColumn)
-        : `${this.ctx.wrap(tableName)}.${this.ctx.wrap(joinColumn)}`;
-
       const relAlias = rel.columnName;
-      let joinCondition = sql`${raw(fkColumn)} = ${raw(this.ctx.wrap(relAlias))}.${raw(this.ctx.wrap(relatedPk.name))}`;
-      joinCondition = this.appendRelationJoinFilters(
+      const on = this.eagerJoinCondition(op, rel, RelatedEntity, relAlias);
+      if (!on) continue;
+      const joinCondition = this.appendRelationJoinFilters(
         op,
         RelatedEntity,
         relAlias,
-        joinCondition,
+        on,
       );
 
       qb.leftJoin(
@@ -1272,24 +1297,14 @@ export class ReadExecutor {
       if (!relatedMetadata) continue;
 
       const relatedTableName = relatedMetadata.name || RelatedEntity.name;
-      const joinColumn = rel.joinColumn!;
-
-      const relatedPk = relatedMetadata.columns.find(
-        (col: any) => col.options?.primary,
-      );
-      if (!relatedPk) continue;
-
-      const fkColumn = op.tptQualifyColumn
-        ? op.tptQualifyColumn(joinColumn)
-        : `${this.ctx.wrap(tableName)}.${this.ctx.wrap(joinColumn)}`;
-
       const relAlias = rel.propertyKey;
-      let joinCondition = sql`${raw(fkColumn)} = ${raw(this.ctx.wrap(relAlias))}.${raw(this.ctx.wrap(relatedPk.name))}`;
-      joinCondition = this.appendRelationJoinFilters(
+      const on = this.eagerJoinCondition(op, rel, RelatedEntity, relAlias);
+      if (!on) continue;
+      const joinCondition = this.appendRelationJoinFilters(
         op,
         RelatedEntity,
         relAlias,
-        joinCondition,
+        on,
       );
 
       qb.leftJoin(
@@ -1657,17 +1672,35 @@ export class ReadExecutor {
       // plain @ManyToOne entities whose FK stays under the DB column name.
       const fkShadow = rel.option?.fkProperty ?? `${rel.columnName}Id`;
       const RelatedEntity = rel.getMappingEntity() as ClazzType<any>;
+      // A key over several columns: each column under the property the row
+      // carries it by, matched to the target column it holds.
+      const pairs = isCompositeJoin(rel)
+        ? (this.resolver.resolveJoinColumnPairs(rel, RelatedEntity) ?? []).map(
+            ({ joinColumn: column, referenced }) => ({
+              property: this.resolver.joinColumnProperty(op.entity, column),
+              target: this.ctx.propKey(referenced),
+            }),
+          )
+        : undefined;
 
       for (const item of entities) {
-        const fkValue =
-          (item as any)[fkShadow] ?? (item as any)[joinColumn];
-        if (fkValue === undefined || fkValue === null) continue;
+        let where: Record<string, unknown>;
+        if (pairs) {
+          const values = pairs.map(({ property }) => (item as any)[property]);
+          if (pairs.length === 0 || values.some((v) => v === undefined || v === null)) continue;
+          where = Object.fromEntries(pairs.map(({ target }, i) => [target, values[i]]));
+        } else {
+          const fkValue =
+            (item as any)[fkShadow] ?? (item as any)[joinColumn];
+          if (fkValue === undefined || fkValue === null) continue;
 
-        const relatedMetadata = this.resolver.resolveEntityMetadata(RelatedEntity);
-        if (!relatedMetadata) continue;
+          const relatedMetadata = this.resolver.resolveEntityMetadata(RelatedEntity);
+          if (!relatedMetadata) continue;
 
-        const relatedPk = this.resolver.resolveReferencedColumn(rel.references, RelatedEntity);
-        if (!relatedPk) continue;
+          const relatedPk = this.resolver.resolveReferencedColumn(rel.references, RelatedEntity);
+          if (!relatedPk) continue;
+          where = { [this.ctx.propKey(relatedPk)]: fkValue };
+        }
 
         const em = this;
         const proxyWithDeleted = findOption.withDeleted;
@@ -1677,7 +1710,7 @@ export class ReadExecutor {
             hydrationContext,
             () =>
               em.findOne(RelatedEntity, {
-                where: { [this.ctx.propKey(relatedPk)]: fkValue } as any,
+                where: where as any,
                 withDeleted: proxyWithDeleted,
               }),
           );

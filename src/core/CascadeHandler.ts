@@ -348,20 +348,18 @@ export class CascadeHandler {
   }
 
   /**
-   * Writes a key over several columns onto a row about to be saved: each
-   * column under the property a `@Column` declares for it, else under its
-   * column name. The write paths read such a key there when the row's
-   * relation property holds no related instance with its key.
+   * Writes a key over several columns onto a row about to be saved, each
+   * column under the property the row carries it by (see
+   * `joinColumnProperty`). The write paths read such a key there when the
+   * row's relation property holds no related instance with its key.
    */
   private assignCompositeKey(
     target: Record<string, unknown>,
     Entity: ClazzType<any>,
     key: readonly CompositeKeyPart[],
   ): void {
-    const columns = this.resolver.resolveEntityMetadata(Entity)?.columns ?? [];
     for (const { joinColumn, value } of key) {
-      const declared = columns.find((col: ColumnMetadata) => col.name === joinColumn);
-      target[declared ? (declared.propertyKey ?? declared.name) : joinColumn] = value;
+      target[this.resolver.joinColumnProperty(Entity, joinColumn)] = value;
     }
   }
 
@@ -909,8 +907,9 @@ export class CascadeHandler {
     // Only the columns read below — the key, each join column and, for
     // restore, the soft-delete stamp — like removedParentIds; reading whole
     // rows hydrated every column and fired afterLoad for a key lookup.
-    const columns = this.resolver.resolveEntityMetadata(entity)?.columns ?? [];
-    const pk = columns.find((col: any) => col.options?.primary);
+    const pk = this.resolver
+      .resolveEntityMetadata(entity)
+      ?.columns.find((col: any) => col.options?.primary);
     const select: Record<string, true> = {};
     if (pk) select[pk.name] = true;
     for (const rel of owning) {
@@ -934,11 +933,8 @@ export class CascadeHandler {
       if (isCompositeJoin(rel)) {
         const pairs = this.resolver.resolveJoinColumnPairs(rel, RelatedEntity);
         if (!pairs) continue;
-        // A read row carries each column under the @Column property that
-        // declares it, or under its own name.
         const readers = pairs.map(({ joinColumn }) => {
-          const declared = columns.find((col: ColumnMetadata) => col.name === joinColumn);
-          const key = declared ? (declared.propertyKey ?? declared.name) : joinColumn;
+          const key = this.resolver.joinColumnProperty(entity, joinColumn);
           return (row: any) => row[key];
         });
         const targetCriteria = CascadeHandler.compositeCriteria(
