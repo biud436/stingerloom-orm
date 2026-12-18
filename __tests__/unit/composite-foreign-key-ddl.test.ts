@@ -95,8 +95,11 @@ describe("composite foreign key: metadata", () => {
     ]);
   });
 
-  it("gives a key over several columns no FK property", () => {
-    expect([...resolver.collectFkPropertyMappings(CfkLine).keys()]).toEqual([]);
+  it("gives a key over several columns no FK property but its column names", () => {
+    expect([...resolver.collectFkPropertyMappings(CfkLine)]).toEqual([
+      ["order_region", "order_region"],
+      ["order_no", "order_no"],
+    ]);
     expect([...resolver.collectRelationJoinColumns(CfkLine).keys()]).toEqual([]);
   });
 

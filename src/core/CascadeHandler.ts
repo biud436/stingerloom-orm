@@ -8,7 +8,13 @@ import { OrmError } from "../errors/OrmError";
 import { OrmErrorCode } from "../errors/OrmErrorCode";
 import { hasCascade } from "../types/CascadeType";
 import { cachedClassMetadata } from "./cachedClassMetadata";
-import { RelationMetadataResolver } from "./RelationMetadataResolver";
+import {
+  RelationMetadataResolver,
+  isCompositeJoin,
+  type JoinColumnPair,
+} from "./RelationMetadataResolver";
+import { relationJoinColumns } from "../decorators/RelationColumn";
+import { compositeKeyOf } from "./entity-manager/CompositeKey";
 import { EntityManagerInternals } from "./EntityManagerInternals";
 import { EntityMetadataNotFoundError } from "../errors/EntityMetadataNotFoundError";
 import { TransactionSessionManager } from "../dialects/TransactionSessionManager";
@@ -36,6 +42,17 @@ interface DependentRelation {
   fkColumn: string;
   /** The parent column that key is: the primary key unless `references` names another. */
   parentKey?: ColumnMetadata;
+  /**
+   * For a key over several columns: each join column on the related table
+   * with the parent column it holds. `fkColumn` is the first of them.
+   */
+  pairs?: JoinColumnPair[];
+}
+
+/** One column of a key over several columns, with the value a row writes there. */
+interface CompositeKeyPart {
+  joinColumn: string;
+  value: unknown;
 }
 
 /** A relation property of a write payload holding a row the write does not persist. */
@@ -296,6 +313,58 @@ export class CascadeHandler {
     return value;
   }
 
+  /**
+   * The values the rows of a relation over several columns write in their
+   * join columns: the saved parent's value of each column the key
+   * references. The parent's first key column takes `savedParentId` when the
+   * item does not state it yet, since a generated key is written back onto
+   * the item only after the cascade.
+   */
+  private compositeParentKey(
+    entity: ClazzType<any>,
+    item: unknown,
+    relationName: string,
+    pairs: readonly JoinColumnPair[],
+    savedParentId: unknown,
+  ): CompositeKeyPart[] {
+    const firstKey = this.resolver
+      .resolveEntityMetadata(entity)
+      ?.columns.find((col: ColumnMetadata) => col.options?.primary);
+    return pairs.map(({ joinColumn, referenced }) => {
+      const property = referenced.propertyKey ?? referenced.name;
+      let value = (item as Record<string, unknown>)[property];
+      if ((value === undefined || value === null) && referenced.name === firstKey?.name) {
+        value = savedParentId;
+      }
+      if (value === undefined || value === null) {
+        throw new OrmError(
+          OrmErrorCode.INVALID_QUERY,
+          `Cannot cascade ${entity.name}.${relationName}: its rows reference ${entity.name}.${property}, which the saved ${entity.name} does not state.`,
+          `Include "${property}" in the ${entity.name} being saved.`,
+        );
+      }
+      return { joinColumn, value };
+    });
+  }
+
+  /**
+   * Writes a key over several columns onto a row about to be saved: each
+   * column under the property a `@Column` declares for it, else under its
+   * column name. The write paths read such a key there when the row's
+   * relation property holds no related instance with its key.
+   */
+  private assignCompositeKey(
+    target: Record<string, unknown>,
+    Entity: ClazzType<any>,
+    key: readonly CompositeKeyPart[],
+  ): void {
+    const columns = this.resolver.resolveEntityMetadata(Entity)?.columns ?? [];
+    for (const { joinColumn, value } of key) {
+      const declared = columns.find((col: ColumnMetadata) => col.name === joinColumn);
+      target[declared ? (declared.propertyKey ?? declared.name) : joinColumn] = value;
+    }
+  }
+
   private async cascadeSaveOneToManyInner<T>(
     entity: ClazzType<T>,
     item: Partial<T>,
@@ -331,8 +400,17 @@ export class CascadeHandler {
       // raw column. Key derivation and assignment are shared with the
       // WriteBuffer cascade (CollectionTracker) so both paths stay in
       // lockstep; only the metadata lookup above stays resolver-based here.
-      const fkKeys = fkWriteKeysFromManyToOne(matchingRelation, rel.mappedBy);
-      const parentKey = this.referencedParentValue(entity, item, rel, matchingRelation?.references, savedParentId);
+      let assignKey: (child: any) => void;
+      if (matchingRelation && isCompositeJoin(matchingRelation)) {
+        const pairs = this.resolver.resolveJoinColumnPairs(matchingRelation, entity);
+        if (!pairs) continue;
+        const key = this.compositeParentKey(entity, item, rel.propertyKey, pairs, savedParentId);
+        assignKey = (child) => this.assignCompositeKey(child, RelatedEntity, key);
+      } else {
+        const fkKeys = fkWriteKeysFromManyToOne(matchingRelation, rel.mappedBy);
+        const parentKey = this.referencedParentValue(entity, item, rel, matchingRelation?.references, savedParentId);
+        assignKey = (child) => assignFkValue(child, fkKeys, parentKey);
+      }
 
       for (const child of children) {
         if (CascadeHandler.isAncestor(child)) continue;
@@ -340,7 +418,7 @@ export class CascadeHandler {
         // takes its snapshot, so it is restored on rollback from here.
         await restoreOnRollback(this.sessionOf(session), [child], async () => {
           // Set the FK to the parent's key.
-          assignFkValue(child, fkKeys, parentKey);
+          assignKey(child);
           if (session) {
             await this.ctx.saveWithSession(RelatedEntity, child, session);
           } else {
@@ -366,13 +444,22 @@ export class CascadeHandler {
       const owner = this.owningOneToOneFor(RelatedEntity, rel.inverseSide);
       if (!owner?.joinColumn) continue;
 
-      const fkKeys = {
-        fkColumn: owner.joinColumn,
-        shadowKey: `${owner.propertyKey}Id`,
-        fkPropertyKey: owner.option?.fkProperty,
-      };
+      let assignKey: () => void;
+      if (isCompositeJoin(owner)) {
+        const pairs = this.resolver.resolveJoinColumnPairs(owner, entity);
+        if (!pairs) continue;
+        const key = this.compositeParentKey(entity, item, rel.propertyKey, pairs, savedParentId);
+        assignKey = () => this.assignCompositeKey(counterpart, RelatedEntity, key);
+      } else {
+        const fkKeys = {
+          fkColumn: owner.joinColumn,
+          shadowKey: `${owner.propertyKey}Id`,
+          fkPropertyKey: owner.option?.fkProperty,
+        };
+        assignKey = () => assignFkValue(counterpart, fkKeys, savedParentId);
+      }
       await restoreOnRollback(this.sessionOf(session), [counterpart], async () => {
-        assignFkValue(counterpart, fkKeys, savedParentId);
+        assignKey();
         if (session) {
           await this.ctx.saveWithSession(RelatedEntity, counterpart, session);
         } else {
@@ -495,6 +582,17 @@ export class CascadeHandler {
       if (!relatedMetadata) {
         throw new EntityMetadataNotFoundError(RelatedEntity.name);
       }
+      if (isCompositeJoin(rel)) {
+        const pairs = this.resolver.resolveJoinColumnPairs(rel, RelatedEntity) ?? [];
+        const key = pairs
+          .map(({ joinColumn, referenced }) => ({
+            joinColumn,
+            value: (saved as any)[referenced.propertyKey ?? referenced.name],
+          }))
+          .filter(({ value }) => value !== undefined && value !== null);
+        this.assignCompositeKey(item as Record<string, unknown>, entity, key);
+        continue;
+      }
       const relatedPk = this.resolver.resolveReferencedColumn(rel.references, RelatedEntity);
       if (relatedPk && rel.joinColumn) {
         (item as any)[rel.joinColumn] = (saved as any)[relatedPk.propertyKey ?? relatedPk.name];
@@ -517,10 +615,10 @@ export class CascadeHandler {
       const RelatedEntity = rel.getRelatedEntity() as ClazzType<any>;
       await restoreOnRollback(this.sessionOf(), [target], async () => {
         const saved = await this.ctx.save(RelatedEntity, target);
-        const relatedPk = this.resolver
-          .resolveEntityMetadata(RelatedEntity)
-          ?.columns.find((col: any) => col.options?.primary);
-        if (relatedPk) {
+        const relatedKeys = (this.resolver.resolveEntityMetadata(RelatedEntity)?.columns ?? []).filter(
+          (col: any) => col.options?.primary,
+        );
+        for (const relatedPk of relatedKeys) {
           const key = relatedPk.propertyKey ?? relatedPk.name;
           if (target[key] === undefined || target[key] === null) {
             target[key] = (saved as any)[key];
@@ -553,8 +651,8 @@ export class CascadeHandler {
       if (owned.length === 0) return undefined;
       return () =>
         runScopeExempt(async () => {
-          for (const { RelatedEntity, pkProperty, ids } of owned) {
-            await this.ctx.delete(RelatedEntity, { [pkProperty]: ids.length === 1 ? ids[0] : ids } as any);
+          for (const { RelatedEntity, criteria: targetCriteria } of owned) {
+            await this.ctx.delete(RelatedEntity, targetCriteria);
           }
         });
     });
@@ -613,13 +711,26 @@ export class CascadeHandler {
     );
     if (dependents.length === 0) return;
 
+    // Each parent column a dependent's join columns hold. removedParentIds
+    // reads the first primary key column in any case.
     const keyColumns = dependents
-      .map((dep) => dep.parentKey)
-      .filter((col): col is ColumnMetadata => !!col && !col.options?.primary);
+      .flatMap((dep) => (dep.pairs ? dep.pairs.map((pair) => pair.referenced) : [dep.parentKey]))
+      .filter((col): col is ColumnMetadata => !!col);
     const removed = await this.removedParentIds(entity, criteria, mode, keyColumns);
     if (removed.length === 0) return;
 
-    for (const { RelatedEntity, fkColumn, parentKey } of dependents) {
+    for (const { RelatedEntity, fkColumn, parentKey, pairs } of dependents) {
+      if (pairs) {
+        const childCriteria = CascadeHandler.compositeCriteria(
+          pairs.map((pair) => pair.joinColumn),
+          removed.map((row) =>
+            pairs.map((pair) => row.keys[pair.referenced.propertyKey ?? pair.referenced.name]),
+          ),
+        );
+        if (!childCriteria) continue;
+        await this.removeDependents(RelatedEntity, childCriteria, mode);
+        continue;
+      }
       const keyProperty =
         parentKey && !parentKey.options?.primary ? (parentKey.propertyKey ?? parentKey.name) : undefined;
       const parentIds = [
@@ -634,14 +745,44 @@ export class CascadeHandler {
       const childCriteria = {
         [fkColumn]: parentIds.length === 1 ? parentIds[0] : parentIds,
       } as any;
-      if (mode === "delete") {
-        await this.ctx.delete(RelatedEntity, childCriteria);
-      } else if (mode === "softDelete") {
-        await this.ctx.softDelete(RelatedEntity, childCriteria);
-      } else {
-        await this.ctx.restore(RelatedEntity, childCriteria);
-      }
+      await this.removeDependents(RelatedEntity, childCriteria, mode);
     }
+  }
+
+  /** Issues the removal operation on the dependent rows `criteria` names. */
+  private async removeDependents(
+    RelatedEntity: ClazzType<any>,
+    criteria: WhereClause<any>,
+    mode: "delete" | "softDelete" | "restore",
+  ): Promise<void> {
+    if (mode === "delete") {
+      await this.ctx.delete(RelatedEntity, criteria);
+    } else if (mode === "softDelete") {
+      await this.ctx.softDelete(RelatedEntity, criteria);
+    } else {
+      await this.ctx.restore(RelatedEntity, criteria);
+    }
+  }
+
+  /**
+   * The criteria that match rows by a key over several columns: one branch
+   * per distinct key, `columns[i] = key[i]` in each, joined by OR. Keys with
+   * a null part match no row and are left out. Undefined when no key is left.
+   */
+  private static compositeCriteria(
+    columns: readonly string[],
+    keys: readonly (readonly unknown[])[],
+  ): WhereClause<any> | undefined {
+    const seen = new Set<string>();
+    const branches: Record<string, unknown>[] = [];
+    for (const key of keys) {
+      const id = compositeKeyOf(key);
+      if (id === undefined || seen.has(id)) continue;
+      seen.add(id);
+      branches.push(Object.fromEntries(columns.map((column, i) => [column, key[i]])));
+    }
+    if (branches.length === 0) return undefined;
+    return (branches.length === 1 ? branches[0] : { OR: branches }) as WhereClause<any>;
   }
 
   /**
@@ -656,6 +797,11 @@ export class CascadeHandler {
       const matchingRelation = this.resolver
         .resolveManyToOneMetadata(RelatedEntity)
         .find((m) => m.columnName === rel.mappedBy);
+      if (matchingRelation && isCompositeJoin(matchingRelation)) {
+        const pairs = this.resolver.resolveJoinColumnPairs(matchingRelation, entity);
+        if (pairs) dependents.push({ RelatedEntity, fkColumn: pairs[0].joinColumn, pairs });
+        continue;
+      }
       dependents.push({
         RelatedEntity,
         fkColumn: matchingRelation?.joinColumn ?? rel.mappedBy,
@@ -668,6 +814,11 @@ export class CascadeHandler {
       const RelatedEntity = rel.getRelatedEntity() as ClazzType<any>;
       const owner = this.owningOneToOneFor(RelatedEntity, rel.inverseSide);
       if (!owner?.joinColumn) continue;
+      if (isCompositeJoin(owner)) {
+        const pairs = this.resolver.resolveJoinColumnPairs(owner, entity);
+        if (pairs) dependents.push({ RelatedEntity, fkColumn: pairs[0].joinColumn, pairs });
+        continue;
+      }
       dependents.push({ RelatedEntity, fkColumn: owner.joinColumn });
     }
     return dependents;
@@ -738,14 +889,15 @@ export class CascadeHandler {
 
   /**
    * The targets of the cascading owning-side OneToOne relations of the rows
-   * a removal acts on, by relation: the keys those rows hold in each join
-   * column. A soft-delete cascade only reaches a soft-deletable target.
+   * a removal acts on, by relation: the criteria naming the keys those rows
+   * hold in each relation's join columns. A soft-delete cascade only reaches
+   * a soft-deletable target.
    */
   private async collectOwnedTargets<T>(
     entity: ClazzType<T>,
     criteria: WhereClause<T>,
     mode: "delete" | "softDelete" | "restore",
-  ): Promise<Array<{ RelatedEntity: ClazzType<any>; pkProperty: string; ids: unknown[] }>> {
+  ): Promise<Array<{ RelatedEntity: ClazzType<any>; criteria: WhereClause<any> }>> {
     const owning = this.resolver.resolveOneToOneMetadata(entity).filter((rel) => {
       if (!rel.joinColumn || !hasCascade(rel.option?.cascade, "delete")) return false;
       return mode === "delete" || !!this.resolver.getDeletedAtColumn(rel.getRelatedEntity() as ClazzType<any>);
@@ -757,12 +909,13 @@ export class CascadeHandler {
     // Only the columns read below — the key, each join column and, for
     // restore, the soft-delete stamp — like removedParentIds; reading whole
     // rows hydrated every column and fired afterLoad for a key lookup.
-    const pk = this.resolver
-      .resolveEntityMetadata(entity)
-      ?.columns.find((col: any) => col.options?.primary);
+    const columns = this.resolver.resolveEntityMetadata(entity)?.columns ?? [];
+    const pk = columns.find((col: any) => col.options?.primary);
     const select: Record<string, true> = {};
     if (pk) select[pk.name] = true;
-    for (const rel of owning) select[rel.joinColumn!] = true;
+    for (const rel of owning) {
+      for (const ref of relationJoinColumns(rel)) select[ref.name] = true;
+    }
     if (parentDeletedAt) select[parentDeletedAt] = true;
     const rows = await this.ctx.find(entity, {
       where: criteria,
@@ -775,9 +928,26 @@ export class CascadeHandler {
         (row[parentDeletedAt] !== undefined && row[parentDeletedAt] !== null),
     );
 
-    const owned: Array<{ RelatedEntity: ClazzType<any>; pkProperty: string; ids: unknown[] }> = [];
+    const owned: Array<{ RelatedEntity: ClazzType<any>; criteria: WhereClause<any> }> = [];
     for (const rel of owning) {
       const RelatedEntity = rel.getRelatedEntity() as ClazzType<any>;
+      if (isCompositeJoin(rel)) {
+        const pairs = this.resolver.resolveJoinColumnPairs(rel, RelatedEntity);
+        if (!pairs) continue;
+        // A read row carries each column under the @Column property that
+        // declares it, or under its own name.
+        const readers = pairs.map(({ joinColumn }) => {
+          const declared = columns.find((col: ColumnMetadata) => col.name === joinColumn);
+          const key = declared ? (declared.propertyKey ?? declared.name) : joinColumn;
+          return (row: any) => row[key];
+        });
+        const targetCriteria = CascadeHandler.compositeCriteria(
+          pairs.map((pair) => pair.referenced.propertyKey ?? pair.referenced.name),
+          rowArray.map((row: any) => readers.map((read) => read(row))),
+        );
+        if (targetCriteria) owned.push({ RelatedEntity, criteria: targetCriteria });
+        continue;
+      }
       const relatedPk = this.resolver
         .resolveEntityMetadata(RelatedEntity)
         ?.columns.find((col: any) => col.options?.primary);
@@ -795,7 +965,11 @@ export class CascadeHandler {
         ),
       ];
       if (ids.length > 0) {
-        owned.push({ RelatedEntity, pkProperty: relatedPk.propertyKey ?? relatedPk.name, ids });
+        const pkProperty = relatedPk.propertyKey ?? relatedPk.name;
+        owned.push({
+          RelatedEntity,
+          criteria: { [pkProperty]: ids.length === 1 ? ids[0] : ids } as WhereClause<any>,
+        });
       }
     }
     return owned;
@@ -811,8 +985,7 @@ export class CascadeHandler {
     criteria: WhereClause<T>,
     mode: "softDelete" | "restore",
   ): Promise<void> {
-    for (const { RelatedEntity, pkProperty, ids } of await this.collectOwnedTargets(entity, criteria, mode)) {
-      const targetCriteria = { [pkProperty]: ids.length === 1 ? ids[0] : ids } as any;
+    for (const { RelatedEntity, criteria: targetCriteria } of await this.collectOwnedTargets(entity, criteria, mode)) {
       if (mode === "softDelete") {
         await this.ctx.softDelete(RelatedEntity, targetCriteria);
       } else {

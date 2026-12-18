@@ -723,21 +723,42 @@ export class RelationMetadataResolver {
    * 1. The convention `{relationProp}Id` (e.g. `workspaceId` for relation `workspace`).
    * 2. An explicit `option.fkProperty` from `@ManyToOne` / `@OneToOne` for users
    *    who don't follow the convention (e.g. `wsId`, `authorRef`). #301
+   *
+   * A key over several columns maps each column no `@Column` declares to
+   * itself instead.
    */
   collectFkPropertyMappings<T>(entity: ClazzType<T>): Map<string, string> {
     const map = new Map<string, string>();
 
-    // A key over several columns has no one FK property: each of its
-    // columns is reached through its own @Column, if the entity declares one.
+    // A key over several columns has no one FK property. Each of its columns
+    // is reached through its own @Column when the entity declares one, and
+    // otherwise under its column name, as reads and writes carry it.
+    const compositeColumns = (joinColumns: readonly JoinColumnRef[]) => {
+      const declared = new Set(
+        (this.resolveEntityMetadata(entity)?.columns ?? []).map((col) => col.name),
+      );
+      for (const ref of joinColumns) {
+        if (!declared.has(ref.name)) map.set(ref.name, ref.name);
+      }
+    };
+
     for (const rel of this.resolveManyToOneMetadata(entity)) {
-      if (!rel.joinColumn || isCompositeJoin(rel)) continue;
+      if (!rel.joinColumn) continue;
+      if (isCompositeJoin(rel)) {
+        compositeColumns(relationJoinColumns(rel));
+        continue;
+      }
       map.set(`${rel.columnName}Id`, rel.joinColumn);
       const fkProperty = rel.option?.fkProperty;
       if (fkProperty) map.set(fkProperty, rel.joinColumn);
     }
 
     for (const rel of this.resolveOneToOneMetadata(entity)) {
-      if (!rel.joinColumn || isCompositeJoin(rel)) continue;
+      if (!rel.joinColumn) continue;
+      if (isCompositeJoin(rel)) {
+        compositeColumns(relationJoinColumns(rel));
+        continue;
+      }
       map.set(`${rel.propertyKey}Id`, rel.joinColumn);
       const fkProperty = rel.option?.fkProperty;
       if (fkProperty) map.set(fkProperty, rel.joinColumn);
