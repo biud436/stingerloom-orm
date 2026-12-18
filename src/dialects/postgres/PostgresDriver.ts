@@ -385,9 +385,29 @@ export class PostgresDriver implements ISqlDriver {
     foreignTableSchema?: string,
     actions?: ForeignKeyActions,
   ) {
-    const foreignKeyName =
+    return this.addForeignKeyColumns(
+      tableName,
+      [columnName],
+      foreignTableName,
+      [foreignColumnName],
       constraintName ??
-      this.generateForeignKeyName(tableName, foreignTableName, columnName);
+        this.generateForeignKeyName(tableName, foreignTableName, columnName),
+      foreignTableSchema,
+      actions,
+    );
+  }
+
+  /** @internal See {@link ISqlDriver.addForeignKeyColumns}. */
+  addForeignKeyColumns(
+    tableName: string,
+    columnNames: readonly string[],
+    foreignTableName: string,
+    foreignColumnNames: readonly string[],
+    constraintName: string,
+    foreignTableSchema?: string,
+    actions?: ForeignKeyActions,
+  ) {
+    const foreignKeyName = constraintName;
     // A referenced table pinned to another schema (`@Entity({ schema })`)
     // has to be spelled with that schema — the driver's own would point PG
     // at a table that does not exist there.
@@ -404,7 +424,7 @@ export class PostgresDriver implements ISqlDriver {
     );
 
     return this.connector.query(
-      `ALTER TABLE ${this.wrapQualified(tableName)} ADD CONSTRAINT ${this.wrap(foreignKeyName)} FOREIGN KEY (${this.wrap(columnName)}) REFERENCES ${referenced}(${this.wrap(foreignColumnName)})${onDelete}${onUpdate}`,
+      `ALTER TABLE ${this.wrapQualified(tableName)} ADD CONSTRAINT ${this.wrap(foreignKeyName)} FOREIGN KEY (${columnNames.map((c) => this.wrap(c)).join(", ")}) REFERENCES ${referenced}(${foreignColumnNames.map((c) => this.wrap(c)).join(", ")})${onDelete}${onUpdate}`,
     );
   }
 

@@ -34,7 +34,7 @@ import {
   generatorRelationResolver,
   TableForeignKey,
 } from "./tableRelations";
-import { oneToOneUniqueColumns } from "../oneToOneUniqueColumns";
+import { oneToOneUniqueKeys } from "../oneToOneUniqueKeys";
 import {
   tableCompositeIndexes,
   tableFullTextIndexes,
@@ -46,6 +46,7 @@ import { fitGeneratedIndexName } from "./catalogName";
 import {
   buildCreateTableDefinitions,
   buildInlineForeignKeyClause,
+  foreignKeyColumnLists,
 } from "../../dialects/createTableDefinitions";
 import {
   ColumnDefinitionBuilder,
@@ -206,20 +207,25 @@ export class SchemaGenerator {
    */
   declaredForeignKeys<T>(entity: ClazzType<T>): Array<{
     name: string;
-    column: string;
+    /** The key's columns, one unless it spans several. */
+    columns: readonly string[];
     referencedTable: string;
-    referencedColumn: string;
+    /** The referenced column at each position of `columns`. */
+    referencedColumns: readonly string[];
     onDelete: ReferentialAction;
     onUpdate: ReferentialAction;
   }> {
-    return this.getForeignKeys(entity).map((fk) => ({
-      name: fk.constraintName,
-      column: fk.columnName,
-      referencedTable: fk.referencedTable,
-      referencedColumn: fk.referencedColumn,
-      onDelete: fk.onDelete ?? "NO ACTION",
-      onUpdate: fk.onUpdate ?? "NO ACTION",
-    }));
+    return this.getForeignKeys(entity).map((fk) => {
+      const { columns, referenced } = foreignKeyColumnLists(fk);
+      return {
+        name: fk.constraintName,
+        columns,
+        referencedTable: fk.referencedTable,
+        referencedColumns: referenced,
+        onDelete: fk.onDelete ?? "NO ACTION",
+        onUpdate: fk.onUpdate ?? "NO ACTION",
+      };
+    });
   }
 
   /**
@@ -332,6 +338,7 @@ export class SchemaGenerator {
     const schema = this.schemaOf(entity);
     const table = this.wrapTable(tableName, schema);
     return this.getForeignKeys(entity).map((fk) => {
+      const { columns, referenced } = foreignKeyColumnLists(fk);
       const actions = {
         onDelete: fk.onDelete ?? "NO ACTION",
         onUpdate: fk.onUpdate ?? "NO ACTION",
@@ -342,10 +349,10 @@ export class SchemaGenerator {
       return {
         name: fk.constraintName,
         table: tableName,
-        columns: [fk.columnName],
+        columns: [...columns],
         actions,
         target: table,
-        ddl: `ALTER TABLE ${table} ADD CONSTRAINT ${name} FOREIGN KEY (${this.wrapId(fk.columnName)}) REFERENCES ${this.wrapTable(fk.referencedTable, this.schemaOf(fk.referencedEntity))}(${this.wrapId(fk.referencedColumn)})${onDelete}${onUpdate}`,
+        ddl: `ALTER TABLE ${table} ADD CONSTRAINT ${name} FOREIGN KEY (${columns.map((c) => this.wrapId(c)).join(", ")}) REFERENCES ${this.wrapTable(fk.referencedTable, this.schemaOf(fk.referencedEntity))}(${referenced.map((c) => this.wrapId(c)).join(", ")})${onDelete}${onUpdate}`,
         drop:
           this.dialect === "mysql"
             ? `ALTER TABLE ${table} DROP FOREIGN KEY ${name}`
@@ -385,10 +392,10 @@ export class SchemaGenerator {
       .map((col) => col.name);
     const oneToOnes = collectTableRelations(entity, generatorRelationResolver())
       .oneToOnes.map((r) => r.relation);
-    const implicit = oneToOneUniqueColumns(oneToOnes, [
+    const implicit = oneToOneUniqueKeys(oneToOnes, [
       primaryKey,
       ...declared.map((uq) => uq.columns),
-    ]).map((column) => ({ columns: [column], name: undefined as string | undefined }));
+    ]).map((columns) => ({ columns, name: undefined as string | undefined }));
     return [...declared, ...implicit].map((uq) => {
       const resolvedColumns = uq.columns;
       const indexName =

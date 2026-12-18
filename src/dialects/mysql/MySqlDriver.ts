@@ -210,9 +210,29 @@ export class MySqlDriver implements ISqlDriver {
     _foreignTableSchema?: string,
     actions?: ForeignKeyActions,
   ) {
-    const foreignKeyName =
+    return this.addForeignKeyColumns(
+      tableName,
+      [columnName],
+      foreignTableName,
+      [foreignColumnName],
       constraintName ??
-      this.generateForeignKeyName(tableName, foreignTableName, columnName);
+        this.generateForeignKeyName(tableName, foreignTableName, columnName),
+      _foreignTableSchema,
+      actions,
+    );
+  }
+
+  /** @internal See {@link ISqlDriver.addForeignKeyColumns}. */
+  addForeignKeyColumns(
+    tableName: string,
+    columnNames: readonly string[],
+    foreignTableName: string,
+    foreignColumnNames: readonly string[],
+    constraintName: string,
+    _foreignTableSchema?: string,
+    actions?: ForeignKeyActions,
+  ) {
+    const foreignKeyName = constraintName;
     const onDelete = referentialActionClause(
       "ON DELETE",
       actions?.onDelete ?? "NO ACTION",
@@ -223,7 +243,7 @@ export class MySqlDriver implements ISqlDriver {
     );
 
     return this.connector.query(
-      `ALTER TABLE ${this.wrap(tableName)} ADD CONSTRAINT ${this.wrap(foreignKeyName)} FOREIGN KEY (${this.wrap(columnName)}) REFERENCES ${this.wrap(foreignTableName)}(${this.wrap(foreignColumnName)})${onDelete}${onUpdate}`,
+      `ALTER TABLE ${this.wrap(tableName)} ADD CONSTRAINT ${this.wrap(foreignKeyName)} FOREIGN KEY (${columnNames.map((c) => this.wrap(c)).join(", ")}) REFERENCES ${this.wrap(foreignTableName)}(${foreignColumnNames.map((c) => this.wrap(c)).join(", ")})${onDelete}${onUpdate}`,
     );
   }
 

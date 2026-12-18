@@ -11,6 +11,7 @@ import {
   ComputedColumnMetadata,
 } from "../../decorators/ComputedColumn";
 import {
+  inferRelatedColumn,
   inferRelatedPkLength,
   inferRelatedPkType,
 } from "./RelatedPkTypeResolver";
@@ -59,6 +60,24 @@ export function collectEntityColumns<T>(
   const existingNames = new Set(result.map((c) => c.name));
 
   for (const rc of relationColumns) {
+    if (rc.columns) {
+      // A key over several columns: each column takes the type and length
+      // of the column it references unless it declares a type.
+      for (const part of rc.columns) {
+        if (existingNames.has(part.name)) continue;
+        existingNames.add(part.name);
+        const referenced = inferRelatedColumn(entity, rc.propertyKey, part.referencedColumn);
+        result.push({
+          name: part.name,
+          options: {
+            type: part.type ?? (referenced?.options?.type as ColumnType | undefined) ?? "int",
+            length: referenced?.options?.length,
+            nullable: part.nullable ?? true,
+          } as ColumnOption,
+        });
+      }
+      continue;
+    }
     const fkName = rc.name ?? `${rc.propertyKey}Id`;
     if (existingNames.has(fkName)) continue; // @Column already declared it
 

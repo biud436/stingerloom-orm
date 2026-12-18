@@ -3,6 +3,7 @@ import { getScannerInstance } from "../scanner/ScannerContainer";
 import { ManyToOneScanner } from "../scanner";
 import { CascadeOption } from "../types/CascadeType";
 import { ReferentialAction } from "../types/ReferentialAction";
+import type { JoinColumnRef } from "./RelationColumn";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export const MANY_TO_ONE_TOKEN = Symbol.for("STG_MANY_TO_ONE");
@@ -103,6 +104,16 @@ export type ManyToOneMetadata<T> = {
    * Defaults to the target entity's PK when omitted.
    */
   references?: string;
+
+  /**
+   * Every FK column with the target column it holds, set by the resolver
+   * along with `joinColumn`. A key over several columns lists each one;
+   * `joinColumn` is then its first column and `references` is unset, so
+   * code reading the key reads this list.
+   *
+   * @internal Package-internal — not a public API.
+   */
+  joinColumns?: JoinColumnRef[];
 
   /**
    * Function that returns the related entity class.

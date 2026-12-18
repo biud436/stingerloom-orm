@@ -49,6 +49,22 @@ export function buildCreateTableDefinitions(
 }
 
 /**
+ * The columns of a foreign key and the columns they reference, position by
+ * position: a key over several columns lists each, any other has one.
+ *
+ * @internal Package-internal — not a public API.
+ */
+export function foreignKeyColumnLists(fk: CreateTableForeignKey): {
+  columns: readonly string[];
+  referenced: readonly string[];
+} {
+  if (fk.columnNames && fk.referencedColumns && fk.columnNames.length > 1) {
+    return { columns: fk.columnNames, referenced: fk.referencedColumns };
+  }
+  return { columns: [fk.columnName], referenced: [fk.referencedColumn] };
+}
+
+/**
  * An inline `[CONSTRAINT name] FOREIGN KEY (...) REFERENCES ...` clause of a
  * CREATE TABLE statement — how a dialect without ALTER TABLE ADD FOREIGN KEY
  * (SQLite) declares its foreign keys. The driver's `createTable()` and the
@@ -64,9 +80,10 @@ export function buildInlineForeignKeyClause(
   if (fk.constraintName) {
     clause += `CONSTRAINT ${wrap(fk.constraintName)} `;
   }
-  clause += `FOREIGN KEY (${wrap(fk.columnName)}) REFERENCES ${wrap(
+  const { columns, referenced } = foreignKeyColumnLists(fk);
+  clause += `FOREIGN KEY (${columns.map(wrap).join(", ")}) REFERENCES ${wrap(
     fk.referencedTable,
-  )} (${wrap(fk.referencedColumn)})`;
+  )} (${referenced.map(wrap).join(", ")})`;
   clause += referentialActionClause("ON DELETE", fk.onDelete);
   clause += referentialActionClause("ON UPDATE", fk.onUpdate);
   return clause;

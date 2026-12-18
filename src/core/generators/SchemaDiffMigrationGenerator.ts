@@ -325,8 +325,8 @@ export class SchemaDiffMigrationGenerator {
       (fk) =>
         !foreignKeys.some(
           (declaredKey) =>
-            fk.columns.length === 1 &&
-            same(fk.columns[0])(declaredKey.column) &&
+            fk.columns.length === declaredKey.columns.length &&
+            fk.columns.every((column, i) => same(column)(declaredKey.columns[i])) &&
             same(fk.referencedTable)(declaredKey.referencedTable),
         ),
     );

@@ -3,6 +3,7 @@ import { getScannerInstance } from "../scanner/ScannerContainer";
 import { OneToOneScanner } from "../scanner/OneToOneScanner";
 import { CascadeOption } from "../types/CascadeType";
 import { ReferentialAction } from "../types/ReferentialAction";
+import type { JoinColumnRef } from "./RelationColumn";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 export const ONE_TO_ONE_TOKEN = Symbol.for("STG_ONE_TO_ONE");
@@ -95,6 +96,15 @@ export type OneToOneMetadata<T> = {
    * FK column name (owning side only).
    */
   joinColumn?: string;
+
+  /**
+   * Every FK column with the target column it holds (owning side only), set
+   * by the resolver along with `joinColumn`. A key over several columns
+   * lists each one, and `joinColumn` is then its first column.
+   *
+   * @internal Package-internal — not a public API.
+   */
+  joinColumns?: JoinColumnRef[];
 
   /**
    * Property name on the owning side, used by the inverse side.

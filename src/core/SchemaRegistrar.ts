@@ -10,7 +10,7 @@ import { MetadataLayerRegistry } from "../scanner/MetadataScanner";
 import { PostgresDriver } from "../dialects/postgres/PostgresDriver";
 import { SchemaGenerator, SchemaDialect } from "./generators/SchemaGenerator";
 import { describeSynchronizeGaps } from "./generators/uncomparedSchemaChanges";
-import { oneToOneUniqueColumns } from "./oneToOneUniqueColumns";
+import { oneToOneUniqueKeys } from "./oneToOneUniqueKeys";
 import {
   ForeignKeyActions,
   referentialActionClause,
@@ -33,6 +33,9 @@ import {
   ManyToManyMetadata,
   COLUMN_TOKEN,
 } from "../decorators";
+import type { ManyToOneMetadata } from "../decorators/ManyToOne";
+import type { OneToOneMetadata } from "../decorators/OneToOne";
+import { relationJoinColumns } from "../decorators/RelationColumn";
 import { collectTableComputedColumns } from "./generators/entityColumns";
 import {
   collectTableForeignKeys,
@@ -45,7 +48,11 @@ import { createColumnDefinitionBuilder } from "../dialects/ColumnDefinitionBuild
 import { assertColumnType, assertNumericOptions } from "../dialects/BaseColumnDefinitionBuilder";
 import { InvalidQueryError } from "../errors/InvalidQueryError";
 import { PrimaryKeyNotFoundError } from "../errors/PrimaryKeyNotFoundError";
-import { RelationMetadataResolver } from "./RelationMetadataResolver";
+import {
+  RelationMetadataResolver,
+  isCompositeJoin,
+  joinColumnPairsIn,
+} from "./RelationMetadataResolver";
 import { buildKeyColumnMap } from "./PropertyColumnMap";
 import { EntityManagerInternals } from "./EntityManagerInternals";
 import {
@@ -1525,7 +1532,7 @@ export class SchemaRegistrar {
       ...manyToOnes.map((r) => r.relation),
       ...oneToOnes.map((r) => r.relation),
     ]) {
-      if (rel.joinColumn) fkColumns.add(rel.joinColumn.toLowerCase());
+      for (const ref of relationJoinColumns(rel)) fkColumns.add(ref.name.toLowerCase());
     }
     return fkColumns;
   }
@@ -1536,12 +1543,20 @@ export class SchemaRegistrar {
    * Used to derive correct join column types for ManyToMany tables (#178).
    */
   private resolvePkColumnType(entityClass: ClazzType<any>): string {
-    const driver = this.ctx.getDriver();
     const columns = (Reflect.getMetadata(
       COLUMN_TOKEN,
       entityClass.prototype,
     ) ?? []) as ColumnMetadata[];
-    const pkCol = columns.find((c) => c.options?.primary);
+    return this.columnSqlType(columns.find((c) => c.options?.primary));
+  }
+
+  /**
+   * The SQL type of a column, as a join column holding its values takes it
+   * (with the length of a varchar/char key); the driver's int type when the
+   * column or its type is unknown.
+   */
+  private columnSqlType(pkCol: ColumnMetadata | undefined): string {
+    const driver = this.ctx.getDriver();
     if (!pkCol || !pkCol.options?.type || !driver) {
       return driver ? driver.castType("int") : "INT";
     }
@@ -1557,7 +1572,7 @@ export class SchemaRegistrar {
 
   /**
    * Registers the table's unique indexes: each `@UniqueIndex`, and the join
-   * column of each owning `@OneToOne` (see {@link oneToOneUniqueColumns}).
+   * columns of each owning `@OneToOne` (see {@link oneToOneUniqueKeys}).
    */
   async registerUniqueIndexes(TargetEntity: ClazzType<any>, tableName: string) {
     const uniqueIndexes = tableUniqueIndexes(TargetEntity);
@@ -1597,10 +1612,10 @@ export class SchemaRegistrar {
     const primaryKey = colMeta
       .filter((col) => col.options?.primary)
       .map((col) => col.name);
-    const implicit = oneToOneUniqueColumns(oneToOnes, [
+    const implicit = oneToOneUniqueKeys(oneToOnes, [
       primaryKey,
       ...declared.map((uq) => uq.columns),
-    ]).map((column) => ({ columns: [column], name: undefined, oneToOne: true }));
+    ]).map((columns) => ({ columns, name: undefined, oneToOne: true }));
 
     const existing = await this.existingIndexes(driver, tableName);
     for (const uq of [...declared, ...implicit]) {
@@ -2057,6 +2072,17 @@ export class SchemaRegistrar {
         // Skip FK creation when createForeignKeyConstraints is false.
         if (manyToOneItem.option?.createForeignKeyConstraints === false) continue;
 
+        if (isCompositeJoin(manyToOneItem)) {
+          await this.registerCompositeForeignKey(
+            driver,
+            tableName,
+            manyToOneItem,
+            manyToOneItem.getMappingEntity() as ClazzType<any>,
+            canAlterFk,
+          );
+          continue;
+        }
+
         const { joinColumn } = manyToOneItem;
 
         // Fetch the target entity of the mapping.
@@ -2147,6 +2173,17 @@ export class SchemaRegistrar {
       // the ManyToOne path above and SchemaGenerator.getForeignKeys().
       if (oneToOneItem.option?.createForeignKeyConstraints === false) continue;
 
+      if (isCompositeJoin(oneToOneItem)) {
+        await this.registerCompositeForeignKey(
+          driver,
+          tableName,
+          oneToOneItem,
+          oneToOneItem.getRelatedEntity() as ClazzType<any>,
+          canAlterFk,
+        );
+        continue;
+      }
+
       const RelatedEntity = oneToOneItem.getRelatedEntity();
       if (!RelatedEntity) {
         throw new EntityNotFound(RelatedEntity);
@@ -2206,6 +2243,74 @@ export class SchemaRegistrar {
           oneToOneItem.option ?? {},
         );
       }
+    }
+  }
+
+  /**
+   * The foreign key of a relation whose key spans several columns: adds
+   * the columns the table lacks, each typed after the target column it
+   * holds, then one constraint over all of them. On a dialect that declares
+   * foreign keys in CREATE TABLE (SQLite) only the columns are added here.
+   */
+  private async registerCompositeForeignKey(
+    driver: ISqlDriver | undefined,
+    tableName: string,
+    rel: ManyToOneMetadata<any> | OneToOneMetadata<any>,
+    RelatedEntity: ClazzType<any>,
+    canAlterFk: boolean,
+  ): Promise<void> {
+    if (!RelatedEntity) throw new EntityNotFound(RelatedEntity);
+    const relatedMetadata = getScannerInstance(EntityScanner).scan(RelatedEntity);
+    if (!relatedMetadata) throw new EntityMetadataNotFoundError(RelatedEntity.name);
+    // A column the target lacks is reported by the relation graph check.
+    const pairs = joinColumnPairsIn(relationJoinColumns(rel), relatedMetadata.columns);
+    if (!pairs || !driver) return;
+
+    for (const pair of pairs) {
+      if (!(await driver.hasColumn(tableName, pair.joinColumn))) {
+        await driver.addColumn(tableName, pair.joinColumn, this.columnSqlType(pair.referenced) + " NULL");
+      }
+    }
+    if (!canAlterFk) return;
+
+    const relatedTableName = relatedMetadata.name || this.ctx.getNameStrategy(RelatedEntity);
+    const columnNames = pairs.map((pair) => pair.joinColumn);
+    const referencedColumns = pairs.map((pair) => pair.referenced.name);
+    // The naming strategy names a key by one column; a key over several
+    // passes their names joined, as the DDL generators do.
+    const constraintName = this.namingStrategy.foreignKeyName(
+      tableName,
+      columnNames.join("_"),
+      relatedTableName,
+    );
+    if (await driver.hasForeignKey(tableName, constraintName)) return;
+
+    const actions: ForeignKeyActions = {
+      onDelete: rel.option?.onDelete,
+      onUpdate: rel.option?.onUpdate,
+    };
+    try {
+      if (typeof driver.addForeignKeyColumns !== "function") {
+        throw new OrmError(
+          OrmErrorCode.UNSUPPORTED_OPERATION,
+          `The driver does not implement addForeignKeyColumns(), which a foreign key over several columns needs.`,
+        );
+      }
+      await driver.addForeignKeyColumns(
+        tableName,
+        columnNames,
+        relatedTableName,
+        referencedColumns,
+        constraintName,
+        this.effectiveSchema(RelatedEntity),
+        actions,
+      );
+    } catch (err) {
+      this.handleDdlError(
+        err,
+        `Could not create foreign key ${constraintName} on ${tableName}(${columnNames.join(", ")})`,
+        this.activePolicy,
+      );
     }
   }
 

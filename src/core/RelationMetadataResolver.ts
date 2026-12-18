@@ -30,6 +30,11 @@ import {
   RELATION_COLUMN_TOKEN,
   RelationColumnMetadata,
 } from "../decorators";
+import {
+  relationJoinColumns,
+  type JoinColumnRef,
+  type RelationColumnPart,
+} from "../decorators/RelationColumn";
 import { MetadataContext } from "../metadata/MetadataContext";
 
 /** The relation kinds {@link RelationMetadataResolver} caches lookups for. */
@@ -49,8 +54,63 @@ export interface ForeignKeyRelation {
   getRelatedEntity: () => ClazzType<unknown>;
   /** The related column the join column holds, when it is not the primary key. */
   references?: string;
+  /**
+   * Every FK column with the related column it holds. One entry for a
+   * single-column key (`joinColumn` / `references`); a key over several
+   * columns lists each, and `joinColumn` is its first.
+   */
+  joinColumns: readonly JoinColumnRef[];
   /** An explicit FK property (`option.fkProperty`), besides `${propertyKey}Id`. */
   fkProperty?: string;
+}
+
+/** A FK column paired with the related column whose value it holds. */
+export interface JoinColumnPair {
+  /** The FK column on the owning table. */
+  joinColumn: string;
+  /** The related entity's column. */
+  referenced: ColumnMetadata;
+}
+
+/**
+ * Each FK column of a relation paired with the column of the related entity
+ * (`columns`) it holds — the named one, or the primary key for a
+ * single-column key that names none. Undefined when a named column is not
+ * among `columns`; the relation graph check reports that at register().
+ */
+export function joinColumnPairsIn(
+  joinColumns: readonly JoinColumnRef[],
+  columns: readonly ColumnMetadata[],
+): JoinColumnPair[] | undefined {
+  const pairs: JoinColumnPair[] = [];
+  for (const ref of joinColumns) {
+    const referenced =
+      joinColumns.length === 1
+        ? referencedColumnIn(columns, ref.referencedColumn)
+        : columns.find((col) => col.name === ref.referencedColumn) ??
+          columns.find((col) => col.propertyKey === ref.referencedColumn);
+    if (!referenced) return undefined;
+    pairs.push({ joinColumn: ref.name, referenced });
+  }
+  return pairs;
+}
+
+/** Whether a relation's foreign key spans two or more columns. */
+export function isCompositeJoin(rel: { joinColumns?: readonly JoinColumnRef[] }): boolean {
+  return (rel.joinColumns?.length ?? 0) > 1;
+}
+
+/** `rel` resolved to the columns of a `@RelationColumn` over several columns. */
+function withCompositeColumns<R extends { joinColumn?: string; references?: string; joinColumns?: JoinColumnRef[] }>(
+  rel: R,
+  parts: readonly RelationColumnPart[],
+): R {
+  return {
+    ...rel,
+    joinColumn: parts[0].name,
+    references: undefined,
+    joinColumns: parts.map((part) => ({ name: part.name, referencedColumn: part.referencedColumn })),
+  };
 }
 
 /**
@@ -308,7 +368,7 @@ export class RelationMetadataResolver {
    * is kept as written — the relation graph check reports it at register().
    */
   private withReferencedColumnName(rel: ManyToOneMetadata<any>): ManyToOneMetadata<any> {
-    if (!rel.references) return rel;
+    if (!rel.references && !isCompositeJoin(rel)) return rel;
     let target: ClazzType<any> | undefined;
     try {
       target = rel.getMappingEntity() as ClazzType<any>;
@@ -317,6 +377,9 @@ export class RelationMetadataResolver {
     }
     if (typeof target !== "function") return rel;
     const columns = this.resolveEntityMetadata(target)?.columns ?? [];
+    if (isCompositeJoin(rel)) {
+      return { ...rel, joinColumns: referencedByColumnName(rel.joinColumns!, columns) };
+    }
     if (columns.some((col: ColumnMetadata) => col.name === rel.references)) return rel;
     const byProperty = columns.find((col: ColumnMetadata) => col.propertyKey === rel.references);
     return byProperty?.name ? { ...rel, references: byProperty.name } : rel;
@@ -332,6 +395,7 @@ export class RelationMetadataResolver {
     const relCol = relationColumns.find(
       (rc) => rc.propertyKey === rel.columnName,
     );
+    if (relCol?.columns) return withCompositeColumns(rel, relCol.columns);
     if (relCol) {
       let resolvedName = relCol.name;
       if (!resolvedName) {
@@ -551,6 +615,33 @@ export class RelationMetadataResolver {
       this.logger.warn(
         `@RelationColumn name not specified for '${propertyKey}' on ${entity.name}, inferred '${name}'.`,
       ),
+    ).map((rel) => {
+      if (!isCompositeJoin(rel)) return rel;
+      let target: ClazzType<any> | undefined;
+      try {
+        target = rel.getRelatedEntity() as ClazzType<any>;
+      } catch {
+        return rel;
+      }
+      if (typeof target !== "function") return rel;
+      const columns = this.resolveEntityMetadata(target)?.columns ?? [];
+      return { ...rel, joinColumns: referencedByColumnName(rel.joinColumns!, columns) };
+    });
+  }
+
+  /**
+   * Each FK column of `rel` paired with the column of `RelatedEntity` it
+   * holds. Reads, writes and cascades match rows through these columns, the
+   * same ones the foreign key constraint names. Undefined when a column the
+   * relation names is not a column of `RelatedEntity`.
+   */
+  resolveJoinColumnPairs(
+    rel: { joinColumn?: string; references?: string; joinColumns?: readonly JoinColumnRef[] },
+    RelatedEntity: ClazzType<any>,
+  ): JoinColumnPair[] | undefined {
+    return joinColumnPairsIn(
+      relationJoinColumns(rel),
+      this.resolveEntityMetadata(RelatedEntity)?.columns ?? [],
     );
   }
 
@@ -599,6 +690,7 @@ export class RelationMetadataResolver {
         getRelatedEntity: () => rel.getMappingEntity() as ClazzType<unknown>,
         fkProperty: rel.option?.fkProperty,
         references: rel.references,
+        joinColumns: relationJoinColumns(rel),
       });
     }
     for (const rel of this.resolveOneToOneMetadata(entity)) {
@@ -608,6 +700,7 @@ export class RelationMetadataResolver {
         joinColumn: rel.joinColumn,
         getRelatedEntity: rel.getRelatedEntity as () => ClazzType<unknown>,
         fkProperty: rel.option?.fkProperty,
+        joinColumns: relationJoinColumns(rel),
       });
     }
     return relations;
@@ -634,15 +727,17 @@ export class RelationMetadataResolver {
   collectFkPropertyMappings<T>(entity: ClazzType<T>): Map<string, string> {
     const map = new Map<string, string>();
 
+    // A key over several columns has no one FK property: each of its
+    // columns is reached through its own @Column, if the entity declares one.
     for (const rel of this.resolveManyToOneMetadata(entity)) {
-      if (!rel.joinColumn) continue;
+      if (!rel.joinColumn || isCompositeJoin(rel)) continue;
       map.set(`${rel.columnName}Id`, rel.joinColumn);
       const fkProperty = rel.option?.fkProperty;
       if (fkProperty) map.set(fkProperty, rel.joinColumn);
     }
 
     for (const rel of this.resolveOneToOneMetadata(entity)) {
-      if (!rel.joinColumn) continue;
+      if (!rel.joinColumn || isCompositeJoin(rel)) continue;
       map.set(`${rel.propertyKey}Id`, rel.joinColumn);
       const fkProperty = rel.option?.fkProperty;
       if (fkProperty) map.set(fkProperty, rel.joinColumn);
@@ -663,11 +758,13 @@ export class RelationMetadataResolver {
    */
   collectRelationJoinColumns<T>(entity: ClazzType<T>): Map<string, string> {
     const map = new Map<string, string>();
+    // A key over several columns is not one column; its columns are named
+    // individually.
     for (const rel of this.resolveManyToOneMetadata(entity)) {
-      if (rel.joinColumn) map.set(rel.columnName, rel.joinColumn);
+      if (rel.joinColumn && !isCompositeJoin(rel)) map.set(rel.columnName, rel.joinColumn);
     }
     for (const rel of this.resolveOneToOneMetadata(entity)) {
-      if (rel.joinColumn) map.set(rel.propertyKey, rel.joinColumn);
+      if (rel.joinColumn && !isCompositeJoin(rel)) map.set(rel.propertyKey, rel.joinColumn);
     }
     return map;
   }
@@ -740,6 +837,7 @@ export function resolveOneToOneJoinColumns(
     const relCol = relationColumns.find(
       (rc) => rc.propertyKey === rel.propertyKey,
     );
+    if (relCol?.columns) return withCompositeColumns(rel, relCol.columns);
     if (relCol) {
       let resolvedName = relCol.name;
       if (!resolvedName) {
@@ -758,5 +856,24 @@ export function resolveOneToOneJoinColumns(
     if (!matchingColumn) return rel;
 
     return { ...rel, joinColumn: matchingColumn.name ?? fkPropertyName };
+  });
+}
+
+/**
+ * `joinColumns` with each referenced column named by its DB column. A key
+ * may name the target's columns by property (`orderNo`) or by column
+ * (`order_no`); the constraint, joins and filters write them into SQL, so
+ * they are resolved here, once. A name that matches no column is kept as
+ * written — the relation graph check reports it at register().
+ */
+function referencedByColumnName(
+  joinColumns: readonly JoinColumnRef[],
+  columns: readonly ColumnMetadata[],
+): JoinColumnRef[] {
+  return joinColumns.map((ref) => {
+    if (!ref.referencedColumn) return ref;
+    if (columns.some((col) => col.name === ref.referencedColumn)) return ref;
+    const byProperty = columns.find((col) => col.propertyKey === ref.referencedColumn);
+    return byProperty?.name ? { ...ref, referencedColumn: byProperty.name } : ref;
   });
 }

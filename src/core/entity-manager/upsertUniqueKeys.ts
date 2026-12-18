@@ -1,12 +1,12 @@
 import { UNIQUE_INDEX_TOKEN, type UniqueIndexMetadata } from "../../decorators/UniqueIndex";
 import type { OneToOneMetadata } from "../../decorators/OneToOne";
-import { oneToOneUniqueColumns } from "../oneToOneUniqueColumns";
+import { oneToOneUniqueKeys } from "../oneToOneUniqueKeys";
 import type { ColumnMetadata } from "../../scanner/ColumnScanner";
 import type { ClazzType } from "../../utils";
 
 /**
  * The unique keys `entity` declares, as DB column names: the primary key,
- * each `@UniqueIndex`, then the join column of each owning `@OneToOne`
+ * each `@UniqueIndex`, then the join columns of each owning `@OneToOne`
  * (`oneToOnes`, with join columns resolved). `propertyToColumn` maps the
  * property keys a `@UniqueIndex` may name to their columns.
  *
@@ -16,7 +16,7 @@ export function declaredUniqueKeys(
   entity: ClazzType<unknown>,
   columns: readonly ColumnMetadata[],
   propertyToColumn: ReadonlyMap<string, string>,
-  oneToOnes: readonly Pick<OneToOneMetadata<unknown>, "joinColumn" | "option">[] = [],
+  oneToOnes: readonly Pick<OneToOneMetadata<unknown>, "joinColumn" | "joinColumns" | "option">[] = [],
 ): string[][] {
   const keys: string[][] = [];
   const primaryKey = columns
@@ -28,9 +28,7 @@ export function declaredUniqueKeys(
   for (const index of uniqueIndexes) {
     keys.push(index.columns.map((name) => propertyToColumn.get(name) ?? name));
   }
-  for (const column of oneToOneUniqueColumns(oneToOnes, keys)) {
-    keys.push([column]);
-  }
+  keys.push(...oneToOneUniqueKeys(oneToOnes, keys));
   return keys;
 }
 

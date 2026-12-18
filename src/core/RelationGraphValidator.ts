@@ -6,7 +6,8 @@ import { closestIdentifier } from "../utils/closestIdentifier";
 import { ReflectManager } from "../utils/ReflectManager";
 import { getScannerInstance } from "../scanner/ScannerContainer";
 import { EntityScanner } from "../scanner";
-import type { RelationMetadataResolver } from "./RelationMetadataResolver";
+import { isCompositeJoin, type RelationMetadataResolver } from "./RelationMetadataResolver";
+import type { JoinColumnRef } from "../decorators/RelationColumn";
 import { isInEntityScope } from "./entity-manager/entity-scope";
 import { ENTITY_TOKEN } from "../decorators/Entity";
 import type { ManyToManyMetadata } from "../decorators/ManyToMany";
@@ -98,6 +99,16 @@ function checkEntity(
   for (const rel of resolver.resolveManyToOneMetadata(entity)) {
     const at = site(rel, rel.columnName, "ManyToOne");
     const target = checkTarget(at, () => rel.getMappingEntity(), scope, problems);
+    if (isCompositeJoin(rel)) {
+      if (rel.option?.references) {
+        problems.add(
+          `${at} sets the references option, but its @RelationColumn lists ${rel.joinColumns!.length} columns, each naming the column it references. Remove references.`,
+        );
+      }
+      checkCompositeOption(at, rel, problems);
+      if (target) checkCompositeKey(at, rel.joinColumns!, target, resolver, problems);
+      continue;
+    }
     if (target && rel.references) {
       checkReferencedColumn(at, rel.references, target, resolver, problems);
     }
@@ -115,6 +126,11 @@ function checkEntity(
   for (const rel of resolver.resolveOneToOneMetadata(entity)) {
     const at = site(rel, rel.propertyKey, "OneToOne");
     const target = checkTarget(at, () => rel.getRelatedEntity(), scope, problems);
+    if (isCompositeJoin(rel)) {
+      checkCompositeOption(at, rel, problems);
+      if (target) checkCompositeKey(at, rel.joinColumns!, target, resolver, problems);
+      continue;
+    }
     if (target && !rel.joinColumn && rel.inverseSide) {
       checkInverseSide(at, rel.inverseSide, target, resolver, problems);
     }
@@ -436,6 +452,60 @@ function checkSingleColumnKey(
         ? `Name a unique column of ${keyed.name} with @RelationColumn({ referencedColumn }), or give ${keyed.name} a single-column primary key.`
         : `Give ${keyed.name} a single-column primary key.`),
   );
+}
+
+/**
+ * A key over several columns references the target's whole primary key:
+ * every column it names is a key column, and every key column is named
+ * once. The constraint needs a unique target, and the writers, the loaders
+ * and the identity map all match the related row by its primary key.
+ */
+function checkCompositeKey(
+  at: string,
+  joinColumns: readonly JoinColumnRef[],
+  target: ClazzType<any>,
+  resolver: RelationMetadataResolver,
+  problems: Set<string>,
+): void {
+  const columns = resolver.resolveEntityMetadata(target)?.columns ?? [];
+  const keyColumns = columns.filter((c) => c.options?.primary).map((c) => c.name);
+  const named = joinColumns.map((ref) => ref.referencedColumn ?? "");
+  const missing = named.filter((name) => !columns.some((c) => c.name === name));
+  if (missing.length > 0) {
+    const names = [
+      ...new Set(columns.flatMap((c) => [c.propertyKey, c.name]).filter((n): n is string => !!n)),
+    ];
+    for (const name of missing) {
+      const suggestion = closestIdentifier(name, names);
+      problems.add(
+        `${at} references "${name}", which is not a column of ${target.name}.` +
+          (suggestion ? ` Did you mean "${suggestion}"?` : ` Its columns: ${names.join(", ")}.`),
+      );
+    }
+    return;
+  }
+  const sameKey =
+    named.length === keyColumns.length && keyColumns.every((name) => named.includes(name));
+  if (!sameKey) {
+    problems.add(
+      `${at} lists a foreign key over (${named.join(", ")}) of ${target.name}, whose primary key is (${keyColumns.join(", ")}). ` +
+        `A foreign key over several columns references the whole primary key: list one column for each primary key column.`,
+    );
+  }
+}
+
+/** Relation options that name one FK column, which a key over several columns has none of. */
+function checkCompositeOption(
+  at: string,
+  rel: { joinColumns?: readonly JoinColumnRef[]; option?: { fkProperty?: string } },
+  problems: Set<string>,
+): void {
+  if (rel.option?.fkProperty) {
+    problems.add(
+      `${at} sets fkProperty "${rel.option.fkProperty}", but its foreign key spans ${rel.joinColumns!.length} columns, so no one property holds it. ` +
+        `Remove fkProperty; declare a @Column for each FK column to read them one by one.`,
+    );
+  }
 }
 
 function safeTarget(read: () => unknown): unknown {
