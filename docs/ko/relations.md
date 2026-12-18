@@ -329,7 +329,9 @@ owner!: Owner;
 
 `referencedColumn`은 `@ManyToOne`에 적용됩니다. `@OneToOne`은 항상 대상의 기본 키를 참조합니다. 그래서 `@OneToOne`의 `referencedColumn`이 기본 키가 아닌 컬럼을 가리키면 `register()`가 그 관계를 `SCHEMA_ERROR`로 거부합니다. 이전 버전은 모든 경로에서 이 옵션을 무시했습니다. 기본 키가 아닌 컬럼으로 One-to-One 관계를 맺으려면 `referencedColumn`을 지정한 `@ManyToOne`을 선언합니다. 그리고 `@UniqueIndex`로 그 조인 컬럼에 고유 인덱스를 생성합니다.
 
-> 복합 기본 키: 복합 기본 키는 둘 이상의 속성에 `@PrimaryColumn()`을 붙인 키입니다. 그런데 외래 키 컬럼은 컬럼 하나만 참조합니다. 그래서 대상 엔티티에 복합 기본 키가 있고 `synchronize`가 스키마를 만드는 경우에는 아래 규칙을 따라야 합니다.
+> 복합 기본 키: 복합 기본 키는 둘 이상의 속성에 `@PrimaryColumn()`을 붙인 키입니다. 그런데 조인 컬럼 하나는 대상 컬럼 하나만 참조합니다. 그래서 대상 엔티티에 복합 기본 키가 있으면 `@ManyToOne`과 소유 측 `@OneToOne`에 키 컬럼마다 조인 컬럼을 하나씩 선언합니다. 방법은 [복합 외래 키](./relations-composite-keys.md)에 있습니다.
+>
+> 조인 컬럼을 하나만 두는 관계는 `synchronize`가 스키마를 생성할 때 아래 규칙을 따라야 합니다.
 >
 > - `@ManyToOne`은 `referencedColumn`으로 대상의 고유 컬럼을 지정하거나 `createForeignKeyConstraints: false`를 설정해야 합니다.
 > - 소유 측 `@OneToOne`은 `createForeignKeyConstraints: false`를 설정해야 합니다.

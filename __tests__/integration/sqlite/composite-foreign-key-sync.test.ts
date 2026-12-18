@@ -23,11 +23,7 @@ import {
   OneToOne,
   RelationColumn,
 } from "../../../src";
-import type { RelationColumnOption } from "../../../src";
 import { clearMappingScanners } from "../helpers/scanners";
-
-/** The option type does not offer a list yet. */
-const columns = (list: RelationColumnOption[]) => list as unknown as RelationColumnOption;
 
 function makeEntities(): { entities: any[] } {
   clearMappingScanners();
@@ -42,12 +38,10 @@ function makeEntities(): { entities: any[] } {
   class Line {
     @PrimaryGeneratedColumn() id!: number;
     @ManyToOne(() => Order, () => undefined, { onDelete: "CASCADE" })
-    @RelationColumn(
-      columns([
-        { name: "order_region", referencedColumn: "region", nullable: false },
-        { name: "order_no", referencedColumn: "orderNo", nullable: false },
-      ]),
-    )
+    @RelationColumn([
+      { name: "order_region", referencedColumn: "region", nullable: false },
+      { name: "order_no", referencedColumn: "orderNo", nullable: false },
+    ])
     order!: Order;
   }
 
@@ -55,12 +49,10 @@ function makeEntities(): { entities: any[] } {
   class Receipt {
     @PrimaryGeneratedColumn() id!: number;
     @OneToOne(() => Order)
-    @RelationColumn(
-      columns([
-        { name: "receipt_region", referencedColumn: "region" },
-        { name: "receipt_no", referencedColumn: "order_no" },
-      ]),
-    )
+    @RelationColumn([
+      { name: "receipt_region", referencedColumn: "region" },
+      { name: "receipt_no", referencedColumn: "order_no" },
+    ])
     order!: Order | null;
   }
 

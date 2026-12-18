@@ -25,11 +25,7 @@ import {
   OneToOne,
   RelationColumn,
 } from "../../../src";
-import type { RelationColumnOption } from "../../../src";
 import { clearMappingScanners } from "../helpers/scanners";
-
-/** The option type does not offer a list yet. */
-const columns = (list: RelationColumnOption[]) => list as unknown as RelationColumnOption;
 
 function makeEntities() {
   clearMappingScanners();
@@ -53,12 +49,10 @@ function makeEntities() {
     @Column({ type: "varchar", length: 20 }) note!: string;
     @DeletedAt() deletedAt?: Date | null;
     @ManyToOne(() => Order, (o: Order) => o.lines, { cascade: ["insert"] })
-    @RelationColumn(
-      columns([
-        { name: "order_region", referencedColumn: "region" },
-        { name: "order_no", referencedColumn: "orderNo" },
-      ]),
-    )
+    @RelationColumn([
+      { name: "order_region", referencedColumn: "region" },
+      { name: "order_no", referencedColumn: "orderNo" },
+    ])
     order?: Order | null;
   }
 
@@ -68,12 +62,10 @@ function makeEntities() {
     @Column({ type: "varchar", length: 20 }) code!: string;
     @DeletedAt() deletedAt?: Date | null;
     @OneToOne(() => Order)
-    @RelationColumn(
-      columns([
-        { name: "receipt_region", referencedColumn: "region" },
-        { name: "receipt_no", referencedColumn: "orderNo" },
-      ]),
-    )
+    @RelationColumn([
+      { name: "receipt_region", referencedColumn: "region" },
+      { name: "receipt_no", referencedColumn: "orderNo" },
+    ])
     order?: Order | null;
   }
 
@@ -92,12 +84,10 @@ function makeEntities() {
     @Column({ type: "varchar", length: 8, name: "label_code", nullable: true }) labelCode?: string | null;
     @DeletedAt() deletedAt?: Date | null;
     @OneToOne(() => Label, { cascade: ["delete"] })
-    @RelationColumn(
-      columns([
-        { name: "label_region", referencedColumn: "region" },
-        { name: "label_code", referencedColumn: "code" },
-      ]),
-    )
+    @RelationColumn([
+      { name: "label_region", referencedColumn: "region" },
+      { name: "label_code", referencedColumn: "code" },
+    ])
     label?: Label | null;
   }
 

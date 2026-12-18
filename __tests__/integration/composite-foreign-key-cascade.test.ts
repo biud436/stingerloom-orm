@@ -21,7 +21,6 @@ import {
   OneToOne,
   RelationColumn,
 } from "../../src";
-import type { RelationColumnOption } from "../../src";
 import {
   createTestConnection,
   dropTestTable,
@@ -32,9 +31,6 @@ import { getTestDrivers, type TestDriverConfig } from "./helpers/driver-config";
 
 const INTEGRATION = process.env.INTEGRATION_TEST === "true";
 const drivers = INTEGRATION ? getTestDrivers() : [];
-
-/** The option type does not offer a list yet. */
-const columns = (list: RelationColumnOption[]) => list as unknown as RelationColumnOption;
 
 /** Referencing tables before the ones they reference, so DROP never trips a constraint. */
 const TABLES = ["cfkc_line", "cfkc_receipt", "cfkc_shipment", "cfkc_label", "cfkc_order"];
@@ -67,12 +63,10 @@ describe.each(drivers)(
         @Column({ type: "varchar", length: 20 }) note!: string;
         @DeletedAt() deletedAt?: Date | null;
         @ManyToOne(() => Order, (o: Order) => o.lines)
-        @RelationColumn(
-          columns([
-            { name: "order_region", referencedColumn: "region" },
-            { name: "order_no", referencedColumn: "orderNo" },
-          ]),
-        )
+        @RelationColumn([
+          { name: "order_region", referencedColumn: "region" },
+          { name: "order_no", referencedColumn: "orderNo" },
+        ])
         order?: Order | null;
       }
 
@@ -81,12 +75,10 @@ describe.each(drivers)(
         @PrimaryGeneratedColumn() id!: number;
         @Column({ type: "varchar", length: 20 }) code!: string;
         @OneToOne(() => Order)
-        @RelationColumn(
-          columns([
-            { name: "receipt_region", referencedColumn: "region" },
-            { name: "receipt_no", referencedColumn: "orderNo" },
-          ]),
-        )
+        @RelationColumn([
+          { name: "receipt_region", referencedColumn: "region" },
+          { name: "receipt_no", referencedColumn: "orderNo" },
+        ])
         order?: Order | null;
       }
 
@@ -100,12 +92,10 @@ describe.each(drivers)(
       class Shipment {
         @PrimaryGeneratedColumn() id!: number;
         @OneToOne(() => Label, { cascade: ["delete"] })
-        @RelationColumn(
-          columns([
-            { name: "label_region", referencedColumn: "region" },
-            { name: "label_code", referencedColumn: "code" },
-          ]),
-        )
+        @RelationColumn([
+          { name: "label_region", referencedColumn: "region" },
+          { name: "label_code", referencedColumn: "code" },
+        ])
         label?: Label | null;
       }
 

@@ -35,6 +35,7 @@ function sidebarEn() {
         { text: "Defining Entities", link: "/define-entity" },
         { text: "Entities & Columns (Decorators)", link: "/entities" },
         { text: "Relations", link: "/relations" },
+        { text: "Composite Foreign Keys", link: "/relations-composite-keys" },
         {
           text: "Inheritance Mapping",
           collapsed: false,
@@ -182,6 +183,7 @@ function sidebarKo() {
         { text: "엔티티 정의", link: "/ko/define-entity" },
         { text: "엔티티 & 컬럼 (데코레이터)", link: "/ko/entities" },
         { text: "관계", link: "/ko/relations" },
+        { text: "복합 외래 키", link: "/ko/relations-composite-keys" },
         {
           text: "상속 매핑",
           collapsed: false,

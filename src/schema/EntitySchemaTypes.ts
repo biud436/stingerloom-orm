@@ -141,8 +141,9 @@ export interface ManyToOneRelationDef {
    * FK column metadata (name, type, nullable, referencedColumn).
    * Decorator-free equivalent of pairing `@RelationColumn(...)` with the
    * relation. Use when you need explicit control over the foreign-key column.
+   * A list declares a foreign key over several columns, one entry per column.
    */
-  relationColumn?: RelationColumnOption;
+  relationColumn?: RelationColumnOption | readonly RelationColumnOption[];
 }
 
 export interface OneToManyRelationDef {
@@ -174,9 +175,10 @@ export interface OneToOneRelationDef {
   /**
    * FK column metadata (name, type, nullable, referencedColumn).
    * Decorator-free equivalent of pairing `@RelationColumn(...)` with the
-   * owning side of the relation.
+   * owning side of the relation. A list declares a foreign key over several
+   * columns, one entry per column.
    */
-  relationColumn?: RelationColumnOption;
+  relationColumn?: RelationColumnOption | readonly RelationColumnOption[];
 }
 
 export interface ManyToManyRelationDef {

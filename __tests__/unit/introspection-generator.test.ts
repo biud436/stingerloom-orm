@@ -1102,7 +1102,7 @@ describe("IntrospectionGenerator", () => {
       const grant = (await generator.generate()).find((r) => r.tableName === "grants")!;
       expect(grant.code).not.toContain("@ManyToOne");
       expect(grant.notes).toEqual([
-        "Composite foreign key (org_id, user_id) → memberships(org_id, user_id) is not declared: a relation joins on a single column. Its columns are kept as plain columns; recreate the constraint in a migration.",
+        "Composite foreign key (org_id, user_id) → memberships(org_id, user_id) is not declared: introspection does not write a relation over several columns yet. Its columns are kept as plain columns; declare the relation by hand with a @RelationColumn list, or recreate the constraint in a migration.",
         'Index "idx_live" is not declared: partial index WHERE (org_id > 0) cannot be expressed with the ORM\'s index options. Recreate it in a migration.',
       ]);
     });

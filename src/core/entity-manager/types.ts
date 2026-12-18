@@ -59,7 +59,18 @@ export interface RelationMetadataView {
   type: "ManyToOne" | "OneToMany" | "ManyToMany" | "OneToOne";
   propertyKey: string;
   target: ClazzType<any>;
+  /**
+   * The join column on this entity's table: the first of {@link joinColumns}.
+   * Null for a relation whose rows hold no column of this entity's table.
+   */
   joinColumn: string | null;
+  /**
+   * Every join column on this entity's table, in order. One column for most
+   * relations, one per key column for a foreign key over several columns,
+   * and none for a `@OneToMany`, a `@ManyToMany` or the inverse side of a
+   * `@OneToOne`.
+   */
+  joinColumns: string[];
   eager: boolean;
 }
 

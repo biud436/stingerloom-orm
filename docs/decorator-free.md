@@ -167,6 +167,8 @@ new EntitySchema<Post>({
 });
 ```
 
+For a foreign key over several columns, `relationColumn` takes a list with one entry per column. See [Composite Foreign Keys](./relations-composite-keys.md#without-decorators).
+
 ### Bidirectional transformers (`@Column({ transformer })`)
 
 ```typescript

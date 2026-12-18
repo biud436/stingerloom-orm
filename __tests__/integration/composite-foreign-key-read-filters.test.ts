@@ -23,7 +23,6 @@ import {
   OneToOne,
   RelationColumn,
 } from "../../src";
-import type { RelationColumnOption } from "../../src";
 import {
   createTestConnection,
   dropTestTable,
@@ -35,12 +34,11 @@ import { getTestDrivers, type TestDriverConfig } from "./helpers/driver-config";
 const INTEGRATION = process.env.INTEGRATION_TEST === "true";
 const drivers = INTEGRATION ? getTestDrivers() : [];
 
-/** The option type does not offer a list yet. */
 const orderKey = (prefix: string) =>
   [
     { name: `${prefix}_region`, referencedColumn: "region" },
     { name: `${prefix}_no`, referencedColumn: "orderNo" },
-  ] as unknown as RelationColumnOption;
+  ];
 
 /** Referencing tables before the ones they reference, so DROP never trips a constraint. */
 const TABLES = ["cfkf_line", "cfkf_receipt", "cfkf_invoice", "cfkf_doc", "cfkf_card_pay", "cfkf_pay", "cfkf_order"];

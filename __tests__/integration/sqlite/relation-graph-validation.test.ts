@@ -361,7 +361,10 @@ describe("[SQLite] a relation to a composite primary key is validated at registe
     expect(error?.message).toContain(
       "RgiCkLine.order: @ManyToOne needs a single-column key on RgiCkOrder, which has the composite primary key (tenantId, orderNo)",
     );
-    expect(error?.message).toContain("referencedColumn");
+    expect(error?.message).toContain(
+      'List one column for each key column with @RelationColumn([{ name: "order_tenantId", referencedColumn: "tenantId" }, { name: "order_orderNo", referencedColumn: "orderNo" }])',
+    );
+    expect(error?.message).toContain("@RelationColumn({ referencedColumn })");
   });
 
   it("accepts the relation when it names the column it references", async () => {
@@ -390,6 +393,8 @@ describe("[SQLite] a relation to a composite primary key is validated at registe
     expect(error?.message).toContain(
       "RgiCkOwner.tags: @ManyToMany needs a single-column key on RgiCkOwner, which has the composite primary key (tenantId, code)",
     );
+    // A join table column holds one key column; a list is no fix there.
+    expect(error?.message).not.toContain("@RelationColumn([");
   });
 });
 
@@ -570,6 +575,7 @@ describe("[SQLite] a @OneToOne referencedColumn is validated at register()", () 
     expect(error?.message).toContain(
       "RgiOoCkBadge.order: @OneToOne needs a single-column key on RgiCkOrder",
     );
-    expect(error?.message).not.toContain("referencedColumn");
+    expect(error?.message).toContain('@RelationColumn([{ name: "order_tenantId", referencedColumn: "tenantId" }');
+    expect(error?.message).not.toContain("@RelationColumn({ referencedColumn })");
   });
 });

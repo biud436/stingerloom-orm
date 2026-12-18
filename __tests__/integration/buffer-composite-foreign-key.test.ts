@@ -18,7 +18,6 @@ import {
   OneToMany,
   RelationColumn,
 } from "../../src";
-import type { RelationColumnOption } from "../../src";
 import { bufferPlugin } from "../../src/core/plugin/buffer/bufferPlugin";
 import type { WriteBuffer } from "../../src/core/plugin/buffer/WriteBuffer";
 import {
@@ -32,11 +31,10 @@ import { getTestDrivers, type TestDriverConfig } from "./helpers/driver-config";
 const INTEGRATION = process.env.INTEGRATION_TEST === "true";
 const drivers = INTEGRATION ? getTestDrivers() : [];
 
-/** The option type does not offer a list yet. */
 const orderKey = [
   { name: "order_region", referencedColumn: "region" },
   { name: "order_no", referencedColumn: "orderNo" },
-] as unknown as RelationColumnOption;
+];
 
 /** Referencing tables before the ones they reference, so DROP never trips a constraint. */
 const TABLES = ["bcfk_line", "bcfk_order"];

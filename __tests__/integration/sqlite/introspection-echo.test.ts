@@ -299,7 +299,7 @@ describe("[Integration] SQLite: introspection echo (table → entity → table)"
         const { entities, dbFile } = await echo(source, style);
         const players = entities.find((e) => e.tableName === "players")!;
         expect(players.notes).toEqual([
-          "Composite foreign key (org_id, team_no) → teams(org_id, team_no) is not declared: a relation joins on a single column. Its columns are kept as plain columns; recreate the constraint in a migration.",
+          "Composite foreign key (org_id, team_no) → teams(org_id, team_no) is not declared: introspection does not write a relation over several columns yet. Its columns are kept as plain columns; declare the relation by hand with a @RelationColumn list, or recreate the constraint in a migration.",
           'Index "idx_players_lower" is not declared: expression key part cannot be expressed with the ORM\'s index options. Recreate it in a migration.',
           'Index "idx_players_named" is not declared: partial index (WHERE clause) cannot be expressed with the ORM\'s index options. Recreate it in a migration.',
           "nameKey: This is a generated column, emitted as a plain column. Declare it as a computed column to keep the database computing it.",

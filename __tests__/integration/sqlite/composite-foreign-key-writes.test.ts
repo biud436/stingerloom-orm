@@ -23,11 +23,7 @@ import {
   OneToOne,
   RelationColumn,
 } from "../../../src";
-import type { RelationColumnOption } from "../../../src";
 import { clearMappingScanners } from "../helpers/scanners";
-
-/** The option type does not offer a list yet. */
-const columns = (list: RelationColumnOption[]) => list as unknown as RelationColumnOption;
 
 function makeEntities() {
   clearMappingScanners();
@@ -43,12 +39,10 @@ function makeEntities() {
     @PrimaryGeneratedColumn() id!: number;
     @Column({ type: "varchar", length: 20, nullable: true }) note?: string;
     @ManyToOne(() => Order, () => undefined)
-    @RelationColumn(
-      columns([
-        { name: "order_region", referencedColumn: "region" },
-        { name: "order_no", referencedColumn: "orderNo" },
-      ]),
-    )
+    @RelationColumn([
+      { name: "order_region", referencedColumn: "region" },
+      { name: "order_no", referencedColumn: "orderNo" },
+    ])
     order!: Order | null;
   }
 
@@ -59,12 +53,10 @@ function makeEntities() {
     @Column({ type: "varchar", length: 8, name: "tag_region", nullable: true }) tagRegion?: string | null;
     @Column({ type: "int", name: "tag_no", nullable: true }) tagNo?: number | null;
     @ManyToOne(() => Order, () => undefined)
-    @RelationColumn(
-      columns([
-        { name: "tag_region", referencedColumn: "region" },
-        { name: "tag_no", referencedColumn: "orderNo" },
-      ]),
-    )
+    @RelationColumn([
+      { name: "tag_region", referencedColumn: "region" },
+      { name: "tag_no", referencedColumn: "orderNo" },
+    ])
     order!: Order | null;
   }
 
@@ -73,12 +65,10 @@ function makeEntities() {
     @PrimaryColumn({ type: "int" }) id!: number;
     @Column({ type: "varchar", length: 20 }) code!: string;
     @OneToOne(() => Order)
-    @RelationColumn(
-      columns([
-        { name: "receipt_region", referencedColumn: "region" },
-        { name: "receipt_no", referencedColumn: "order_no" },
-      ]),
-    )
+    @RelationColumn([
+      { name: "receipt_region", referencedColumn: "region" },
+      { name: "receipt_no", referencedColumn: "order_no" },
+    ])
     order!: Order | null;
   }
 
