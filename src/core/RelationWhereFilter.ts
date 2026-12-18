@@ -3,7 +3,8 @@ import { ClazzType } from "../utils/types";
 import sql, { Sql, join, raw } from "../utils/sqlTag";
 import { InvalidQueryError } from "../errors";
 import type { EntityManagerInternals } from "./EntityManagerInternals";
-import type { RelationMetadataResolver } from "./RelationMetadataResolver";
+import { isCompositeJoin, type RelationMetadataResolver } from "./RelationMetadataResolver";
+import type { JoinColumnRef } from "../decorators/RelationColumn";
 import { Conditions } from "./Conditions";
 import { resolveWhereClause } from "./WhereResolver";
 import { createDialectExpression } from "../dialects/DialectExpression";
@@ -270,6 +271,26 @@ export class RelationWhereFilterBuilder {
     );
   }
 
+  /**
+   * The columns a relation correlates on, as `[join column, column of keyed]`
+   * pairs: `joinColumn` with the column {@link keyColumnOf} names, or for a
+   * key over several columns each of its columns with the key column of
+   * `keyed` it holds.
+   */
+  private joinPairsOf(
+    entity: ClazzType<any>,
+    property: string,
+    rel: { joinColumn?: string; references?: string; joinColumns?: readonly JoinColumnRef[] },
+    joinColumn: string,
+    keyed: ClazzType<any>,
+  ): Array<[joinColumn: string, keyColumn: string]> {
+    if (isCompositeJoin(rel)) {
+      const pairs = this.resolver.resolveJoinColumnPairs(rel, keyed);
+      if (pairs) return pairs.map((pair) => [pair.joinColumn, pair.referenced.name]);
+    }
+    return [[joinColumn, this.keyColumnOf(entity, property, keyed, rel.references)]];
+  }
+
   /** How `property` of `entity` reaches its related rows; undefined when it is no relation. */
   private pathOf(entity: ClazzType<any>, property: string): RelationPath | undefined {
     const wrap = (name: string) => this.ctx.wrap(name);
@@ -278,14 +299,13 @@ export class RelationWhereFilterBuilder {
     const m2o = this.resolver.resolveManyToOneMetadata(entity).find((r) => r.columnName === property);
     if (m2o) {
       const RelatedEntity = m2o.getMappingEntity() as ClazzType<any>;
-      const joinColumn = m2o.joinColumn ?? `${m2o.columnName}_id`;
-      const targetKey = this.keyColumnOf(entity, property, RelatedEntity, (m2o as any).references);
+      const pairs = this.joinPairsOf(entity, property, m2o, m2o.joinColumn ?? `${m2o.columnName}_id`, RelatedEntity);
       return {
         kind: "ManyToOne",
         RelatedEntity,
         correlate: (alias, outer, subclasses) => ({
           from: this.sourceOf(RelatedEntity, alias, subclasses),
-          on: [sql`${col(alias, targetKey)} = ${raw(outer(joinColumn))}`],
+          on: pairs.map(([joinColumn, targetKey]) => sql`${col(alias, targetKey)} = ${raw(outer(joinColumn))}`),
         }),
       };
     }
@@ -296,14 +316,13 @@ export class RelationWhereFilterBuilder {
       const owner = this.resolver
         .resolveManyToOneMetadata(RelatedEntity)
         .find((m) => m.columnName === o2m.mappedBy);
-      const fkColumn = owner?.joinColumn ?? o2m.mappedBy;
-      const parentKey = this.keyColumnOf(entity, property, entity, (owner as any)?.references);
+      const pairs = this.joinPairsOf(entity, property, owner ?? {}, owner?.joinColumn ?? o2m.mappedBy, entity);
       return {
         kind: "OneToMany",
         RelatedEntity,
         correlate: (alias, outer, subclasses) => ({
           from: this.sourceOf(RelatedEntity, alias, subclasses),
-          on: [sql`${col(alias, fkColumn)} = ${raw(outer(parentKey))}`],
+          on: pairs.map(([fkColumn, parentKey]) => sql`${col(alias, fkColumn)} = ${raw(outer(parentKey))}`),
         }),
       };
     }
@@ -338,14 +357,13 @@ export class RelationWhereFilterBuilder {
     if (o2o) {
       const RelatedEntity = o2o.getRelatedEntity() as ClazzType<any>;
       if (o2o.joinColumn) {
-        const joinColumn = o2o.joinColumn;
-        const targetKey = this.keyColumnOf(entity, property, RelatedEntity, undefined);
+        const pairs = this.joinPairsOf(entity, property, { ...o2o, references: undefined }, o2o.joinColumn, RelatedEntity);
         return {
           kind: "OneToOne",
           RelatedEntity,
           correlate: (alias, outer, subclasses) => ({
             from: this.sourceOf(RelatedEntity, alias, subclasses),
-            on: [sql`${col(alias, targetKey)} = ${raw(outer(joinColumn))}`],
+            on: pairs.map(([joinColumn, targetKey]) => sql`${col(alias, targetKey)} = ${raw(outer(joinColumn))}`),
           }),
         };
       }
@@ -361,14 +379,13 @@ export class RelationWhereFilterBuilder {
           `Give the owning side its column (@RelationColumn on "${RelatedEntity.name}") and name it in inverseSide.`,
         );
       }
-      const ownerColumn = owner.joinColumn;
-      const parentKey = this.keyColumnOf(entity, property, entity, undefined);
+      const pairs = this.joinPairsOf(entity, property, { ...owner, references: undefined }, owner.joinColumn, entity);
       return {
         kind: "OneToOne",
         RelatedEntity,
         correlate: (alias, outer, subclasses) => ({
           from: this.sourceOf(RelatedEntity, alias, subclasses),
-          on: [sql`${col(alias, ownerColumn)} = ${raw(outer(parentKey))}`],
+          on: pairs.map(([ownerColumn, parentKey]) => sql`${col(alias, ownerColumn)} = ${raw(outer(parentKey))}`),
         }),
       };
     }

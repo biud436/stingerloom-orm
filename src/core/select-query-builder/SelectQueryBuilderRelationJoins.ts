@@ -14,7 +14,7 @@ import {
   type JoinedChildSourceContext,
 } from "../JoinedChildSource";
 import type { ColumnMetadata } from "../../scanner/ColumnScanner";
-import type { RelationMetadataResolver } from "../RelationMetadataResolver";
+import { isCompositeJoin, type RelationMetadataResolver } from "../RelationMetadataResolver";
 import type { EntityScannerMetadata } from "../../scanner";
 import { JoinOnBuilder } from "../query-builder/join/JoinOnBuilder";
 import type { SelectQueryBuilder } from "../SelectQueryBuilder";
@@ -349,9 +349,14 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       propertyToColumnMap: propToCol,
     });
 
-    const left = `${this.em.wrap(sourceAlias)}.${this.em.wrap(joinColumn)}`;
-    const right = `${this.em.wrap(alias)}.${this.em.wrap(referencedColumn)}`;
-    const condition = Conditions.compareColumns(left, "=", right);
+    const condition = this.columnsEqual(
+      this.relationColumnPairs(resolver, rel, RelatedEntity, [joinColumn, referencedColumn]).map(
+        ([fk, ref]) => [
+          `${this.em.wrap(sourceAlias)}.${this.em.wrap(fk)}`,
+          `${this.em.wrap(alias)}.${this.em.wrap(ref)}`,
+        ],
+      ),
+    );
 
     this.joinClauses.push({
       type,
@@ -415,9 +420,14 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       propertyToColumnMap: propToCol,
     });
 
-    const left = `${this.em.wrap(sourceAlias)}.${this.em.wrap(pk)}`;
-    const right = `${this.em.wrap(alias)}.${this.em.wrap(fkColumn)}`;
-    const condition = Conditions.compareColumns(left, "=", right);
+    const condition = this.columnsEqual(
+      this.relationColumnPairs(resolver, reverseRel ?? {}, sourceEntity, [fkColumn, pk]).map(
+        ([fk, ref]) => [
+          `${this.em.wrap(sourceAlias)}.${this.em.wrap(ref)}`,
+          `${this.em.wrap(alias)}.${this.em.wrap(fk)}`,
+        ],
+      ),
+    );
 
     this.joinClauses.push({
       type,
@@ -469,9 +479,14 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       propertyToColumnMap: propToCol,
     });
 
-    const left = `${this.em.wrap(sourceAlias)}.${this.em.wrap(joinColumn)}`;
-    const right = `${this.em.wrap(alias)}.${this.em.wrap(referencedColumn)}`;
-    const condition = Conditions.compareColumns(left, "=", right);
+    const condition = this.columnsEqual(
+      this.relationColumnPairs(resolver, rel, RelatedEntity, [joinColumn, referencedColumn]).map(
+        ([fk, ref]) => [
+          `${this.em.wrap(sourceAlias)}.${this.em.wrap(fk)}`,
+          `${this.em.wrap(alias)}.${this.em.wrap(ref)}`,
+        ],
+      ),
+    );
 
     this.joinClauses.push({
       type,
@@ -490,6 +505,31 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
         entity: RelatedEntity,
       });
     return this;
+  }
+
+  /**
+   * The columns relation `rel` joins on, as `[join column, referenced
+   * column]` pairs: `single` for a key of one column, or for a key over
+   * several columns each of its columns with the column of `Referenced` it
+   * holds.
+   */
+  private relationColumnPairs(
+    resolver: RelationMetadataResolver,
+    rel: any,
+    Referenced: ClazzType<any>,
+    single: [joinColumn: string, referencedColumn: string],
+  ): Array<[joinColumn: string, referencedColumn: string]> {
+    if (isCompositeJoin(rel)) {
+      const pairs = resolver.resolveJoinColumnPairs(rel, Referenced);
+      if (pairs) return pairs.map((pair) => [pair.joinColumn, pair.referenced.name]);
+    }
+    return [single];
+  }
+
+  /** `left = right` for each pair of column references, joined by AND. */
+  private columnsEqual(pairs: ReadonlyArray<[left: string, right: string]>): Sql {
+    const conditions = pairs.map(([left, right]) => Conditions.compareColumns(left, "=", right));
+    return conditions.length === 1 ? conditions[0] : join(conditions, " AND ");
   }
 
   protected findPrimaryColumn(metadata: EntityScannerMetadata): string | null {
@@ -606,8 +646,12 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const innerAlias = `__sub_${rel.columnName}`;
     const selectExpr = mode === "exists" ? "1" : "COUNT(*)";
 
-    const outerRef = `${this.em.wrap(sourceAlias)}.${this.em.wrap(joinColumn)}`;
-    const innerRef = `${this.em.wrap(innerAlias)}.${this.em.wrap(referencedColumn)}`;
+    const correlation = this.relationColumnPairs(resolver, rel, RelatedEntity, [joinColumn, referencedColumn]).map(
+      ([fk, ref]): [string, string] => [
+        `${this.em.wrap(innerAlias)}.${this.em.wrap(ref)}`,
+        `${this.em.wrap(sourceAlias)}.${this.em.wrap(fk)}`,
+      ],
+    );
 
     const subQb = newSelectQueryBuilder<any>(RelatedEntity, innerAlias, this.em);
     subQb.propertyToColumnMap = this.buildPropertyToColumnMapFromMetadata(relatedMeta);
@@ -623,7 +667,9 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     subQb.withDeletedFlag = this.withDeletedFlag;
     subQb.withoutTenantScopeFlag = this.withoutTenantScopeFlag;
 
-    subQb.whereClauses.push(Conditions.compareColumns(innerRef, "=", outerRef));
+    for (const [inner, outer] of correlation) {
+      subQb.whereClauses.push(Conditions.compareColumns(inner, "=", outer));
+    }
     if (fn) fn(subQb);
 
     subQb.appendSoftDeletePredicate(subQb.whereClauses, RelatedEntity, innerAlias);
@@ -667,8 +713,12 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const innerAlias = `__sub_${rel.propertyKey}`;
     const selectExpr = mode === "exists" ? "1" : "COUNT(*)";
 
-    const outerRef = `${this.em.wrap(sourceAlias)}.${this.em.wrap(pk)}`;
-    const innerRef = `${this.em.wrap(innerAlias)}.${this.em.wrap(fkColumn)}`;
+    const correlation = this.relationColumnPairs(resolver, reverseRel ?? {}, sourceEntity, [fkColumn, pk]).map(
+      ([fk, ref]): [string, string] => [
+        `${this.em.wrap(innerAlias)}.${this.em.wrap(fk)}`,
+        `${this.em.wrap(sourceAlias)}.${this.em.wrap(ref)}`,
+      ],
+    );
 
     const subQb = newSelectQueryBuilder<any>(RelatedEntity, innerAlias, this.em);
     subQb.propertyToColumnMap = propToCol;
@@ -684,7 +734,9 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     subQb.withDeletedFlag = this.withDeletedFlag;
     subQb.withoutTenantScopeFlag = this.withoutTenantScopeFlag;
 
-    subQb.whereClauses.push(Conditions.compareColumns(innerRef, "=", outerRef));
+    for (const [inner, outer] of correlation) {
+      subQb.whereClauses.push(Conditions.compareColumns(inner, "=", outer));
+    }
     if (fn) fn(subQb);
 
     subQb.appendSoftDeletePredicate(subQb.whereClauses, RelatedEntity, innerAlias);
@@ -719,8 +771,12 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const innerAlias = `__sub_${rel.propertyKey}`;
     const selectExpr = mode === "exists" ? "1" : "COUNT(*)";
 
-    const outerRef = `${this.em.wrap(sourceAlias)}.${this.em.wrap(joinColumn)}`;
-    const innerRef = `${this.em.wrap(innerAlias)}.${this.em.wrap(referencedColumn)}`;
+    const correlation = this.relationColumnPairs(resolver, rel, RelatedEntity, [joinColumn, referencedColumn]).map(
+      ([fk, ref]): [string, string] => [
+        `${this.em.wrap(innerAlias)}.${this.em.wrap(ref)}`,
+        `${this.em.wrap(sourceAlias)}.${this.em.wrap(fk)}`,
+      ],
+    );
 
     const subQb = newSelectQueryBuilder<any>(RelatedEntity, innerAlias, this.em);
     subQb.propertyToColumnMap = this.buildPropertyToColumnMapFromMetadata(relatedMeta);
@@ -736,7 +792,9 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     subQb.withDeletedFlag = this.withDeletedFlag;
     subQb.withoutTenantScopeFlag = this.withoutTenantScopeFlag;
 
-    subQb.whereClauses.push(Conditions.compareColumns(innerRef, "=", outerRef));
+    for (const [inner, outer] of correlation) {
+      subQb.whereClauses.push(Conditions.compareColumns(inner, "=", outer));
+    }
     if (fn) fn(subQb);
 
     subQb.appendSoftDeletePredicate(subQb.whereClauses, RelatedEntity, innerAlias);
