@@ -67,3 +67,24 @@ export function pickCompositeKey(
   }
   return key;
 }
+
+/**
+ * One string for the values of a key over several columns, so equal keys
+ * meet in a Set or a Map. Undefined when a part is null or undefined: such a
+ * key matches no row, as a NULL in a foreign key column matches none.
+ *
+ * Each part is rendered as the database driver gives it back, so a key read
+ * from one row and the same key read from another produce the same string:
+ * a bigint keeps its digits, a Date its instant, a Buffer its bytes.
+ */
+export function compositeKeyOf(values: readonly unknown[]): string | undefined {
+  const parts: unknown[] = [];
+  for (const value of values) {
+    if (value === undefined || value === null) return undefined;
+    if (typeof value === "bigint") parts.push(`${value}n`);
+    else if (value instanceof Date) parts.push(`d${value.getTime()}`);
+    else if (typeof Buffer !== "undefined" && Buffer.isBuffer(value)) parts.push(`b${value.toString("hex")}`);
+    else parts.push(value);
+  }
+  return JSON.stringify(parts);
+}
