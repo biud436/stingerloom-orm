@@ -20,7 +20,6 @@ import {
   OneToOne,
   RelationColumn,
 } from "../../src";
-import type { RelationColumnOption } from "../../src";
 import {
   createTestConnection,
   dropTestTable,
@@ -32,14 +31,11 @@ import { getTestDrivers, type TestDriverConfig } from "./helpers/driver-config";
 const INTEGRATION = process.env.INTEGRATION_TEST === "true";
 const drivers = INTEGRATION ? getTestDrivers() : [];
 
-/** The option type does not offer a list yet. */
-const columns = (list: RelationColumnOption[]) => list as unknown as RelationColumnOption;
-
 const orderKey = (prefix: string) =>
-  columns([
+  [
     { name: `${prefix}_region`, referencedColumn: "region" },
     { name: `${prefix}_no`, referencedColumn: "orderNo" },
-  ]);
+  ];
 
 /** Referencing tables before the ones they reference, so DROP never trips a constraint. */
 const TABLES = ["cfkr_line", "cfkr_receipt", "cfkr_lazy_line", "cfkr_order"];

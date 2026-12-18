@@ -31,6 +31,7 @@
 | soft delete | 소프트 삭제 | soft delete, 논리 삭제 | |
 | primary key | 기본 키 | PK, 프라이머리 키 | composite primary key는 복합 기본 키입니다. |
 | foreign key | 외래 키 | FK | |
+| composite foreign key | 복합 외래 키 | 복합 FK, 다중 컬럼 외래 키 | 컬럼 여러 개로 이루어진 외래 키입니다. 대상의 복합 기본 키를 참조합니다. |
 | referential action | 참조 동작 | 외래 키 동작, 액션, 참조 무결성 액션 | `onDelete` / `onUpdate`로 지정하는 외래 키 제약 조건의 동작입니다. `CASCADE`, `RESTRICT`가 그 예입니다. |
 | unique index | 고유 인덱스 | 유니크 인덱스 | |
 | error | 에러 | 오류 | |
@@ -148,6 +149,7 @@
 | timestamp | 타임스탬프 | 시각 값 | `@CreateTimestamp`, `@UpdateTimestamp` 같은 데코레이터가 기록하는 값을 통틀어 부를 때 씁니다. 특정 속성을 가리킬 때는 생성 일시, 수정 일시를 씁니다. |
 | lazy proxy | 지연 로딩 프록시 | lazy proxy | 처음 나올 때 원어를 붙입니다. 문맥이 분명하면 "프록시"로 줄입니다. |
 | join table | 조인 테이블 | 중간 테이블, 피벗 테이블, 정션 테이블 | ManyToMany 관계를 잇는 테이블입니다. |
+| join column | 조인 컬럼 | 조인 열, FK 컬럼, 외래 키 컬럼 | 관계의 외래 키 값을 담는 컬럼입니다. 코드의 `joinColumn` / `joinColumns`가 이 컬럼을 가리킵니다. 이름과 옵션은 `@RelationColumn`으로 지정합니다. 기존 문서의 "외래 키 컬럼"도 같은 대상입니다. "외래 키 컬럼"이 든 문장을 고칠 때는 조인 컬럼으로 바꿉니다. |
 | escape (identifier) | 이스케이프 | escape 처리 | 식별자를 큰따옴표나 백틱으로 감싸는 일입니다. |
 | escape hatch | 탈출구 | 비상구 | raw SQL로 내려가는 API를 말합니다. |
 | canonical store | 기준 저장소 | canonical store | 데코레이터가 메타데이터를 처음 기록하는 저장소입니다. |

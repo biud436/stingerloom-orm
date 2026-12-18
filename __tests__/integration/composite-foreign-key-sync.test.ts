@@ -19,7 +19,6 @@ import {
   OneToOne,
   RelationColumn,
 } from "../../src";
-import type { RelationColumnOption } from "../../src";
 import {
   createTestConnection,
   dropTestTable,
@@ -30,9 +29,6 @@ import { getTestDrivers, type TestDriverConfig } from "./helpers/driver-config";
 
 const INTEGRATION = process.env.INTEGRATION_TEST === "true";
 const drivers = INTEGRATION ? getTestDrivers() : [];
-
-/** The option type does not offer a list yet. */
-const columns = (list: RelationColumnOption[]) => list as unknown as RelationColumnOption;
 
 /** Children before the parent, so DROP never trips a constraint. */
 const TABLES = ["cfks_line", "cfks_receipt", "cfks_late", "cfks_order"];
@@ -54,12 +50,10 @@ describe.each(drivers)(
       class Line {
         @PrimaryGeneratedColumn() id!: number;
         @ManyToOne(() => Order, () => undefined, { onDelete: "CASCADE" })
-        @RelationColumn(
-          columns([
-            { name: "order_region", referencedColumn: "region", nullable: false },
-            { name: "order_no", referencedColumn: "orderNo", nullable: false },
-          ]),
-        )
+        @RelationColumn([
+          { name: "order_region", referencedColumn: "region", nullable: false },
+          { name: "order_no", referencedColumn: "orderNo", nullable: false },
+        ])
         order!: Order;
       }
 
@@ -67,12 +61,10 @@ describe.each(drivers)(
       class Receipt {
         @PrimaryGeneratedColumn() id!: number;
         @OneToOne(() => Order)
-        @RelationColumn(
-          columns([
-            { name: "receipt_region", referencedColumn: "region" },
-            { name: "receipt_no", referencedColumn: "order_no" },
-          ]),
-        )
+        @RelationColumn([
+          { name: "receipt_region", referencedColumn: "region" },
+          { name: "receipt_no", referencedColumn: "order_no" },
+        ])
         order!: Order | null;
       }
 
@@ -185,12 +177,10 @@ describe.each(drivers)(
           class Late {
             @PrimaryColumn({ type: "int" }) id!: number;
             @ManyToOne(() => Order, () => undefined)
-            @RelationColumn(
-              columns([
-                { name: "late_region", referencedColumn: "region" },
-                { name: "late_no", referencedColumn: "order_no" },
-              ]),
-            )
+            @RelationColumn([
+              { name: "late_region", referencedColumn: "region" },
+              { name: "late_no", referencedColumn: "order_no" },
+            ])
             order!: any;
           }
           return { entities: [Order, Line, Receipt, Late] };

@@ -202,7 +202,7 @@ const userRepo = BaseRepository.of(User, em);
 | `@OneToMany(getEntity, option)` | One-to-many (역방향). `option.mappedBy`는 ManyToOne 속성 이름입니다 |
 | `@OneToOne(getEntity, option?)` | One-to-one |
 | `@ManyToMany(getEntity, option?)` | Many-to-many |
-| `@RelationColumn(option?)` | @ManyToOne/@OneToOne의 외래 키 컬럼 선언 |
+| `@RelationColumn(option?)` | @ManyToOne/@OneToOne의 조인 컬럼 선언. 배열을 넘기면 [복합 외래 키](./relations-composite-keys.md)를 선언합니다 |
 
 ### 생명주기 훅
 
@@ -684,6 +684,9 @@ interface RelationColumnOption {
   nullable?: boolean;         // 기본값: true
   referencedColumn?: string;  // 대상 참조 컬럼 (기본값: 기본 키)
 }
+
+// 복합 외래 키를 선언하려면 @RelationColumn([...])에 조인 컬럼마다 항목을 하나씩 넘깁니다.
+// 항목마다 name과 referencedColumn이 필요합니다.
 ```
 
 > `mappedBy`와 `inverseSide`는 대상 엔티티의 속성 이름을 자동 완성합니다. 임의의 문자열도 허용합니다.
@@ -981,7 +984,8 @@ interface RelationMetadataView {
   type: "ManyToOne" | "OneToMany" | "ManyToMany" | "OneToOne";
   propertyKey: string;
   target: ClazzType<any>;
-  joinColumn: string | null;
+  joinColumn: string | null;  // joinColumns의 첫 컬럼
+  joinColumns: string[];      // 모든 조인 컬럼. OneToMany, ManyToMany, 역방향 측 OneToOne에서는 빈 배열입니다.
   eager: boolean;
 }
 ```
@@ -1442,9 +1446,9 @@ interface ValidationDef {
 
 ```typescript
 type RelationSchemaDef =
-  | { kind: "manyToOne"; target: () => ClazzType; joinColumn?: string; references?: string; eager?: boolean; cascade?: CascadeOption; lazy?: boolean; relationColumn?: RelationColumnOption }
+  | { kind: "manyToOne"; target: () => ClazzType; joinColumn?: string; references?: string; eager?: boolean; cascade?: CascadeOption; lazy?: boolean; relationColumn?: RelationColumnOption | RelationColumnOption[] }
   | { kind: "oneToMany"; target: () => ClazzType; mappedBy: string; cascade?: CascadeOption }
-  | { kind: "oneToOne"; target: () => ClazzType; joinColumn?: string; inverseSide?: string; eager?: boolean; cascade?: CascadeOption; relationColumn?: RelationColumnOption }
+  | { kind: "oneToOne"; target: () => ClazzType; joinColumn?: string; inverseSide?: string; eager?: boolean; cascade?: CascadeOption; relationColumn?: RelationColumnOption | RelationColumnOption[] }
   | { kind: "manyToMany"; target: () => ClazzType; joinTable?: JoinTableOption; mappedBy?: string };
 ```
 

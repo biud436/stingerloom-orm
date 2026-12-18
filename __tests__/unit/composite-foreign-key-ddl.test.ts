@@ -4,9 +4,6 @@
  * the target column it holds and declare one constraint over all of them,
  * an owning `@OneToOne` gets one unique index over its columns, and the
  * relation graph check holds the key to the target's whole primary key.
- *
- * The option type does not offer a list yet, so the declarations pass one
- * through a cast.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import "reflect-metadata";
@@ -19,7 +16,6 @@ import {
   OneToOne,
   RelationColumn,
 } from "../../src";
-import type { RelationColumnOption } from "../../src";
 import { SchemaGenerator } from "../../src/core/generators/SchemaGenerator";
 import { collectTableColumns } from "../../src/core/generators/entityColumns";
 import { RelationMetadataResolver } from "../../src/core/RelationMetadataResolver";
@@ -28,8 +24,6 @@ import { MySqlDriver } from "../../src/dialects/mysql/MySqlDriver";
 import { PostgresDriver } from "../../src/dialects/postgres/PostgresDriver";
 import { buildInlineForeignKeyClause } from "../../src/dialects/createTableDefinitions";
 import { OrmErrorCode } from "../../src/errors/OrmErrorCode";
-
-const columns = (list: RelationColumnOption[]) => list as unknown as RelationColumnOption;
 
 @Entity({ name: "cfk_order" })
 class CfkOrder {
@@ -42,13 +36,11 @@ class CfkOrder {
 class CfkLine {
   @PrimaryGeneratedColumn() id!: number;
   @ManyToOne(() => CfkOrder, (o: any) => o.lines, { onDelete: "CASCADE" })
-  @RelationColumn(
-    columns([
-      { name: "order_region", referencedColumn: "region", nullable: false },
-      // Named by property: resolved to the order_no column.
-      { name: "order_no", referencedColumn: "orderNo", nullable: false },
-    ]),
-  )
+  @RelationColumn([
+    { name: "order_region", referencedColumn: "region", nullable: false },
+    // Named by property: resolved to the order_no column.
+    { name: "order_no", referencedColumn: "orderNo", nullable: false },
+  ])
   order!: CfkOrder;
 }
 
@@ -56,12 +48,10 @@ class CfkLine {
 class CfkReceipt {
   @PrimaryGeneratedColumn() id!: number;
   @OneToOne(() => CfkOrder)
-  @RelationColumn(
-    columns([
-      { name: "receipt_region", referencedColumn: "region" },
-      { name: "receipt_order_no", referencedColumn: "order_no" },
-    ]),
-  )
+  @RelationColumn([
+    { name: "receipt_region", referencedColumn: "region" },
+    { name: "receipt_order_no", referencedColumn: "order_no" },
+  ])
   order!: CfkOrder | null;
 }
 
@@ -113,7 +103,7 @@ describe("composite foreign key: metadata", () => {
     class CfkSingle {
       @PrimaryGeneratedColumn() id!: number;
       @ManyToOne(() => CfkOrder, (o: any) => o.singles)
-      @RelationColumn(columns([{ name: "order_region", referencedColumn: "region" }]))
+      @RelationColumn([{ name: "order_region", referencedColumn: "region" }])
       order!: CfkOrder;
     }
     const [rel] = resolver.resolveManyToOneMetadata(CfkSingle);
@@ -143,7 +133,7 @@ describe("composite foreign key: metadata", () => {
   ] as const)("rejects the list %j when it is declared", (list, message) => {
     expect(() => {
       class Bad {
-        @RelationColumn(columns(list as any))
+        @RelationColumn(list as any)
         order!: CfkOrder;
       }
       return Bad;
@@ -235,12 +225,10 @@ describe("composite foreign key: relation graph check", () => {
     class CfkPartial {
       @PrimaryGeneratedColumn() id!: number;
       @ManyToOne(() => CfkOrder, (o: any) => o.partials)
-      @RelationColumn(
-        columns([
-          { name: "order_region", referencedColumn: "region" },
-          { name: "order_note", referencedColumn: "note" },
-        ]),
-      )
+      @RelationColumn([
+        { name: "order_region", referencedColumn: "region" },
+        { name: "order_note", referencedColumn: "note" },
+      ])
       order!: CfkOrder;
     }
     expect(problemsOf([CfkOrder, CfkPartial])).toMatch(
@@ -253,12 +241,10 @@ describe("composite foreign key: relation graph check", () => {
     class CfkTypo {
       @PrimaryGeneratedColumn() id!: number;
       @ManyToOne(() => CfkOrder, (o: any) => o.typos)
-      @RelationColumn(
-        columns([
-          { name: "order_region", referencedColumn: "regoin" },
-          { name: "order_no", referencedColumn: "order_no" },
-        ]),
-      )
+      @RelationColumn([
+        { name: "order_region", referencedColumn: "regoin" },
+        { name: "order_no", referencedColumn: "order_no" },
+      ])
       order!: CfkOrder;
     }
     expect(problemsOf([CfkOrder, CfkTypo])).toMatch(
@@ -271,12 +257,10 @@ describe("composite foreign key: relation graph check", () => {
     class CfkOptions {
       @PrimaryGeneratedColumn() id!: number;
       @ManyToOne(() => CfkOrder, (o: any) => o.options, { fkProperty: "orderKey", references: "region" })
-      @RelationColumn(
-        columns([
-          { name: "order_region", referencedColumn: "region" },
-          { name: "order_no", referencedColumn: "order_no" },
-        ]),
-      )
+      @RelationColumn([
+        { name: "order_region", referencedColumn: "region" },
+        { name: "order_no", referencedColumn: "order_no" },
+      ])
       order!: CfkOrder;
     }
     const message = problemsOf([CfkOrder, CfkOptions]);

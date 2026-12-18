@@ -26,15 +26,13 @@ import {
   OneToOne,
   RelationColumn,
 } from "../../../src";
-import type { RelationColumnOption } from "../../../src";
 import { clearMappingScanners } from "../helpers/scanners";
 
-/** The option type does not offer a list yet. */
 const orderKey = (prefix: string) =>
   [
     { name: `${prefix}_region`, referencedColumn: "region" },
     { name: `${prefix}_no`, referencedColumn: "orderNo" },
-  ] as unknown as RelationColumnOption;
+  ];
 
 function makeEntities() {
   clearMappingScanners();

@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { ClazzType } from "../../utils";
 import type { EntityManagerInternals } from "../EntityManagerInternals";
+import { relationJoinColumns } from "../../decorators/RelationColumn";
 import type {
   EntityMetadataView,
   ColumnMetadataView,
@@ -71,6 +72,7 @@ export class MetadataViewFactory {
         propertyKey: rel.columnName,
         target: rel.getMappingEntity(),
         joinColumn: rel.joinColumn ?? null,
+        joinColumns: relationJoinColumns(rel).map((ref) => ref.name),
         eager: rel.option?.eager ?? false,
       });
     }
@@ -81,6 +83,7 @@ export class MetadataViewFactory {
         propertyKey: rel.propertyKey,
         target: rel.getRelatedEntity(),
         joinColumn: null,
+        joinColumns: [],
         eager: false,
       });
     }
@@ -91,6 +94,7 @@ export class MetadataViewFactory {
         propertyKey: rel.propertyKey,
         target: rel.getRelatedEntity(),
         joinColumn: null,
+        joinColumns: [],
         eager: false,
       });
     }
@@ -101,6 +105,7 @@ export class MetadataViewFactory {
         propertyKey: rel.propertyKey,
         target: rel.getRelatedEntity(),
         joinColumn: rel.joinColumn ?? null,
+        joinColumns: relationJoinColumns(rel).map((ref) => ref.name),
         eager: rel.option?.eager ?? false,
       });
     }

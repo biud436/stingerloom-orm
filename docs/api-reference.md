@@ -202,7 +202,7 @@ Protected fields available for subclasses: `entity` (the entity class) and `em` 
 | `@OneToMany(getEntity, option)` | One-to-many (inverse side). `option.mappedBy` names the ManyToOne property |
 | `@OneToOne(getEntity, option?)` | One-to-one |
 | `@ManyToMany(getEntity, option?)` | Many-to-many |
-| `@RelationColumn(option?)` | FK column declaration for @ManyToOne/@OneToOne |
+| `@RelationColumn(option?)` | FK column declaration for @ManyToOne/@OneToOne; a list declares a [composite foreign key](./relations-composite-keys.md) |
 
 ### Lifecycle Hooks
 
@@ -686,6 +686,9 @@ interface RelationColumnOption {
   nullable?: boolean;         // default: true
   referencedColumn?: string;  // Target reference column (defaults to PK)
 }
+
+// @RelationColumn([...]) takes one entry per column of a composite foreign key,
+// each with name and referencedColumn.
 ```
 
 > `mappedBy` and `inverseSide` provide auto-completion for the target entity's property names. Arbitrary strings are also allowed.
@@ -983,7 +986,8 @@ interface RelationMetadataView {
   type: "ManyToOne" | "OneToMany" | "ManyToMany" | "OneToOne";
   propertyKey: string;
   target: ClazzType<any>;
-  joinColumn: string | null;
+  joinColumn: string | null;  // the first of joinColumns
+  joinColumns: string[];      // every join column; [] for OneToMany, ManyToMany and an inverse OneToOne
   eager: boolean;
 }
 ```
@@ -1439,9 +1443,9 @@ interface ValidationDef {
 
 ```typescript
 type RelationSchemaDef =
-  | { kind: "manyToOne"; target: () => ClazzType; joinColumn?: string; references?: string; eager?: boolean; cascade?: CascadeOption; lazy?: boolean; relationColumn?: RelationColumnOption }
+  | { kind: "manyToOne"; target: () => ClazzType; joinColumn?: string; references?: string; eager?: boolean; cascade?: CascadeOption; lazy?: boolean; relationColumn?: RelationColumnOption | RelationColumnOption[] }
   | { kind: "oneToMany"; target: () => ClazzType; mappedBy: string; cascade?: CascadeOption }
-  | { kind: "oneToOne"; target: () => ClazzType; joinColumn?: string; inverseSide?: string; eager?: boolean; cascade?: CascadeOption; relationColumn?: RelationColumnOption }
+  | { kind: "oneToOne"; target: () => ClazzType; joinColumn?: string; inverseSide?: string; eager?: boolean; cascade?: CascadeOption; relationColumn?: RelationColumnOption | RelationColumnOption[] }
   | { kind: "manyToMany"; target: () => ClazzType; joinTable?: JoinTableOption; mappedBy?: string };
 ```
 

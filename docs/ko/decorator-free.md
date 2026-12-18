@@ -167,6 +167,8 @@ new EntitySchema<Post>({
 });
 ```
 
+복합 외래 키는 `relationColumn`에 조인 컬럼마다 항목을 하나씩 담은 배열로 선언합니다. 방법은 [복합 외래 키](./relations-composite-keys.md#데코레이터-없는-선언)에 있습니다.
+
 ### 양방향 트랜스포머 (`@Column({ transformer })`)
 
 ```typescript

@@ -262,7 +262,7 @@ export interface ManyToOneBuilderOptions {
   onDelete?: ReferentialAction;
   onUpdate?: ReferentialAction;
   createForeignKeyConstraints?: boolean;
-  relationColumn?: RelationColumnOption;
+  relationColumn?: RelationColumnOption | readonly RelationColumnOption[];
 }
 
 /** Options for {@link t.oneToOne}. Mirrors `OneToOneRelationDef` minus `kind`/`target`. */
@@ -276,7 +276,7 @@ export interface OneToOneBuilderOptions {
   createForeignKeyConstraints?: boolean;
   /** See `OneToOneRelationDef.unique`. @default true */
   unique?: boolean;
-  relationColumn?: RelationColumnOption;
+  relationColumn?: RelationColumnOption | readonly RelationColumnOption[];
 }
 
 /** Options for {@link t.manyToMany}. Mirrors `ManyToManyRelationDef` minus `kind`/`target`. */

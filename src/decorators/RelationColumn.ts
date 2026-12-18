@@ -9,7 +9,9 @@ export const RELATION_COLUMN_TOKEN = Symbol.for("STG_RELATION_COLUMN");
  * Options for the @RelationColumn decorator.
  *
  * Attach to a @ManyToOne / @OneToOne property to declare the FK column's
- * name, type, nullable flag, and so on.
+ * name, type, nullable flag, and so on. A list of options declares a
+ * foreign key over several columns, one entry per column (see
+ * {@link RelationColumn}).
  */
 export type RelationColumnOption = {
   /** FK column name. Inferred as `{propertyName}Id` when omitted (logged as warn). */
@@ -173,6 +175,12 @@ function compositeMetadata(
  * Attach to a `@ManyToOne` or `@OneToOne` property to declare the FK column
  * metadata.
  *
+ * A list declares a foreign key over several columns, for a target whose
+ * primary key has several columns. Each entry names one column and the
+ * target column it holds (`referencedColumn`), and together they list every
+ * primary key column of the target. A column no `@Column` declares is read
+ * and written under its column name.
+ *
  * @example
  * ```typescript
  * // Explicit FK column name
@@ -192,15 +200,22 @@ function compositeMetadata(
  * @ManyToOne(() => User, u => u.posts)
  * @RelationColumn({ name: "user_id" })
  * author!: User;
+ *
+ * // A foreign key over several columns, for Order's key (region, orderNo)
+ * @ManyToOne(() => Order, o => o.lines)
+ * @RelationColumn([
+ *   { name: "order_region", referencedColumn: "region" },
+ *   { name: "order_no", referencedColumn: "orderNo" },
+ * ])
+ * order!: Order;
  * ```
  */
 export function RelationColumn(
-  option?: RelationColumnOption,
+  option?: RelationColumnOption | readonly RelationColumnOption[],
 ): PropertyDecorator {
   return (target, propertyKey) => {
     const cls = target.constructor as ClazzType<unknown>;
-    // A list declares a foreign key over several columns. Package-internal
-    // for now: the option type does not offer it yet.
+    // A list declares a foreign key over several columns.
     const list: unknown = option;
     const metadata: RelationColumnMetadata = Array.isArray(list)
       ? {
@@ -211,10 +226,10 @@ export function RelationColumn(
       : {
           target: cls,
           propertyKey: propertyKey.toString(),
-          name: option?.name,
-          type: option?.type,
-          nullable: option?.nullable,
-          referencedColumn: option?.referencedColumn,
+          name: (option as RelationColumnOption | undefined)?.name,
+          type: (option as RelationColumnOption | undefined)?.type,
+          nullable: (option as RelationColumnOption | undefined)?.nullable,
+          referencedColumn: (option as RelationColumnOption | undefined)?.referencedColumn,
         };
 
     const existing: RelationColumnMetadata[] =

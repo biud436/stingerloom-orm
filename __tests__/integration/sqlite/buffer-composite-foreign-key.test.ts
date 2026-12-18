@@ -21,18 +21,16 @@ import {
   OneToOne,
   RelationColumn,
 } from "../../../src";
-import type { RelationColumnOption } from "../../../src";
 import { bufferPlugin } from "../../../src/core/plugin/buffer/bufferPlugin";
 import type { WriteBuffer } from "../../../src/core/plugin/buffer/WriteBuffer";
 import { EntityManager } from "../../../src/core/EntityManager";
 import { InvalidQueryError } from "../../../src/errors/InvalidQueryError";
 
-/** The option type does not offer a list yet. */
 const orderKey = (prefix: string) =>
   [
     { name: `${prefix}_region`, referencedColumn: "region" },
     { name: `${prefix}_no`, referencedColumn: "orderNo" },
-  ] as unknown as RelationColumnOption;
+  ];
 
 @Entity({ name: "bcfk_order" })
 class Order {

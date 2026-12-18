@@ -113,7 +113,7 @@ function checkEntity(
       checkReferencedColumn(at, rel.references, target, resolver, problems);
     }
     if (target && !rel.references && declaresForeignKey(rel)) {
-      checkSingleColumnKey(at, target, resolver, problems, true);
+      checkSingleColumnKey(at, target, resolver, problems, { referencedColumn: true, relation: rel.columnName });
     }
   }
 
@@ -143,7 +143,7 @@ function checkEntity(
       rel.joinColumn &&
       declaresForeignKey(rel as { option?: { createForeignKeyConstraints?: boolean } })
     ) {
-      checkSingleColumnKey(at, target, resolver, problems, false);
+      checkSingleColumnKey(at, target, resolver, problems, { referencedColumn: false, relation: rel.propertyKey });
     }
   }
 
@@ -155,8 +155,8 @@ function checkEntity(
     }
     // Each join table column references one side's key.
     if (createsForeignKeys) {
-      checkSingleColumnKey(at, entity, resolver, problems, false);
-      if (target) checkSingleColumnKey(at, target, resolver, problems, false);
+      checkSingleColumnKey(at, entity, resolver, problems, { referencedColumn: false });
+      if (target) checkSingleColumnKey(at, target, resolver, problems, { referencedColumn: false });
       if (target && rel.joinTable) {
         checkJoinTableClaim(at, `${nameOf(rel.target, entity)}.${rel.propertyKey}`, rel, target, joinTables, problems);
       }
@@ -432,25 +432,39 @@ function checkOneToOneReference(
  * loaders all pair it with the first primary key column of the entity it
  * points at. Against a composite key the constraint synchronize creates
  * references a column that is not unique: PostgreSQL rejects the constraint, SQLite rejects every write to
- * either table with "foreign key mismatch". `canNameColumn` says whether the relation can name the column it
- * references instead (`referencedColumn`).
+ * either table with "foreign key mismatch".
+ *
+ * `fixes.referencedColumn` says whether the relation can name the column it
+ * references instead (`referencedColumn`). `fixes.relation` names the
+ * property of a relation that can hold one column per key column instead,
+ * a `@ManyToOne` or an owning `@OneToOne`.
  */
 function checkSingleColumnKey(
   at: string,
   keyed: ClazzType<any>,
   resolver: RelationMetadataResolver,
   problems: Set<string>,
-  canNameColumn: boolean,
+  fixes: { referencedColumn: boolean; relation?: string },
 ): void {
   const columns = resolver.resolveEntityMetadata(keyed)?.columns ?? [];
   const keyColumns = columns.filter((c) => c.options?.primary).map((c) => c.name);
   if (keyColumns.length < 2) return;
+  const options: string[] = [];
+  if (fixes.relation) {
+    const list = keyColumns
+      .map((column) => `{ name: "${fixes.relation}_${column}", referencedColumn: "${column}" }`)
+      .join(", ");
+    options.push(`List one column for each key column with @RelationColumn([${list}])`);
+  }
+  if (fixes.referencedColumn) {
+    options.push(`name a unique column of ${keyed.name} with @RelationColumn({ referencedColumn })`);
+  }
+  options.push(`give ${keyed.name} a single-column primary key`);
+  const fix = options.length === 1 ? options[0] : `${options.slice(0, -1).join(", ")}, or ${options[options.length - 1]}`;
   problems.add(
     `${at} needs a single-column key on ${keyed.name}, which has the composite primary key (${keyColumns.join(", ")}): ` +
       `a foreign key column cannot reference it. ` +
-      (canNameColumn
-        ? `Name a unique column of ${keyed.name} with @RelationColumn({ referencedColumn }), or give ${keyed.name} a single-column primary key.`
-        : `Give ${keyed.name} a single-column primary key.`),
+      `${fix.charAt(0).toUpperCase()}${fix.slice(1)}.`,
   );
 }
 

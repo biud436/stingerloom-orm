@@ -182,8 +182,9 @@ function relationBlocker(
   const spelled = `(${fk.columns.join(", ")}) → ${target}(${fk.referencedColumns.join(", ")})`;
   if (fk.columns.length !== 1) {
     return (
-      `Composite foreign key ${spelled} is not declared: a relation joins on a ` +
-      "single column. Its columns are kept as plain columns; recreate the constraint in a migration."
+      `Composite foreign key ${spelled} is not declared: introspection does not write a ` +
+      "relation over several columns yet. Its columns are kept as plain columns; declare the relation " +
+      "by hand with a @RelationColumn list, or recreate the constraint in a migration."
     );
   }
   if (fk.referencedSchema) {
