@@ -94,7 +94,10 @@ export function joinedSubclassRow(
 
 interface CachedColumnInfo {
   columns: ColumnMetadata[];
-  /** column DB name → entity propertyKey (only entries where name !== propertyKey) */
+  /**
+   * column DB name → entity propertyKey (entries where name !== propertyKey,
+   * plus each undeclared column of a key over several columns, mapped to itself)
+   */
   remapMap: Map<string, string> | null;
   /** True if any column has a transformer or transform function */
   hasTransformers: boolean;
@@ -198,6 +201,19 @@ function getCachedColumnInfo(entityClass: MyClassConstructor<any>): CachedColumn
       for (const r of o2oRelations) {
         const fk = r.option?.fkProperty;
         if (fk) fkPropertyByRelationProp.set(r.propertyKey, fk);
+      }
+    }
+
+    // A key over several columns keeps each column under its own name,
+    // unless a @Column declares it. The entry also marks the column as one of
+    // the entity's own in a JOINed row, whose other keys with an underscore
+    // are taken for a relation's columns.
+    const declared = new Set(columns.map((col) => col.name));
+    for (const rel of relationColumns) {
+      for (const part of rel.columns ?? []) {
+        if (declared.has(part.name)) continue;
+        if (!remapMap) remapMap = new Map();
+        if (!remapMap.has(part.name)) remapMap.set(part.name, part.name);
       }
     }
 

@@ -2,11 +2,18 @@
 import { ClazzType } from "../utils";
 import { ColumnMetadata } from "../scanner";
 import { TransactionSessionManager } from "../dialects/TransactionSessionManager";
-import sql, { Sql, raw } from "../utils/sqlTag";
+import sql, { Sql, join, raw, type RawValue } from "../utils/sqlTag";
 import { RawQueryBuilderFactory } from "./RawQueryBuilderFactory";
 import { ResultTransformerFactory } from "./ResultTransformerFactory";
 import { QueryResult } from "../types/QueryResult";
-import { RelationMetadataResolver, referencedColumnIn } from "./RelationMetadataResolver";
+import {
+  RelationMetadataResolver,
+  isCompositeJoin,
+  referencedColumnIn,
+  type JoinColumnPair,
+} from "./RelationMetadataResolver";
+import type { JoinColumnRef } from "../decorators/RelationColumn";
+import { compositeKeyOf } from "./entity-manager/CompositeKey";
 import { EntityManagerInternals } from "./EntityManagerInternals";
 import { Conditions } from "./Conditions";
 import {
@@ -260,11 +267,16 @@ export class RelationLoader {
    * bind-parameter cap (see {@link IN_CHUNK_SIZE}) and merges the row sets.
    * One slice — the common case — is one statement, as before.
    */
-  private async queryInChunks(
-    ids: unknown[],
-    run: (chunk: unknown[]) => Promise<QueryResult>,
+  private async queryInChunks<K>(
+    ids: K[],
+    run: (chunk: K[]) => Promise<QueryResult>,
+    /** Parameters each id binds: the columns of its key. */
+    width = 1,
   ): Promise<QueryResult> {
-    const size = IN_CHUNK_SIZE[this.ctx.getDbType() ?? ""] ?? DEFAULT_IN_CHUNK_SIZE;
+    const size = Math.max(
+      1,
+      Math.floor((IN_CHUNK_SIZE[this.ctx.getDbType() ?? ""] ?? DEFAULT_IN_CHUNK_SIZE) / width),
+    );
     if (ids.length <= size) return run(ids);
     const results: any[] = [];
     for (let start = 0; start < ids.length; start += size) {
@@ -407,11 +419,96 @@ export class RelationLoader {
    * {@link rowNumberColumn}, ordered by parent then rank so grouping keeps
    * the relation's order.
    */
-  private pageEachParent(inner: Sql, parentKeyAlias: string, options: RelationQueryOptions): Sql {
+  private pageEachParent(
+    inner: Sql,
+    parentKeyAliases: string | readonly string[],
+    options: RelationQueryOptions,
+  ): Sql {
     const rn = raw(`${this.ctx.wrap(PAGED_ALIAS)}.${this.ctx.wrap(ROW_NUMBER_ALIAS)}`);
     const skip = options.skip ?? 0;
     const upper = options.take !== undefined ? sql` AND ${rn} <= ${skip + options.take}` : sql``;
-    return sql`SELECT * FROM (${inner}) AS ${raw(this.ctx.wrap(PAGED_ALIAS))} WHERE ${rn} > ${skip}${upper} ORDER BY ${raw(`${this.ctx.wrap(PAGED_ALIAS)}.${this.ctx.wrap(parentKeyAlias)}`)}, ${rn}`;
+    const byParent = (typeof parentKeyAliases === "string" ? [parentKeyAliases] : parentKeyAliases)
+      .map((alias) => `${this.ctx.wrap(PAGED_ALIAS)}.${this.ctx.wrap(alias)}`)
+      .join(", ");
+    return sql`SELECT * FROM (${inner}) AS ${raw(this.ctx.wrap(PAGED_ALIAS))} WHERE ${rn} > ${skip}${upper} ORDER BY ${raw(byParent)}, ${rn}`;
+  }
+
+  /**
+   * The key a row is matched by, as the loaders group rows: the value
+   * itself for a single column, one string for several (see
+   * {@link compositeKeyOf}). Undefined when a part is null or undefined.
+   */
+  private static groupKey(values: readonly unknown[]): unknown {
+    if (values.length === 1) return values[0] === null ? undefined : values[0];
+    return compositeKeyOf(values);
+  }
+
+  /**
+   * The rows whose `columns` (wrapped) hold one of `keys`: `column IN (...)`
+   * for a single column, `(c1 = ? AND c2 = ?) OR ...` for several.
+   */
+  private static keyIn(columns: readonly string[], keys: readonly (readonly unknown[])[]): Sql {
+    if (columns.length === 1) return Conditions.in(columns[0], keys.map((key) => key[0]));
+    if (keys.length === 0) return sql`1 = 0`;
+    const branches = keys.map(
+      (key) => sql`(${join(columns.map((column, i) => sql`${raw(column)} = ${key[i] as RawValue}`), " AND ")})`,
+    );
+    return sql`(${join(branches, " OR ")})`;
+  }
+
+  /**
+   * How the rows of a related entity hold a parent's key: the join columns
+   * on the related table and the parent columns they hold, in the same
+   * order. `owner` is the relation that declares the join columns; a
+   * single-column key holds the parent's primary key unless it references
+   * another column, and `fallbackColumn` names it when `owner` is unknown.
+   * Undefined when a referenced column is missing.
+   */
+  private parentLink(
+    parentEntity: ClazzType<any>,
+    parentColumns: readonly ColumnMetadata[],
+    owner: { joinColumn?: string; references?: string; joinColumns?: readonly JoinColumnRef[] } | undefined,
+    fallbackColumn: string,
+  ): { fkColumns: string[]; parentColumns: ColumnMetadata[] } | undefined {
+    if (owner && isCompositeJoin(owner)) {
+      const pairs = this.resolver.resolveJoinColumnPairs(owner, parentEntity);
+      return pairs && {
+        fkColumns: pairs.map((pair) => pair.joinColumn),
+        parentColumns: pairs.map((pair) => pair.referenced),
+      };
+    }
+    const key = referencedColumnIn(parentColumns, owner?.references);
+    return key && { fkColumns: [owner?.joinColumn ?? fallbackColumn], parentColumns: [key] };
+  }
+
+  /** The aliases a batched read selects the join columns under. */
+  private static fkAliases(base: string, fkColumns: readonly string[]): string[] {
+    return fkColumns.length === 1 ? [base] : fkColumns.map((_, i) => `${base}_${i}`);
+  }
+
+  /** A parent's key in `columns`, as {@link groupKey} matches it. */
+  private parentKeyOf(parent: EntityRecord, columns: readonly ColumnMetadata[]): unknown {
+    return RelationLoader.groupKey(columns.map((col) => this.parentIdOf(parent, col)));
+  }
+
+  /**
+   * The distinct keys the parents hold in `columns`, each as its values in
+   * column order. A key with a null part matches no row and is left out.
+   */
+  private collectParentKeys(
+    parents: EntityRecord[],
+    columns: readonly ColumnMetadata[],
+  ): unknown[][] {
+    const seen = new Set<unknown>();
+    const keys: unknown[][] = [];
+    for (const parent of parents) {
+      const values = columns.map((col) => this.parentIdOf(parent, col));
+      const id = RelationLoader.groupKey(values);
+      if (id === undefined || seen.has(id)) continue;
+      seen.add(id);
+      keys.push(values);
+    }
+    return keys;
   }
 
   /** A raw row with the loader's bookkeeping aliases removed, ready to hydrate. */
@@ -573,12 +670,35 @@ export class RelationLoader {
 
     const targets: Array<{
       propertyKey: string;
-      fkKeys: string[];
+      /** For each column of the key, the parent properties it may be read from, in order. */
+      fkKeys: string[][];
       RelatedEntity: ClazzType<any>;
       /** The target column the join column holds, when not the primary key. */
       references?: string;
+      /** For a key over several columns: each join column with the target column it holds. */
+      pairs?: JoinColumnPair[];
     }> = [];
+    // A key over several columns has no shadow property: a parent carries
+    // each column under its @Column property, else under the column name.
+    const compositeTarget = (
+      propertyKey: string,
+      rel: Parameters<RelationMetadataResolver["resolveJoinColumnPairs"]>[0],
+      RelatedEntity: ClazzType<any>,
+    ) => {
+      const pairs = this.resolver.resolveJoinColumnPairs(rel, RelatedEntity);
+      if (!pairs) return;
+      targets.push({
+        propertyKey,
+        fkKeys: pairs.map((pair) => [this.resolver.joinColumnProperty(entity, pair.joinColumn)]),
+        RelatedEntity,
+        pairs,
+      });
+    };
     for (const rel of manyToOne) {
+      if (isCompositeJoin(rel)) {
+        compositeTarget(rel.columnName, rel, rel.getMappingEntity() as ClazzType<any>);
+        continue;
+      }
       const joinColumn = rel.joinColumn ?? rel.columnName;
       // ResultTransformer remaps the FK column onto its shadow property
       // (e.g. author_id -> authorId); a plain @ManyToOne keeps it under
@@ -586,17 +706,21 @@ export class RelationLoader {
       const fkShadow = rel.option?.fkProperty ?? `${rel.columnName}Id`;
       targets.push({
         propertyKey: rel.columnName,
-        fkKeys: [fkShadow, joinColumn],
+        fkKeys: [[fkShadow, joinColumn]],
         RelatedEntity: rel.getMappingEntity() as ClazzType<any>,
         references: rel.references,
       });
     }
     for (const rel of oneToOne) {
       if (!rel.joinColumn) continue;
+      if (isCompositeJoin(rel)) {
+        compositeTarget(rel.propertyKey, rel, rel.getRelatedEntity() as ClazzType<any>);
+        continue;
+      }
       const fkShadow = rel.option?.fkProperty ?? `${rel.propertyKey}Id`;
       targets.push({
         propertyKey: rel.propertyKey,
-        fkKeys: [fkShadow, rel.joinColumn],
+        fkKeys: [[fkShadow, rel.joinColumn]],
         RelatedEntity: rel.getRelatedEntity() as ClazzType<any>,
       });
     }
@@ -607,25 +731,32 @@ export class RelationLoader {
         RelationLoader.optionsOf(tree, propertyKey)?.withDeleted ?? withDeleted;
       const relatedMetadata = this.resolver.resolveEntityMetadata(RelatedEntity);
       if (!relatedMetadata) continue;
-      const relatedPk = referencedColumnIn(relatedMetadata.columns, target.references);
-      if (!relatedPk) continue;
+      // The target columns the join columns hold. Every column of a key over
+      // several columns is part of the target's primary key.
+      const single = target.pairs ? undefined : referencedColumnIn(relatedMetadata.columns, target.references);
+      const relatedKeys = target.pairs ? target.pairs.map((pair) => pair.referenced) : single ? [single] : [];
+      if (relatedKeys.length === 0) continue;
       // A referenced column that is not the key may be left out by the
       // relation's `select`, so it is read again under an alias.
-      const keyAlias = relatedPk.options?.primary ? undefined : "__stg_ref_key";
+      const keyAlias = single && !single.options?.primary ? "__stg_ref_key" : undefined;
 
-      const fkOf = (parent: EntityRecord): unknown => {
-        for (const key of fkKeys) {
-          const value = parent[key];
-          if (value !== undefined && value !== null) return value;
-        }
-        return null;
-      };
+      const fkOf = (parent: EntityRecord): unknown[] =>
+        fkKeys.map((keys) => {
+          for (const key of keys) {
+            const value = parent[key];
+            if (value !== undefined && value !== null) return value;
+          }
+          return null;
+        });
 
-      // 1. Collect the distinct FK values this page references.
-      const fkValues = Array.from(
-        new Set(parents.map(fkOf).filter((v) => v !== null)),
-      );
-      if (fkValues.length === 0) {
+      // 1. Collect the distinct keys this page references.
+      const fkValues = new Map<unknown, unknown[]>();
+      for (const parent of parents) {
+        const values = fkOf(parent);
+        const id = RelationLoader.groupKey(values);
+        if (id !== undefined && !fkValues.has(id)) fkValues.set(id, values);
+      }
+      if (fkValues.size === 0) {
         for (const parent of parents) parent[propertyKey] = null;
         continue;
       }
@@ -633,7 +764,7 @@ export class RelationLoader {
       // 2. One batched query: WHERE pk IN (...) plus the predicates the
       //    eager JOIN puts in its ON clause.
       const relatedTableName = relatedMetadata.name ?? RelatedEntity.name;
-      const executeQuery = (ids: unknown[]) => async (session: TransactionSessionManager) => {
+      const executeQuery = (keys: unknown[][]) => async (session: TransactionSessionManager) => {
         const qb = RawQueryBuilderFactory.create();
         const selectCols = this.relatedColumns(
           RelatedEntity,
@@ -642,10 +773,10 @@ export class RelationLoader {
           tree?.nodes.get(propertyKey),
         ).map((name) => this.ctx.wrap(name));
         if (keyAlias) {
-          selectCols.push(`${this.ctx.wrap(relatedPk.name)} AS ${this.ctx.wrap(keyAlias)}`);
+          selectCols.push(`${this.ctx.wrap(relatedKeys[0].name)} AS ${this.ctx.wrap(keyAlias)}`);
         }
         const whereConditions: Sql[] = [
-          Conditions.in(this.ctx.wrap(relatedPk.name), ids),
+          RelationLoader.keyIn(relatedKeys.map((col) => this.ctx.wrap(col.name)), keys),
         ];
         const deletedAtColumn = this.resolver.getDeletedAtColumn(RelatedEntity);
         if (deletedAtColumn && !relationWithDeleted) {
@@ -674,25 +805,30 @@ export class RelationLoader {
         return queryResult;
       };
 
-      const queryResult = await this.queryInChunks(fkValues, (chunk) =>
-        this.ctx.executeInTransaction(executeQuery(chunk), existingSession),
+      const queryResult = await this.queryInChunks(
+        [...fkValues.values()],
+        (chunk) => this.ctx.executeInTransaction(executeQuery(chunk), existingSession),
+        relatedKeys.length,
       );
 
-      // 3. Index the targets by PK, reading the PK from the raw row so the
+      // 3. Index the targets by key, reading it from the raw row so the
       //    lookup key matches the FK value the parent row carries.
       const relatedByPk = new Map<unknown, unknown>();
       const rows = queryResult.results ?? [];
       if (rows.length > 0) {
         const related = this.hydrateRelated(RelatedEntity, rows, keyAlias ? [keyAlias] : undefined);
         for (let i = 0; i < related.length; i++) {
-          relatedByPk.set(rows[i][keyAlias ?? relatedPk.name], related[i]);
+          const key = keyAlias
+            ? rows[i][keyAlias]
+            : RelationLoader.groupKey(relatedKeys.map((col) => rows[i][col.name]));
+          relatedByPk.set(key, related[i]);
         }
       }
 
       // 4. Assign — a missing, soft-deleted or foreign-tenant target is null.
       for (const parent of parents) {
-        const fk = fkOf(parent);
-        parent[propertyKey] = fk === null ? null : (relatedByPk.get(fk) ?? null);
+        const fk = RelationLoader.groupKey(fkOf(parent));
+        parent[propertyKey] = fk === undefined ? null : (relatedByPk.get(fk) ?? null);
       }
     }
   }
@@ -709,34 +845,39 @@ export class RelationLoader {
    *
    * The FK may be declared via @RelationColumn only (no backing @Column), so
    * it is not guaranteed to be among the selected columns. It is selected
-   * again under `fkAlias` and read from the RAW row — the hydrated entity is
+   * again under `fkAliases` and read from the RAW row — the hydrated entity is
    * keyed by property names, not DB column names.
+   *
+   * A key over several columns lists each of its columns in `fkColumns`,
+   * with one alias each, and `parentKeys` holds each parent's values in the
+   * same order. The groups are keyed by {@link groupKey}.
    */
   private async loadChildrenByFk(
     read: {
       relationName: string;
       RelatedEntity: ClazzType<any>;
       relatedMetadata: { name?: string; columns: ColumnMetadata[] };
-      fkColumn: string;
-      fkAlias: string;
+      fkColumns: readonly string[];
+      fkAliases: readonly string[];
       shape: RelationQueryOptions | undefined;
       withDeleted: boolean | undefined;
       /** The relation's node, whose `select` narrows the columns read. */
       node: RelationTreeNode | undefined;
     },
-    parentIds: unknown[],
+    parentKeys: unknown[][],
     existingSession?: TransactionSessionManager,
   ): Promise<Map<unknown, any[]>> {
-    const { RelatedEntity, relatedMetadata, fkColumn, fkAlias, shape, withDeleted } = read;
+    const { RelatedEntity, relatedMetadata, fkColumns, fkAliases, shape, withDeleted } = read;
     const relatedTableName = relatedMetadata.name ?? RelatedEntity.name;
     const source = this.relatedRowSource(RelatedEntity, relatedMetadata, true, read.node);
+    const wrappedFks = fkColumns.map((column) => this.ctx.wrap(column));
 
-    const executeQuery = (ids: unknown[]) => async (session: TransactionSessionManager) => {
+    const executeQuery = (keys: unknown[][]) => async (session: TransactionSessionManager) => {
       const qb = RawQueryBuilderFactory.create();
       const selectCols = [...source.columns];
-      selectCols.push(
-        `${this.ctx.wrap(fkColumn)} AS ${this.ctx.wrap(fkAlias)}`,
-      );
+      wrappedFks.forEach((column, i) => {
+        selectCols.push(`${column} AS ${this.ctx.wrap(fkAliases[i])}`);
+      });
       const qualify = this.relatedColumnRef(RelatedEntity, true, (col) => this.ctx.wrap(col));
       const order = this.relationOrder(relatedMetadata, shape, qualify);
       const paged = RelationLoader.pagesRows(shape);
@@ -747,15 +888,15 @@ export class RelationLoader {
         selectCols.push(
           this.rowNumberColumn(
             read.relationName,
-            this.ctx.wrap(fkColumn),
+            wrappedFks.join(", "),
             order,
-            relatedKeys.length > 0 ? relatedKeys : [this.ctx.wrap(fkColumn)],
+            relatedKeys.length > 0 ? relatedKeys : wrappedFks,
           ),
         );
       }
 
       const whereConditions: Sql[] = [
-        Conditions.in(this.ctx.wrap(fkColumn), ids),
+        RelationLoader.keyIn(wrappedFks, keys),
         ...this.relationWhere(
           RelatedEntity,
           relatedMetadata,
@@ -786,7 +927,7 @@ export class RelationLoader {
       if (!paged && order.length > 0) qb.orderBy(order);
 
       const resultQuery = paged
-        ? this.pageEachParent(qb.build(), fkAlias, shape!)
+        ? this.pageEachParent(qb.build(), fkAliases, shape!)
         : qb.build();
       const subQueryStart = Date.now();
       this.ctx.beginTrackQuery();
@@ -799,8 +940,10 @@ export class RelationLoader {
       return queryResult;
     };
 
-    const queryResult = await this.queryInChunks(parentIds, (chunk) =>
-      this.ctx.executeInTransaction(executeQuery(chunk), existingSession),
+    const queryResult = await this.queryInChunks(
+      parentKeys,
+      (chunk) => this.ctx.executeInTransaction(executeQuery(chunk), existingSession),
+      fkColumns.length,
     );
 
     const byFk = new Map<unknown, any[]>();
@@ -810,10 +953,10 @@ export class RelationLoader {
     // Hydrate without the bookkeeping aliases. The query has no JOINs, so
     // toEntities() is 1:1 and order-preserving with rows — letting us read
     // each child's FK from the raw row by index.
-    const children = source.toEntities(rows, [fkAlias, ROW_NUMBER_ALIAS]);
+    const children = source.toEntities(rows, [...fkAliases, ROW_NUMBER_ALIAS]);
     for (let i = 0; i < children.length; i++) {
-      const fkValue = rows[i][fkAlias];
-      if (fkValue === undefined || fkValue === null) continue;
+      const fkValue = RelationLoader.groupKey(fkAliases.map((alias) => rows[i][alias]));
+      if (fkValue === undefined) continue;
       let group = byFk.get(fkValue);
       if (!group) {
         group = [];
@@ -862,16 +1005,14 @@ export class RelationLoader {
       const matchingRelation = manyToOneItems.find(
         (m) => m.columnName === rel.mappedBy,
       );
-      // The parent column the children's join column holds.
-      const pk = referencedColumnIn(parentMetadata.columns, matchingRelation?.references);
-      if (!pk) continue;
-      const fkColumn = matchingRelation?.joinColumn ?? rel.mappedBy;
-      const fkAlias = "__stg_o2m_fk";
+      // The children's join columns and the parent columns they hold.
+      const link = this.parentLink(entity, parentMetadata.columns, matchingRelation, rel.mappedBy);
+      if (!link) continue;
       const options = RelationLoader.optionsOf(tree, rel.propertyKey);
       const relationWithDeleted = options?.withDeleted ?? withDeleted;
 
-      // 1. Collect every parent ID (skipping null/undefined)
-      const parentIds = this.collectParentIds(parents, pk);
+      // 1. Collect every parent key (skipping null/undefined)
+      const parentIds = this.collectParentKeys(parents, link.parentColumns);
 
       if (parentIds.length === 0 || options?.take === 0) {
         for (const parent of parents) {
@@ -886,8 +1027,8 @@ export class RelationLoader {
           relationName: rel.propertyKey,
           RelatedEntity,
           relatedMetadata,
-          fkColumn,
-          fkAlias,
+          fkColumns: link.fkColumns,
+          fkAliases: RelationLoader.fkAliases("__stg_o2m_fk", link.fkColumns),
           shape: options,
           withDeleted: relationWithDeleted,
           node: tree?.nodes.get(rel.propertyKey),
@@ -898,8 +1039,8 @@ export class RelationLoader {
 
       // 3. Assign the matching child array to each parent
       for (const parent of parents) {
-        const parentId = this.parentIdOf(parent, pk);
-        parent[rel.propertyKey] = childrenByParentId.get(parentId) ?? [];
+        const parentId = this.parentKeyOf(parent, link.parentColumns);
+        parent[rel.propertyKey] = (parentId !== undefined && childrenByParentId.get(parentId)) || [];
       }
     }
   }
@@ -1142,18 +1283,18 @@ export class RelationLoader {
           (r) => r.propertyKey === rel.inverseSide && r.joinColumn,
         );
 
-        if (!ownerRel?.joinColumn) {
+        const link = ownerRel?.joinColumn
+          ? this.parentLink(entity, parentMetadata.columns, ownerRel, ownerRel.joinColumn)
+          : undefined;
+        if (!link) {
           for (const parent of parents) {
             parent[rel.propertyKey] = null;
           }
           continue;
         }
 
-        const fkColumn = ownerRel.joinColumn;
-        const fkAlias = "__stg_o2o_fk";
-
-        // 1. Collect every parent ID (skipping null/undefined)
-        const parentIds = this.collectParentIds(parents, pk);
+        // 1. Collect every parent key (skipping null/undefined)
+        const parentIds = this.collectParentKeys(parents, link.parentColumns);
 
         if (parentIds.length === 0) {
           for (const parent of parents) {
@@ -1168,8 +1309,8 @@ export class RelationLoader {
             relationName: rel.propertyKey,
             RelatedEntity,
             relatedMetadata,
-            fkColumn,
-            fkAlias,
+            fkColumns: link.fkColumns,
+            fkAliases: RelationLoader.fkAliases("__stg_o2o_fk", link.fkColumns),
             shape: undefined,
             withDeleted:
               RelationLoader.optionsOf(tree, rel.propertyKey)?.withDeleted ?? withDeleted,
@@ -1182,10 +1323,11 @@ export class RelationLoader {
         // 3. Assign the matching related entity to each parent — the last row
         //    read for a parent when the FK is not unique
         for (const parent of parents) {
-          const group = relatedByParentId.get(this.parentIdOf(parent, pk));
+          const parentId = this.parentKeyOf(parent, link.parentColumns);
+          const group = parentId === undefined ? undefined : relatedByParentId.get(parentId);
           parent[rel.propertyKey] = group ? group[group.length - 1] : null;
           if (group && group.length > 1) {
-            this.warnSharedOwner(entity, rel.propertyKey, RelatedEntity, fkColumn);
+            this.warnSharedOwner(entity, rel.propertyKey, RelatedEntity, link.fkColumns.join(", "));
           }
         }
       } else {
