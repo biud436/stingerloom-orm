@@ -66,6 +66,7 @@ import {
 import { DeleteWithoutConditionsError } from "../errors/DeleteWithoutConditionsError";
 import { EntityNotFoundError } from "../errors/EntityNotFoundError";
 import { ComputedColumnMetadata } from "../decorators/ComputedColumn";
+import { relationJoinColumns } from "../decorators/RelationColumn";
 import {
   EntitySubscriber,
   InsertEvent,
@@ -2310,16 +2311,18 @@ export class EntityManager implements BaseEntityManager {
         valid.add(joinColumn);
       }
     }
+    // Every column of a key over several columns: a write reads each one
+    // under its column name when no related instance gives the key.
     if (typeof resolver.resolveManyToOneMetadata === "function") {
       for (const rel of resolver.resolveManyToOneMetadata(entity)) {
         valid.add(rel.columnName);
-        if (rel.joinColumn) valid.add(rel.joinColumn);
+        for (const ref of relationJoinColumns(rel)) valid.add(ref.name);
       }
     }
     if (typeof resolver.resolveOneToOneMetadata === "function") {
       for (const rel of resolver.resolveOneToOneMetadata(entity)) {
         valid.add(rel.propertyKey);
-        if (rel.joinColumn) valid.add(rel.joinColumn);
+        for (const ref of relationJoinColumns(rel)) valid.add(ref.name);
       }
     }
     if (typeof resolver.resolveOneToManyMetadata === "function") {
