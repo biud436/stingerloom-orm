@@ -28,6 +28,7 @@ import {
 import { IdentityMapManager, EntityInstance, ColumnValueMap } from "./IdentityMapManager";
 import type { EntityManager } from "../../EntityManager";
 import type { FlushEventType } from "./BufferPreview";
+import { compositeKeyOf } from "../../entity-manager/CompositeKey";
 
 /**
  * Flush-time collaborators supplied by WriteBuffer after construction —
@@ -82,6 +83,21 @@ function readOwnDataValue(instance: any, propertyKey: string): any {
   const desc = Object.getOwnPropertyDescriptor(instance, propertyKey);
   if (!desc || !("value" in desc)) return undefined;
   return desc.value;
+}
+
+/**
+ * The key a cascade gives one child from its parent, for
+ * {@link CascadeProcessor.saveCascadeChild}.
+ */
+interface CascadeChildKey {
+  /** Whether writing the key onto the child changed it. */
+  changed: boolean;
+  /** Writes the key onto the child's save payload. */
+  assign: (target: ColumnValueMap) => void;
+  /** The key as a flush event's diff states it. */
+  diff: ColumnValueMap;
+  /** The child's relation the key belongs to. */
+  relation?: string;
 }
 
 /**
@@ -165,6 +181,54 @@ export class CascadeProcessor {
   }
 
   /**
+   * Writes a key over several columns onto `child` (see
+   * `oneToManyCompositeKey`), reporting whether any of its properties
+   * changed. Read through own descriptors, as {@link assignFkDetectingChange}
+   * does, so no getter fires.
+   */
+  private assignKeyDetectingChange(child: EntityInstance, key: ColumnValueMap): boolean {
+    let changed = false;
+    for (const [property, value] of Object.entries(key)) {
+      if (readOwnDataValue(child, property) !== value) changed = true;
+      child[property] = value;
+    }
+    return changed;
+  }
+
+  /**
+   * How the children of OneToMany `relation` of `instance` receive its key:
+   * a function that writes the key onto one child and describes the write
+   * for {@link saveCascadeChild}. A key over several columns is written to
+   * each child property that holds one of its columns.
+   */
+  private childKeyAssigner(
+    instance: EntityInstance,
+    entityClass: ClazzType<any>,
+    ChildEntity: ClazzType<any>,
+    mappedBy: string,
+    relation: string,
+  ): (child: EntityInstance) => CascadeChildKey {
+    const parts = this.idMap.oneToManyKeyParts(entityClass, ChildEntity, mappedBy);
+    if (parts) {
+      const key = this.idMap.requireOneToManyCompositeKey(instance, entityClass, parts, relation);
+      return (child) => ({
+        changed: this.assignKeyDetectingChange(child, key),
+        assign: (target) => Object.assign(target, key),
+        diff: key,
+        relation: mappedBy,
+      });
+    }
+    const keys = resolveFkWriteKeys(mappedBy, ChildEntity);
+    const parentPk = this.idMap.requireOneToManyParentKey(instance, entityClass, ChildEntity, mappedBy, relation);
+    return (child) => ({
+      changed: this.assignFkDetectingChange(child, keys, parentPk),
+      assign: (target) => assignFkValue(target, keys, parentPk),
+      diff: { [keys.fkColumn]: parentPk },
+      relation: mappedBy,
+    });
+  }
+
+  /**
    * Save one cascade-reachable child with amplification guards:
    * - tracked + readOnly           → never written
    * - tracked + clean              → skipped entirely (no SQL, no events)
@@ -181,7 +245,7 @@ export class CascadeProcessor {
     ChildEntity: ClazzType<any>,
     child: EntityInstance,
     result: BufferFlushResult,
-    fk?: { keys: FkWriteKeys; parentPk: any; changed: boolean; relation?: string },
+    fk?: CascadeChildKey,
   ): Promise<"skipped" | "updated" | "inserted"> {
     // The child's own foreign keys, except the back-reference the cascade
     // assigns from the parent.
@@ -191,10 +255,10 @@ export class CascadeProcessor {
       if (entry.readOnly) return "skipped";
       const diff = this.idMap.diffTracked(entry);
       if (!diff && !fk?.changed) return "skipped";
-      const eventDiff = diff ?? { [fk!.keys.fkColumn]: fk!.parentPk };
+      const eventDiff = diff ?? fk!.diff;
       await this.flushHooks?.emitFlushEvent("preUpdate", ChildEntity, child, eventDiff);
       const data = this.idMap.extractColumnData(child, entry.columnNames);
-      if (fk) assignFkValue(data, fk.keys, fk.parentPk);
+      if (fk) fk.assign(data);
       const saved = await txEm.save(ChildEntity, data);
       if (saved) {
         for (const col of entry.columnNames) {
@@ -220,7 +284,7 @@ export class CascadeProcessor {
     for (const col of childInfo.columnNames) {
       if (child[col] !== undefined) data[col] = child[col];
     }
-    if (fk) assignFkValue(data, fk.keys, fk.parentPk);
+    if (fk) fk.assign(data);
     // em.save UPDATEs a present auto-increment key, and a caller-chosen key
     // whose row exists; it INSERTs everything else. Asked before the save,
     // which creates the row.
@@ -275,10 +339,7 @@ export class CascadeProcessor {
       if (!Array.isArray(children) || children.length === 0) continue;
 
       const ChildEntity = rel.getRelatedEntity();
-      const fkKeys = resolveFkWriteKeys(rel.mappedBy, ChildEntity);
-      const parentPk = this.idMap.requireOneToManyParentKey(
-        instance, entityClass, ChildEntity, rel.mappedBy, rel.propertyKey,
-      );
+      const childKey = this.childKeyAssigner(instance, entityClass, ChildEntity, rel.mappedBy, rel.propertyKey);
 
       for (const child of children) {
         // A TRACKED child is not skipped on `visited`: the dirty-tracked pass
@@ -290,13 +351,7 @@ export class CascadeProcessor {
         if (seen && !childTracked) continue;
         visited.add(child);
 
-        const fkChanged = this.assignFkDetectingChange(child, fkKeys, parentPk);
-        await this.saveCascadeChild(txEm, ChildEntity, child, result, {
-          keys: fkKeys,
-          parentPk,
-          changed: fkChanged,
-          relation: rel.mappedBy,
-        });
+        await this.saveCascadeChild(txEm, ChildEntity, child, result, childKey(child));
         // Its own relations were cascaded on the first visit.
         if (seen) continue;
 
@@ -452,12 +507,9 @@ export class CascadeProcessor {
 
     // Added children - cascade insert if cascade includes insert
     if (this.options.cascade.persist && hasCascade(snapshot.cascade, "insert")) {
-      const fkKeys = snapshot.mappedBy
-        ? resolveFkWriteKeys(snapshot.mappedBy, snapshot.relatedEntity)
-        : undefined;
-      const parentPk =
+      const childKey =
         snapshot.mappedBy && diff.added.length > 0
-          ? this.idMap.requireOneToManyParentKey(
+          ? this.childKeyAssigner(
               parentEntry.instance,
               parentEntry.entity,
               snapshot.relatedEntity,
@@ -478,15 +530,7 @@ export class CascadeProcessor {
           visited.add(child);
         }
 
-        const fkChanged = fkKeys
-          ? this.assignFkDetectingChange(child, fkKeys, parentPk)
-          : false;
-        await this.saveCascadeChild(
-          txEm, ChildEntity, child, result,
-          fkKeys
-            ? { keys: fkKeys, parentPk, changed: fkChanged, relation: snapshot.mappedBy }
-            : undefined,
-        );
+        await this.saveCascadeChild(txEm, ChildEntity, child, result, childKey?.(child));
       }
     }
 
@@ -701,6 +745,15 @@ export class CascadeProcessor {
       if (!hasCascade(rel.cascade, "delete")) continue;
 
       const ChildEntity = rel.getRelatedEntity();
+      // A key over several columns: the children of each parent the
+      // criteria match, by every column of its key.
+      const parts = this.idMap.oneToManyKeyParts(entityClass, ChildEntity, rel.mappedBy);
+      if (parts) {
+        for (const childCriteria of await this.compositeChildCriteria(txEm, entityClass, parts, criteria)) {
+          await this.collectChildDeletes(txEm, ChildEntity, childCriteria, out, visited);
+        }
+        continue;
+      }
       // The child criteria name the FK by the property the child instances
       // hold it under, so the same criteria both delete the rows and match
       // the tracked children to evict (a hydrated child keeps an
@@ -744,30 +797,7 @@ export class CascadeProcessor {
       }
 
       if (Object.keys(childCriteria).length > 0 && childCriteria[fkColumn] != null) {
-        // Recurse into child's children first
-        const childPkCols = this.idMap.getColumnInfo(ChildEntity).pkColumns;
-        try {
-          const children = await txEm.find(ChildEntity, { where: childCriteria as any });
-          for (const child of children) {
-            const grandChildCriteria: ColumnValueMap = {};
-            for (const pk of childPkCols) grandChildCriteria[pk] = (child as any)[pk];
-            await this.collectCascadeDeletes(txEm, ChildEntity, grandChildCriteria, out, visited);
-          }
-        } catch (err) {
-          // Only swallow "entity not registered" — re-throw others. (The old
-          // message regex also aimed at driver "table not found" errors, but
-          // no MySQL/PostgreSQL/SQLite driver message actually matched it.)
-          if (
-            err instanceof OrmError &&
-            err.code === OrmErrorCode.ENTITY_METADATA_NOT_FOUND
-          ) {
-            // skip recursive cascade for unregistered entities
-          } else {
-            throw err;
-          }
-        }
-
-        out.push({ entity: ChildEntity, criteria: childCriteria });
+        await this.collectChildDeletes(txEm, ChildEntity, childCriteria, out, visited);
       }
     }
 
@@ -793,6 +823,67 @@ export class CascadeProcessor {
         }
       }
     }
+  }
+
+  /**
+   * The children `childCriteria` matches, deleted after their own cascaded
+   * children: each child is recursed into first, then the criteria join
+   * `out`.
+   */
+  private async collectChildDeletes(
+    txEm: EntityManager,
+    ChildEntity: ClazzType<any>,
+    childCriteria: ColumnValueMap,
+    out: DeleteEntry[],
+    visited: Set<string>,
+  ): Promise<void> {
+    const childPkCols = this.idMap.getColumnInfo(ChildEntity).pkColumns;
+    try {
+      const children = await txEm.find(ChildEntity, { where: childCriteria as any });
+      for (const child of children) {
+        const grandChildCriteria: ColumnValueMap = {};
+        for (const pk of childPkCols) grandChildCriteria[pk] = (child as any)[pk];
+        await this.collectCascadeDeletes(txEm, ChildEntity, grandChildCriteria, out, visited);
+      }
+    } catch (err) {
+      // Only swallow "entity not registered" — re-throw others. (The old
+      // message regex also aimed at driver "table not found" errors, but
+      // no MySQL/PostgreSQL/SQLite driver message actually matched it.)
+      if (
+        err instanceof OrmError &&
+        err.code === OrmErrorCode.ENTITY_METADATA_NOT_FOUND
+      ) {
+        // skip recursive cascade for unregistered entities
+      } else {
+        throw err;
+      }
+    }
+
+    out.push({ entity: ChildEntity, criteria: childCriteria });
+  }
+
+  /**
+   * The criteria of the children that hold the key over several columns of
+   * each parent `criteria` matches: one per distinct key, every column
+   * named. A delete by key states the whole key; any other criteria are
+   * matched against the parent rows.
+   */
+  private async compositeChildCriteria(
+    txEm: EntityManager,
+    entityClass: ClazzType<any>,
+    parts: ReadonlyArray<{ childProperty: string; parentProperty: string }>,
+    criteria: ColumnValueMap,
+  ): Promise<ColumnValueMap[]> {
+    const stated = this.idMap.oneToManyCompositeKey(criteria, parts);
+    if (stated) return [stated];
+    const parents = await txEm.find(entityClass, { where: criteria as any, withDeleted: true } as any);
+    const keys = new Map<string, ColumnValueMap>();
+    for (const parent of parents as EntityInstance[]) {
+      const key = this.idMap.oneToManyCompositeKey(parent, parts);
+      const id = key && compositeKeyOf(Object.values(key));
+      if (id !== undefined && !keys.has(id)) keys.set(id, key!);
+    }
+    return [...keys.values()];
   }
 
   /**

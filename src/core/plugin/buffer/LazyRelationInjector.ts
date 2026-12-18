@@ -5,7 +5,7 @@ import { ONE_TO_MANY_TOKEN, OneToManyMetadata } from "../../../decorators/OneToM
 import { ONE_TO_ONE_TOKEN } from "../../../decorators/OneToOne";
 import { MANY_TO_MANY_TOKEN } from "../../../decorators/ManyToMany";
 import { PluginContext } from "../PluginContext";
-import { IdentityMapManager, EntityInstance } from "./IdentityMapManager";
+import { IdentityMapManager, EntityInstance, type ForeignKeyField } from "./IdentityMapManager";
 import { resolveFkColumn } from "./CollectionTracker";
 import { injectLazyProxy, suppressUnhandledRejection } from "../../LazyLoader";
 import type { ManyToOneMetadata } from "../../../decorators/ManyToOne";
@@ -104,6 +104,14 @@ export class LazyRelationInjector {
       // Skip if already loaded or proxied
       if (isRelationOccupied(instance, rel.columnName)) continue;
 
+      const keyFields = this.compositeKeyFields(entityClass, rel.columnName);
+      if (keyFields) {
+        this.injectLazyCompositeToOne(
+          instance, rel.columnName, rel.getMappingEntity() as any as ClazzType<any>, keyFields, hydrateStub,
+        );
+        continue;
+      }
+
       // FK value: a hydrated entity stores an @RelationColumn / snake_case FK
       // under its shadow property (e.g. user_id -> userId), so read the shadow
       // first and fall back to the raw join column for plain @ManyToOne FKs.
@@ -162,6 +170,62 @@ export class LazyRelationInjector {
   }
 
   /**
+   * The foreign key fields of `relation` when its key spans several columns
+   * (see `ForeignKeyField.keyColumns`); undefined for any other relation.
+   */
+  private compositeKeyFields(entityClass: ClazzType<any>, relation: string): ForeignKeyField[] | undefined {
+    const fields = this.idMap
+      .foreignKeyFields(entityClass)
+      .filter((field) => field.relation === relation && field.keyColumns);
+    return fields.length > 0 ? fields : undefined;
+  }
+
+  /**
+   * A lazy to-one relation whose key spans several columns: the target is
+   * looked up by every column, each read from its field's property when the
+   * relation is first accessed. A key with a null part has no target.
+   */
+  private injectLazyCompositeToOne(
+    instance: EntityInstance,
+    relation: string,
+    RelatedEntity: ClazzType<any>,
+    fields: ForeignKeyField[],
+    hydrateStub?: () => Promise<void>,
+  ): void {
+    if (!this.idMap.isRegistered(RelatedEntity)) return;
+    const targetProperties = fields.map((field) => this.idMap.referencedProperty(field));
+    if (targetProperties.some((property) => !property)) return;
+
+    const keyOf = (): Record<string, unknown> | undefined => {
+      const where: Record<string, unknown> = {};
+      for (let i = 0; i < fields.length; i++) {
+        const value = instance[fields[i].property];
+        if (value === undefined || value === null) return undefined;
+        where[targetProperties[i]!] = value;
+      }
+      return where;
+    };
+    // A PK-only stub has no key yet — inject anyway when it can hydrate
+    // itself on first access.
+    if (!keyOf() && !hydrateStub) return;
+
+    const hydrationContext = MetadataContext.capture();
+    injectLazyProxy(instance, relation, async () =>
+      MetadataContext.runCaptured(hydrationContext, async () => {
+        let where = keyOf();
+        if (!where && hydrateStub) {
+          await hydrateStub();
+          where = keyOf();
+        }
+        if (!where) return undefined;
+        const result = await this.ctx.em.findOne(RelatedEntity, { where } as any);
+        if (result) return this.resolveIdentity(RelatedEntity, result);
+        return undefined;
+      }),
+    );
+  }
+
+  /**
    * @OneToMany lazy: access `instance.comments` -> loads Comment[] by FK.
    */
   private injectLazyOneToMany(instance: EntityInstance, entityClass: ClazzType<any>): void {
@@ -173,6 +237,14 @@ export class LazyRelationInjector {
 
       const ChildEntity = rel.getRelatedEntity();
       if (!this.idMap.isRegistered(ChildEntity)) continue;
+
+      // A key over several columns: the children holding every column of it.
+      const parts = this.idMap.oneToManyKeyParts(entityClass, ChildEntity, rel.mappedBy);
+      if (parts) {
+        const key = this.idMap.oneToManyCompositeKey(instance, parts);
+        if (key) this.injectLazyCollectionProxy(instance, rel.propertyKey, ChildEntity, key);
+        continue;
+      }
 
       const fkColumn = resolveFkColumn(rel, ChildEntity);
       const parentPk = this.idMap.oneToManyParentKey(instance, entityClass, ChildEntity, rel.mappedBy);
@@ -200,6 +272,12 @@ export class LazyRelationInjector {
 
       const RelatedEntity = rel.getRelatedEntity();
       if (!this.idMap.isRegistered(RelatedEntity)) continue;
+
+      const keyFields = this.compositeKeyFields(entityClass, rel.propertyKey);
+      if (keyFields) {
+        this.injectLazyCompositeToOne(instance, rel.propertyKey, RelatedEntity, keyFields, hydrateStub);
+        continue;
+      }
 
       if (rel.joinColumn) {
         // Owning side - FK column on this entity

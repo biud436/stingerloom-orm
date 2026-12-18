@@ -16,7 +16,8 @@ import { OrmErrorCode } from "../../../errors/OrmErrorCode";
 import { MetadataContext } from "../../../metadata/MetadataContext";
 import { SchemaQualifiedStrategy, SearchPathStrategy } from "../../TenantQueryStrategy";
 import { InheritanceResolver } from "../../InheritanceResolver";
-import { RelationMetadataResolver, referencedColumnIn } from "../../RelationMetadataResolver";
+import { RelationMetadataResolver, isCompositeJoin, referencedColumnIn } from "../../RelationMetadataResolver";
+import { InvalidQueryError } from "../../../errors/InvalidQueryError";
 import { readLoadedRelationValue } from "./CollectionTracker";
 import { PluginContext } from "../PluginContext";
 import { EntityState } from "./EntityUnitState";
@@ -37,7 +38,8 @@ export type ColumnValueMap = Record<string, any>;
 /**
  * A foreign key the entity's own row holds — the join column of a
  * `@ManyToOne` or an owning `@OneToOne` — as the buffer reads and writes it:
- * through an instance property, like every other column.
+ * through an instance property, like every other column. A key over several
+ * columns is one field per column.
  */
 export interface ForeignKeyField {
   /** The relation property (`author`). */
@@ -45,7 +47,9 @@ export interface ForeignKeyField {
   /**
    * The instance property holding the key: the declared `@Column` on the
    * join column, otherwise `fkProperty`, otherwise `${relation}Id` — the
-   * property reads hydrate the key into.
+   * property reads hydrate the key into. A column of a key over several
+   * columns has no `fkProperty` or `${relation}Id`: it is held under its
+   * column name.
    */
   property: string;
   /** The join column. */
@@ -56,6 +60,8 @@ export interface ForeignKeyField {
   getTarget: () => ClazzType<unknown>;
   /** The related column the key is, when not the primary key. */
   references?: string;
+  /** For a key over several columns: every join column of the relation, in order. */
+  keyColumns?: readonly string[];
 }
 
 /** A foreign key whose target had no key yet when the flush reached the row. */
@@ -306,6 +312,24 @@ export class IdentityMapManager {
       Reflect.getMetadata(COLUMN_TOKEN, entityClass.prototype) ?? [];
     const fields: ForeignKeyField[] = [];
     for (const rel of this.relations.resolveForeignKeyRelations(entityClass)) {
+      if (isCompositeJoin(rel)) {
+        const pairs = this.relations.resolveJoinColumnPairs(rel, rel.getRelatedEntity() as ClazzType<any>);
+        if (!pairs) continue;
+        const keyColumns = pairs.map((pair) => pair.joinColumn);
+        for (const pair of pairs) {
+          const backing = columns.find((c) => c.name === pair.joinColumn);
+          fields.push({
+            relation: rel.propertyKey,
+            property: backing ? (backing.propertyKey ?? backing.name) : pair.joinColumn,
+            column: pair.joinColumn,
+            declared: !!backing,
+            getTarget: rel.getRelatedEntity,
+            references: pair.referenced.name,
+            keyColumns,
+          });
+        }
+        continue;
+      }
       const backing = columns.find((c) => c.name === rel.joinColumn);
       const property = backing
         ? (backing.propertyKey ?? backing.name)
@@ -374,6 +398,13 @@ export class IdentityMapManager {
         continue;
       }
       if (typeof own.value !== "object") {
+        if (field.keyColumns) {
+          const target = field.getTarget() as ClazzType<any>;
+          throw new InvalidQueryError(
+            `Relation "${field.relation}" holds a foreign key over several columns (${field.keyColumns.join(", ")}), so the ${typeof own.value} it received cannot stand for it.`,
+            `Pass the related ${target.name} (an object with its key properties is enough), or null to clear the key.`,
+          );
+        }
         values.set(field.property, own.value);
         continue;
       }
@@ -676,6 +707,65 @@ export class IdentityMapManager {
     const pk: ColumnValueMap = {};
     for (const col of pkColumns) pk[col] = instance[col];
     return pk;
+  }
+
+  /**
+   * For a OneToMany whose rows hold a key of `entityClass` over several
+   * columns: each child property that holds one column of it, with the
+   * parent property whose value it holds. Undefined for any other OneToMany.
+   */
+  oneToManyKeyParts(
+    entityClass: ClazzType<any>,
+    ChildEntity: ClazzType<any>,
+    mappedBy: string,
+  ): Array<{ childProperty: string; parentProperty: string }> | undefined {
+    const owner = this.relations
+      .resolveManyToOneMetadata(ChildEntity)
+      .find((m) => m.columnName === mappedBy);
+    if (!owner || !isCompositeJoin(owner)) return undefined;
+    return this.relations.resolveJoinColumnPairs(owner, entityClass)?.map((pair) => ({
+      childProperty: this.relations.joinColumnProperty(ChildEntity, pair.joinColumn),
+      parentProperty: pair.referenced.propertyKey ?? pair.referenced.name,
+    }));
+  }
+
+  /**
+   * The values of `instance` the rows of its OneToMany hold, by the child
+   * property holding each (see {@link oneToManyKeyParts}). Undefined when a
+   * part is missing, so no child can reference the parent yet.
+   */
+  oneToManyCompositeKey(
+    instance: EntityInstance,
+    parts: ReadonlyArray<{ childProperty: string; parentProperty: string }>,
+  ): ColumnValueMap | undefined {
+    const key: ColumnValueMap = {};
+    for (const { childProperty, parentProperty } of parts) {
+      const value = instance[parentProperty];
+      if (value === undefined || value === null) return undefined;
+      key[childProperty] = value;
+    }
+    return key;
+  }
+
+  /**
+   * {@link oneToManyCompositeKey} for a write that assigns it to child rows:
+   * a parent without one of the values would give every child a NULL key
+   * column, so that is refused.
+   */
+  requireOneToManyCompositeKey(
+    instance: EntityInstance,
+    entityClass: ClazzType<any>,
+    parts: ReadonlyArray<{ childProperty: string; parentProperty: string }>,
+    relation: string,
+  ): ColumnValueMap {
+    const key = this.oneToManyCompositeKey(instance, parts);
+    if (key) return key;
+    const missing = parts.find(({ parentProperty }) => instance[parentProperty] == null)!.parentProperty;
+    throw new OrmError(
+      OrmErrorCode.INVALID_QUERY,
+      `Cannot cascade ${entityClass.name}.${relation}: its rows reference ${entityClass.name}.${missing}, which the ${entityClass.name} being flushed does not state.`,
+      `Set "${missing}" on the ${entityClass.name}.`,
+    );
   }
 
   /**
