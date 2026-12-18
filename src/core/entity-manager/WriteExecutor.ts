@@ -32,6 +32,7 @@ import {
 import { EntityManagerInternals } from "../EntityManagerInternals";
 import {
   RelationMetadataResolver,
+  isCompositeJoin,
   type ForeignKeyRelation,
 } from "../RelationMetadataResolver";
 import { CascadeHandler } from "../CascadeHandler";
@@ -138,18 +139,32 @@ interface SetEntry {
 }
 
 /**
- * A relation's FK appended to a multi-row INSERT's column list, paired with
- * the relation needed to resolve each row's value.
+ * A relation's FK column appended to a multi-row INSERT's column list, paired
+ * with the relation needed to resolve each row's value. A key over several
+ * columns has one binding per column.
  */
 interface FkColumnBinding {
   joinColumn: string;
   relMeta: ForeignKeyRelation;
+  /** Position of `joinColumn` in the relation's key (see {@link fkParts}). */
+  part: number;
   /**
    * Position of the join column among the declared columns when a `@Column`
    * declares it: a row that leaves that column unset takes the key the
    * relation states. Absent for a join column named after the declared ones.
    */
   declaredAt?: number;
+}
+
+/**
+ * Each column of a relation's foreign key with its position in the key: one
+ * entry for a single-column key, one per column for a key over several
+ * columns. The write paths bind a relation's key column by column through
+ * these, and {@link WriteExecutor.resolveFkValue} takes the position.
+ */
+function fkParts(rel: ForeignKeyRelation): { joinColumn: string; part: number }[] {
+  if (!rel.joinColumns?.length) return [{ joinColumn: rel.joinColumn, part: 0 }];
+  return rel.joinColumns.map((ref, part) => ({ joinColumn: ref.name, part }));
 }
 
 /**
@@ -995,19 +1010,20 @@ export class WriteExecutor {
     const { insertableColumns, columns, values } = plan;
 
     for (const rel of this.resolver.resolveForeignKeyRelations(entity)) {
-      const existingIdx = insertableColumns.findIndex(
-        (col: ColumnMetadata) => col.name === rel.joinColumn,
-      );
+      for (const { joinColumn, part } of fkParts(rel)) {
+        const existingIdx = insertableColumns.findIndex(
+          (col: ColumnMetadata) => col.name === joinColumn,
+        );
 
-      const fkValue = this.resolveFkValue(rel, itemFields);
+        const fkValue = this.resolveFkValue(rel, itemFields, part);
+        if (fkValue === undefined) continue;
 
-      if (fkValue !== undefined) {
         if (existingIdx >= 0) {
           values[existingIdx] = bindParam(fkValue);
         } else {
-          columns.push(raw(this.ctx.wrap(rel.joinColumn)));
+          columns.push(raw(this.ctx.wrap(joinColumn)));
           values.push(bindParam(fkValue));
-          plan.appended.push(rel.joinColumn);
+          plan.appended.push(joinColumn);
         }
       }
     }
@@ -1333,19 +1349,21 @@ export class WriteExecutor {
     // The FK of each @ManyToOne / owning @OneToOne the item states. A
     // relation the item leaves out keeps its stored key; `null` clears it.
     for (const rel of this.resolver.resolveForeignKeyRelations(entity)) {
-      const fkValue = this.resolveFkValue(rel, itemFields);
-      if (fkValue === undefined) continue;
+      for (const { joinColumn, part } of fkParts(rel)) {
+        const fkValue = this.resolveFkValue(rel, itemFields, part);
+        if (fkValue === undefined) continue;
 
-      const assignment = { column: rel.joinColumn, value: fkValue };
-      if (updatedColumnNames.has(rel.joinColumn)) {
-        const existingIdx = updatableColumns.findIndex(
-          (col: ColumnMetadata) => col.name === rel.joinColumn,
-        );
-        assignments[existingIdx] = assignment;
-      } else {
-        assignments.push(assignment);
-        appended.push(rel.joinColumn);
-        updatedColumnNames.add(rel.joinColumn);
+        const assignment = { column: joinColumn, value: fkValue };
+        if (updatedColumnNames.has(joinColumn)) {
+          const existingIdx = updatableColumns.findIndex(
+            (col: ColumnMetadata) => col.name === joinColumn,
+          );
+          assignments[existingIdx] = assignment;
+        } else {
+          assignments.push(assignment);
+          appended.push(joinColumn);
+          updatedColumnNames.add(joinColumn);
+        }
       }
     }
 
@@ -1806,7 +1824,9 @@ export class WriteExecutor {
     // the key and the version in the WHERE clause.
     const columnCount =
       metadata.columns.length +
-      this.resolver.resolveForeignKeyRelations(entity).length;
+      this.resolver
+        .resolveForeignKeyRelations(entity)
+        .reduce((count, rel) => count + fkParts(rel).length, 0);
     const rowsPerStatement = Math.max(
       1,
       Math.min(
@@ -2129,15 +2149,17 @@ export class WriteExecutor {
   ): FkColumnBinding[] {
     const fkColumns: FkColumnBinding[] = [];
     for (const rel of this.resolver.resolveForeignKeyRelations(entity)) {
-      const declaredAt = insertableColumns.findIndex(
-        (col) => col.name === rel.joinColumn,
-      );
-      if (declaredAt >= 0) {
-        fkColumns.push({ joinColumn: rel.joinColumn, relMeta: rel, declaredAt });
-        continue;
+      for (const { joinColumn, part } of fkParts(rel)) {
+        const declaredAt = insertableColumns.findIndex(
+          (col) => col.name === joinColumn,
+        );
+        if (declaredAt >= 0) {
+          fkColumns.push({ joinColumn, relMeta: rel, part, declaredAt });
+          continue;
+        }
+        columns.push(raw(this.ctx.wrap(joinColumn)));
+        fkColumns.push({ joinColumn, relMeta: rel, part });
       }
-      columns.push(raw(this.ctx.wrap(rel.joinColumn)));
-      fkColumns.push({ joinColumn: rel.joinColumn, relMeta: rel });
     }
     return fkColumns;
   }
@@ -2203,14 +2225,21 @@ export class WriteExecutor {
    * `{ author: 7 }` as nothing to write. Failing that, the `${property}Id`
    * shadow (or an explicit `option.fkProperty`) is the fallback, mirroring
    * `collectFkPropertyMappings` on reads; a `null` there clears the key too.
+   *
+   * `part` picks the column of a key over several columns (see
+   * {@link fkParts}); {@link compositeFkValue} resolves those.
    */
   private resolveFkValue(
     rel: ForeignKeyRelation,
     itemFields: EntityFields,
+    part = 0,
   ): unknown {
     const relatedValue = itemFields[rel.propertyKey];
 
     if (relatedValue === null) return null;
+    if (isCompositeJoin(rel)) {
+      return this.compositeFkValue(rel, itemFields, relatedValue, part);
+    }
 
     if (relatedValue !== undefined) {
       if (typeof relatedValue === "object") {
@@ -2231,6 +2260,53 @@ export class WriteExecutor {
     }
 
     return this.shadowFkValue(rel, itemFields);
+  }
+
+  /**
+   * Column `part` of a key over several columns, for a relation the item
+   * does not state as `null`. A related instance contributes the value of
+   * the column that part references. It gives every key column or none: an
+   * instance with only part of its key would leave a partial key, which a
+   * foreign key with a NULL column does not check, so it is refused. A bare
+   * value cannot stand for several columns and is refused too.
+   *
+   * Failing a related instance with its key, the item's value under the
+   * column's own name is the fallback. It stands in for the `${property}Id`
+   * shadow of a single-column key: a cascade writes the parent's key there,
+   * as it writes the shadow. A column the entity declares with `@Column` is
+   * written through that property like any other column.
+   */
+  private compositeFkValue(
+    rel: ForeignKeyRelation,
+    itemFields: EntityFields,
+    relatedValue: unknown,
+    part: number,
+  ): unknown {
+    const ownValue = itemFields[rel.joinColumns[part].name];
+    if (relatedValue === undefined) return ownValue;
+    const RelatedEntity = rel.getRelatedEntity();
+    const columns = rel.joinColumns.map((ref) => ref.name).join(", ");
+    if (typeof relatedValue !== "object") {
+      throw new InvalidQueryError(
+        `Relation "${rel.propertyKey}" holds a foreign key over several columns (${columns}), so the ${typeof relatedValue} it received cannot stand for it.`,
+        `Pass the related ${RelatedEntity.name} (an object with its key properties is enough), or null to clear the key.`,
+      );
+    }
+    const pairs = this.resolver.resolveJoinColumnPairs(rel, RelatedEntity) ?? [];
+    const related = fieldsOf(relatedValue);
+    const keys = pairs.map((pair) => related[this.ctx.propKey(pair.referenced)]);
+    const given = keys.filter((key) => key !== undefined && key !== null).length;
+    if (given === 0) return ownValue;
+    if (given < keys.length) {
+      const missing = pairs
+        .filter((_, i) => keys[i] === undefined || keys[i] === null)
+        .map((pair) => `"${this.ctx.propKey(pair.referenced)}"`);
+      throw new InvalidQueryError(
+        `Relation "${rel.propertyKey}" holds a foreign key over several columns (${columns}), but the related ${RelatedEntity.name} gives no value for ${missing.join(", ")}.`,
+        "A foreign key with a NULL column is not checked, so a partial key would be stored as it is. Set every key property of the related entity, or pass null to clear the key.",
+      );
+    }
+    return keys[part];
   }
 
   /** The `${property}Id` (or configured `fkProperty`) value of a relation. */
@@ -2286,13 +2362,13 @@ export class WriteExecutor {
     );
     for (const fk of fkColumns) {
       if (fk.declaredAt === undefined) {
-        const fkValue = this.resolveFkValue(fk.relMeta, itemFields);
+        const fkValue = this.resolveFkValue(fk.relMeta, itemFields, fk.part);
         rowValues.push(fkValue === undefined ? null : bindParam(fkValue));
         continue;
       }
       const column = insertableColumns[fk.declaredAt];
       if (itemFields[this.ctx.propKey(column)] !== undefined) continue;
-      const fkValue = this.resolveFkValue(fk.relMeta, itemFields);
+      const fkValue = this.resolveFkValue(fk.relMeta, itemFields, fk.part);
       if (fkValue === undefined) continue;
       rowValues[fk.declaredAt] = bindParam(
         this.ctx.applyWriteTransform(column, fkValue, site),
@@ -2787,8 +2863,10 @@ export class WriteExecutor {
     return this.resolver
       .resolveForeignKeyRelations(entity)
       .some((rel) =>
-        items.some(
-          (item) => this.resolveFkValue(rel, fieldsOf(item)) !== undefined,
+        items.some((item) =>
+          fkParts(rel).some(
+            ({ part }) => this.resolveFkValue(rel, fieldsOf(item), part) !== undefined,
+          ),
         ),
       );
   }
@@ -3078,6 +3156,13 @@ export class WriteExecutor {
     const relation = this.resolver
       .resolveForeignKeyRelations(entity)
       .find((rel) => rel.propertyKey === property);
+    if (relation && isCompositeJoin(relation)) {
+      const columns = relation.joinColumns.map((ref) => ref.name).join(", ");
+      throw new OrmError(
+        OrmErrorCode.INVALID_QUERY,
+        `${site}: '${entity.name}.${property}' holds a foreign key over several columns (${columns}), which one selected expression cannot fill. Declare a @Column for each of them and list those.`,
+      );
+    }
     if (relation) return relation.joinColumn;
     throw new OrmError(
       OrmErrorCode.INVALID_QUERY,
@@ -5100,7 +5185,7 @@ export class WriteExecutor {
     isInsertable: (col: ColumnMetadata) => boolean,
     tenantColumnName: string | null,
     statedByCaller: (col: ColumnMetadata) => boolean,
-    statesFk: (rel: ForeignKeyRelation) => boolean,
+    statesFk: (rel: ForeignKeyRelation, part: number) => boolean,
   ): UpsertPlan | null {
     const pkColumns = metadata.columns
       .filter((col: ColumnMetadata) => col.options?.primary)
@@ -5124,9 +5209,11 @@ export class WriteExecutor {
     const fkColumns: FkColumnBinding[] = this.resolver
       .resolveForeignKeyRelations(entity)
       .flatMap((rel) =>
-        !insertableNames.has(rel.joinColumn) && statesFk(rel)
-          ? [{ joinColumn: rel.joinColumn, relMeta: rel }]
-          : [],
+        fkParts(rel).flatMap(({ joinColumn, part }) =>
+          !insertableNames.has(joinColumn) && statesFk(rel, part)
+            ? [{ joinColumn, relMeta: rel, part }]
+            : [],
+        ),
       );
     if (insertableColumns.length === 0 && fkColumns.length === 0) {
       return null;
@@ -5239,12 +5326,14 @@ export class WriteExecutor {
   ): Partial<T>[] {
     const declaredFks = this.resolver
       .resolveForeignKeyRelations(entity)
-      .flatMap((rel) => {
-        const column = metadata.columns.find(
-          (col: ColumnMetadata) => col.name === rel.joinColumn,
-        );
-        return column ? [{ rel, key: this.ctx.propKey(column) }] : [];
-      });
+      .flatMap((rel) =>
+        fkParts(rel).flatMap(({ joinColumn, part }) => {
+          const column = metadata.columns.find(
+            (col: ColumnMetadata) => col.name === joinColumn,
+          );
+          return column ? [{ rel, part, key: this.ctx.propKey(column) }] : [];
+        }),
+      );
     const rows = items.map((item) => {
       const source = fieldsOf(item);
       const row: EntityFields = { ...source };
@@ -5254,9 +5343,9 @@ export class WriteExecutor {
           row[key] = source[key];
         }
       }
-      for (const { rel, key } of declaredFks) {
+      for (const { rel, part, key } of declaredFks) {
         if (row[key] !== undefined) continue;
-        const fkValue = this.resolveFkValue(rel, row);
+        const fkValue = this.resolveFkValue(rel, row, part);
         if (fkValue !== undefined) row[key] = fkValue;
       }
       return row as Partial<T>;
@@ -5320,7 +5409,7 @@ export class WriteExecutor {
       )
       .concat(
         plan.fkColumns.map(
-          (fk) => this.resolveFkValue(fk.relMeta, rowFields) ?? null,
+          (fk) => this.resolveFkValue(fk.relMeta, rowFields, fk.part) ?? null,
         ),
       );
     const { discriminator } = plan;
@@ -5357,7 +5446,7 @@ export class WriteExecutor {
         );
         if (column) return (fields) => fields[this.ctx.propKey(column)];
         const fk = plan.fkColumns.find((binding) => binding.joinColumn === name);
-        if (fk) return (fields) => this.resolveFkValue(fk.relMeta, fields);
+        if (fk) return (fields) => this.resolveFkValue(fk.relMeta, fields, fk.part);
         return undefined;
       },
     );
@@ -5598,7 +5687,7 @@ export class WriteExecutor {
       (col) => this.statesUpsertValue(col, row),
       guards.tenant?.columnName ?? null,
       (col) => this.statesUpsertValue(col, data),
-      (rel) => this.resolveFkValue(rel, fieldsOf(row)) !== undefined,
+      (rel, part) => this.resolveFkValue(rel, fieldsOf(row), part) !== undefined,
     );
     if (!plan) {
       return { affected: 0 };
@@ -5658,7 +5747,7 @@ export class WriteExecutor {
       (col) => this.statesUpsertValue(col, row),
       null,
       (col) => this.statesUpsertValue(col, data),
-      (rel) => this.resolveFkValue(rel, fieldsOf(row)) !== undefined,
+      (rel, part) => this.resolveFkValue(rel, fieldsOf(row), part) !== undefined,
     );
     if (!plan) {
       return { affected: 0 };
@@ -5728,7 +5817,8 @@ export class WriteExecutor {
           (col) => this.statesUpsertValue(col, group.seeded[0]),
           guards.tenant?.columnName ?? null,
           (col) => this.statesUpsertValue(col, group.items[0]),
-          (rel) => this.resolveFkValue(rel, fieldsOf(group.seeded[0])) !== undefined,
+          (rel, part) =>
+            this.resolveFkValue(rel, fieldsOf(group.seeded[0]), part) !== undefined,
         );
         if (!plan) return [];
         this.warnIfConflictTargetIgnored(entity, metadata, plan, "batchUpsert");
@@ -5795,7 +5885,11 @@ export class WriteExecutor {
           (col: ColumnMetadata) =>
             `${this.statesUpsertValue(col, row) ? 1 : 0}${this.statesUpsertValue(col, item) ? 1 : 0}`,
         ),
-        ...relations.map((rel) => (this.resolveFkValue(rel, fieldsOf(row)) !== undefined ? "1" : "0")),
+        ...relations.flatMap((rel) =>
+          fkParts(rel).map(({ part }) =>
+            this.resolveFkValue(rel, fieldsOf(row), part) !== undefined ? "1" : "0",
+          ),
+        ),
       ].join("");
       let group = groups.get(shape);
       if (!group) {
