@@ -3,6 +3,7 @@ import sql, { Sql, raw } from "../utils/sqlTag";
 import { ClazzType } from "../utils";
 import { InheritanceResolver } from "./InheritanceResolver";
 import { RelationMetadataResolver } from "./RelationMetadataResolver";
+import { relationJoinColumns } from "../decorators/RelationColumn";
 import { collectTableComputedColumns, declaredComputedColumns } from "./generators/entityColumns";
 
 /** Alias the JOINED-child derived table is read under. */
@@ -46,11 +47,8 @@ export function joinedRootColumns(
   for (const col of rootMeta?.columns ?? []) {
     if (!col.options?.primary) columns.add(col.name);
   }
-  for (const rel of resolver.resolveManyToOneMetadata(root)) {
-    if (rel.joinColumn) columns.add(rel.joinColumn);
-  }
-  for (const rel of resolver.resolveOneToOneMetadata(root)) {
-    if (rel.joinColumn) columns.add(rel.joinColumn);
+  for (const rel of [...resolver.resolveManyToOneMetadata(root), ...resolver.resolveOneToOneMetadata(root)]) {
+    for (const ref of relationJoinColumns(rel)) columns.add(ref.name);
   }
   for (const computed of declaredComputedColumns(root)) {
     columns.add(computed.name);
@@ -74,8 +72,8 @@ export function joinedChildJoinColumns(
     ...resolver.resolveManyToOneMetadata(child),
     ...resolver.resolveOneToOneMetadata(child),
   ]) {
-    if (rel.joinColumn && !rootColumns.has(rel.joinColumn)) {
-      columns.add(rel.joinColumn);
+    for (const ref of relationJoinColumns(rel)) {
+      if (!rootColumns.has(ref.name)) columns.add(ref.name);
     }
   }
   return columns;
@@ -111,11 +109,8 @@ export function buildJoinedChildSelect(
   // root.
   const childColumns = new Set<string>();
   for (const col of childMeta.columns) childColumns.add(col.name);
-  for (const rel of resolver.resolveManyToOneMetadata(child)) {
-    if (rel.joinColumn) childColumns.add(rel.joinColumn);
-  }
-  for (const rel of resolver.resolveOneToOneMetadata(child)) {
-    if (rel.joinColumn) childColumns.add(rel.joinColumn);
+  for (const rel of [...resolver.resolveManyToOneMetadata(child), ...resolver.resolveOneToOneMetadata(child)]) {
+    for (const ref of relationJoinColumns(rel)) childColumns.add(ref.name);
   }
   for (const computed of declaredComputedColumns(child)) {
     childColumns.add(computed.name);

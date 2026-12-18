@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { ClazzType } from "../utils/types";
 import { InvalidQueryError } from "../errors";
-import type { RelationMetadataResolver } from "./RelationMetadataResolver";
+import { isCompositeJoin, type RelationMetadataResolver } from "./RelationMetadataResolver";
 import { collectRelationNames, relationEntryOf } from "./RelationNameValidator";
 import { declaredComputedColumns } from "./generators/entityColumns";
 
@@ -195,7 +195,7 @@ export function validateRelationCounts(
     }
 
     const keys = (metadata?.columns ?? []).filter((col) => col.options?.primary);
-    if (keys.length > 1) {
+    if (keys.length > 1 && !(entry.kind === "OneToMany" && countsByEveryKeyColumn(entity, spec.relation, resolver))) {
       throw new InvalidQueryError(
         `${entryName(path, spec.property)} counts "${spec.relation}" per "${entity.name}", whose primary key has ${keys.length} columns; ` +
           "counts are matched to each entity by a single-column key.",
@@ -203,6 +203,23 @@ export function validateRelationCounts(
       );
     }
   }
+}
+
+/**
+ * Whether the rows of OneToMany `relation` hold a key of `entity` over
+ * several columns: a count is then matched to each entity by every column
+ * of that key.
+ */
+function countsByEveryKeyColumn(
+  entity: ClazzType<any>,
+  relation: string,
+  resolver: RelationMetadataResolver,
+): boolean {
+  const o2m = resolver.resolveOneToManyMetadata(entity).find((rel) => rel.propertyKey === relation);
+  const owner = o2m && resolver
+    .resolveManyToOneMetadata(o2m.getRelatedEntity())
+    .find((m) => m.columnName === o2m.mappedBy);
+  return !!owner && isCompositeJoin(owner) && !!resolver.resolveJoinColumnPairs(owner, entity);
 }
 
 /**

@@ -1432,33 +1432,53 @@ export class RelationLoader {
     if (!primary) return;
 
     for (const spec of counts) {
-      // A OneToMany is counted by the parent column its rows reference.
+      // A OneToMany is counted by the parent columns its rows reference.
       const o2m = this.resolver
         .resolveOneToManyMetadata(entity)
         .find((rel) => rel.propertyKey === spec.relation);
-      const pk = (o2m && this.resolver.resolveOneToManyParentKey(entity, o2m)) || primary;
-      const parentIds = this.collectParentIds(parents, pk);
+      const pairs = o2m && this.compositeOwnerPairs(entity, o2m);
+      const parentColumns = pairs
+        ? pairs.map((pair) => pair.referenced)
+        : [(o2m && this.resolver.resolveOneToManyParentKey(entity, o2m)) || primary];
+      const parentKeys = this.collectParentKeys(parents, parentColumns);
       const byParent =
-        parentIds.length > 0
-          ? await this.countRelated(entity, spec, parentIds, existingSession, withDeleted)
+        parentKeys.length > 0
+          ? await this.countRelated(entity, spec, parentKeys, existingSession, withDeleted)
           : new Map<string, number>();
       for (const parent of parents) {
-        const id = this.parentIdOf(parent, pk);
-        parent[spec.property] =
-          id === undefined || id === null ? 0 : (byParent.get(String(id)) ?? 0);
+        const key = RelationLoader.countKey(parentColumns.map((col) => this.parentIdOf(parent, col)));
+        parent[spec.property] = key === undefined ? 0 : (byParent.get(key) ?? 0);
       }
     }
   }
 
   /**
-   * Counts the related rows of `spec.relation` per parent key, keyed by the
-   * key's string form — a driver may hand the grouped key back as a string
-   * (a PostgreSQL bigint) where the hydrated parent holds a number.
+   * For a OneToMany whose rows hold a key over several columns: each of the
+   * join columns with the column of `entity` it holds. Undefined otherwise.
    */
+  private compositeOwnerPairs(entity: ClazzType<any>, o2m: OneToManyMetadata<any>): JoinColumnPair[] | undefined {
+    const owner = this.resolver
+      .resolveManyToOneMetadata(o2m.getRelatedEntity())
+      .find((m) => m.columnName === o2m.mappedBy);
+    return owner && isCompositeJoin(owner) ? this.resolver.resolveJoinColumnPairs(owner, entity) : undefined;
+  }
+
+  /**
+   * The string form a count is matched to its parent by: a driver may hand
+   * the grouped key back as a string (a PostgreSQL bigint) where the
+   * hydrated parent holds a number. Undefined when a part is null.
+   */
+  private static countKey(values: readonly unknown[]): string | undefined {
+    if (values.some((value) => value === undefined || value === null)) return undefined;
+    if (values.length === 1) return String(values[0]);
+    return compositeKeyOf(values.map((value) => String(value)));
+  }
+
+  /** Counts the related rows of `spec.relation` per parent key, keyed by {@link countKey}. */
   private async countRelated(
     entity: ClazzType<any>,
     spec: RelationCountSpec,
-    parentIds: unknown[],
+    parentKeys: unknown[][],
     existingSession: TransactionSessionManager | undefined,
     withDeleted: boolean | undefined,
   ): Promise<Map<string, number>> {
@@ -1466,20 +1486,23 @@ export class RelationLoader {
     const byParent = new Map<string, number>();
     if (!statement) return byParent;
 
-    const queryResult = await this.queryInChunks(parentIds, (chunk) =>
-      this.ctx.executeInTransaction(async (session) => {
-        const query = statement.build(chunk);
-        const start = Date.now();
-        this.ctx.beginTrackQuery();
-        const result = (await session.query(query)) as QueryResult;
-        this.ctx.trackQuery(statement.table, query.text ?? String(query), Date.now() - start);
-        return result;
-      }, existingSession),
+    const queryResult = await this.queryInChunks(
+      parentKeys,
+      (chunk) =>
+        this.ctx.executeInTransaction(async (session) => {
+          const query = statement.build(chunk);
+          const start = Date.now();
+          this.ctx.beginTrackQuery();
+          const result = (await session.query(query)) as QueryResult;
+          this.ctx.trackQuery(statement.table, query.text ?? String(query), Date.now() - start);
+          return result;
+        }, existingSession),
+      statement.keyAliases.length,
     );
     for (const row of queryResult.results ?? []) {
-      const key = row[COUNT_KEY_ALIAS];
-      if (key === undefined || key === null) continue;
-      byParent.set(String(key), Number(row[COUNT_ALIAS]));
+      const key = RelationLoader.countKey(statement.keyAliases.map((alias) => row[alias]));
+      if (key === undefined) continue;
+      byParent.set(key, Number(row[COUNT_ALIAS]));
     }
     return byParent;
   }
@@ -1496,7 +1519,7 @@ export class RelationLoader {
     entity: ClazzType<any>,
     spec: RelationCountSpec,
     withDeleted: boolean | undefined,
-  ): { table: string; build: (ids: unknown[]) => Sql } | undefined {
+  ): { table: string; keyAliases: string[]; build: (keys: unknown[][]) => Sql } | undefined {
     const options: RelationQueryOptions | undefined =
       spec.where !== undefined ? { where: spec.where } : undefined;
     const countWithDeleted = spec.withDeleted ?? withDeleted;
@@ -1512,7 +1535,11 @@ export class RelationLoader {
       const owner = this.resolver
         .resolveManyToOneMetadata(RelatedEntity)
         .find((m) => m.columnName === o2m.mappedBy);
-      const fk = this.ctx.wrap(owner?.joinColumn ?? o2m.mappedBy);
+      const pairs = this.compositeOwnerPairs(entity, o2m);
+      const fks = (pairs ? pairs.map((pair) => pair.joinColumn) : [owner?.joinColumn ?? o2m.mappedBy]).map(
+        (column) => this.ctx.wrap(column),
+      );
+      const keyAliases = RelationLoader.fkAliases(COUNT_KEY_ALIAS, fks);
       // Subclass tables are read only for a where that may name their columns.
       const subclasses = options !== undefined;
       const source = this.relatedRowSource(RelatedEntity, relatedMetadata, subclasses);
@@ -1521,9 +1548,10 @@ export class RelationLoader {
 
       return {
         table,
-        build: (ids) => {
+        keyAliases,
+        build: (keys) => {
           const where: Sql[] = [
-            Conditions.in(fk, ids),
+            RelationLoader.keyIn(fks, keys),
             ...this.relationWhere(RelatedEntity, relatedMetadata, options, countWithDeleted, source.qualifier, qualify),
           ];
           const deletedAt = this.resolver.getDeletedAtColumn(RelatedEntity);
@@ -1533,10 +1561,10 @@ export class RelationLoader {
           const tenant = this.ctx.buildTenantWhereClause(RelatedEntity);
           if (tenant) where.push(tenant);
           return RawQueryBuilderFactory.create()
-            .select([`${fk} AS ${this.ctx.wrap(COUNT_KEY_ALIAS)}`, count])
+            .select([...fks.map((fk, i) => `${fk} AS ${this.ctx.wrap(keyAliases[i])}`), count])
             .from(source.from, source.alias)
             .where(where)
-            .groupBy([fk])
+            .groupBy(fks)
             .build();
         },
       };
@@ -1566,9 +1594,10 @@ export class RelationLoader {
 
     return {
       table,
-      build: (ids) => {
+      keyAliases: [COUNT_KEY_ALIAS],
+      build: (keys) => {
         const where: Sql[] = [
-          Conditions.in(parentKey, ids),
+          Conditions.in(parentKey, keys.map((key) => key[0])),
           ...this.relationWhere(RelatedEntity, relatedMetadata, options, countWithDeleted, table, qualify),
         ];
         const deletedAt = this.resolver.getDeletedAtColumn(RelatedEntity);

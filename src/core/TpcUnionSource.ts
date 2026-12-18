@@ -3,6 +3,7 @@ import sql, { Sql, join, raw } from "../utils/sqlTag";
 import { ClazzType } from "../utils";
 import { InheritanceResolver } from "./InheritanceResolver";
 import { RelationMetadataResolver } from "./RelationMetadataResolver";
+import { relationJoinColumns } from "../decorators/RelationColumn";
 import { declaredComputedColumns } from "./generators/entityColumns";
 import type { EntityManagerInternals } from "./EntityManagerInternals";
 
@@ -109,11 +110,8 @@ export function entityRowColumns(
   for (const col of resolver.resolveEntityMetadata(entity)?.columns ?? []) {
     add(col.name);
   }
-  for (const rel of resolver.resolveManyToOneMetadata(entity)) {
-    add(rel.joinColumn);
-  }
-  for (const rel of resolver.resolveOneToOneMetadata(entity)) {
-    add(rel.joinColumn);
+  for (const rel of [...resolver.resolveManyToOneMetadata(entity), ...resolver.resolveOneToOneMetadata(entity)]) {
+    for (const ref of relationJoinColumns(rel)) add(ref.name);
   }
   for (const computed of declaredComputedColumns(entity)) {
     add(computed.name);
