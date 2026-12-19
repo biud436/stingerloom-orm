@@ -279,57 +279,94 @@ export class LazyRelationInjector {
         continue;
       }
 
-      if (rel.joinColumn) {
-        // Owning side - FK column on this entity
-        const joinColumn = rel.joinColumn;
-        const fkValue = instance[joinColumn];
-        // A PK-only stub has no FK yet — inject anyway when it can hydrate
-        // itself on first access.
-        if ((fkValue === undefined || fkValue === null) && !hydrateStub) continue;
-
-        const relatedPkCols = this.idMap.getColumnInfo(RelatedEntity).pkColumns;
-        if (relatedPkCols.length !== 1) continue;
-
-        const hydrationContext = MetadataContext.capture();
-        injectLazyProxy(instance, rel.propertyKey, async () =>
-          MetadataContext.runCaptured(hydrationContext, async () => {
-            let fk = instance[joinColumn];
-            if ((fk === undefined || fk === null) && hydrateStub) {
-              await hydrateStub();
-              fk = instance[joinColumn];
-            }
-            if (fk === undefined || fk === null) return undefined;
-            const result = await this.ctx.em.findOne(RelatedEntity, {
-              where: { [relatedPkCols[0]]: fk } as any,
-            });
-            if (result) return this.resolveIdentity(RelatedEntity, result);
-            return undefined;
-          }),
-        );
+      const field = this.idMap
+        .foreignKeyFields(entityClass)
+        .find((f) => f.relation === rel.propertyKey);
+      if (field) {
+        this.injectLazyOwningOneToOne(instance, rel, RelatedEntity, field, hydrateStub);
       } else if (rel.inverseSide) {
-        // Inverse side - find where owning side references our PK
-        const parentPk = this.idMap.getParentPkValue(instance, entityClass);
-        if (parentPk === undefined || parentPk === null) continue;
-
-        const owningMeta: OneToOneMetadata<any>[] =
-          Reflect.getMetadata(ONE_TO_ONE_TOKEN, RelatedEntity) ?? [];
-        const owningRel = owningMeta.find(
-          (r) => r.propertyKey === rel.inverseSide,
-        );
-        if (!owningRel?.joinColumn) continue;
-
-        const hydrationContext = MetadataContext.capture();
-        injectLazyProxy(instance, rel.propertyKey, async () =>
-          MetadataContext.runCaptured(hydrationContext, async () => {
-            const result = await this.ctx.em.findOne(RelatedEntity, {
-              where: { [owningRel.joinColumn!]: parentPk } as any,
-            });
-            if (result) return this.resolveIdentity(RelatedEntity, result);
-            return undefined;
-          }),
-        );
+        this.injectLazyInverseOneToOne(instance, rel, RelatedEntity);
       }
     }
+  }
+
+  /**
+   * The owning side of a OneToOne: the target is looked up by the key this
+   * instance holds, read from the FK property (`userId`, or the `@Column` on
+   * the join column) or else the join column itself.
+   */
+  private injectLazyOwningOneToOne(
+    instance: EntityInstance,
+    rel: OneToOneMetadata<any>,
+    RelatedEntity: ClazzType<any>,
+    field: ForeignKeyField,
+    hydrateStub?: () => Promise<void>,
+  ): void {
+    const refProperty = this.idMap.referencedProperty(field);
+    if (!refProperty) return;
+
+    // The join column is read only when it is not the relation property
+    // itself: the proxy sits there once injected, and reading it would
+    // re-enter the getter.
+    const readFk = (): any => {
+      const held = instance[field.property];
+      if (held !== undefined && held !== null) return held;
+      return field.column !== rel.propertyKey ? instance[field.column] : undefined;
+    };
+    // A PK-only stub has no FK yet — inject anyway when it can hydrate
+    // itself on first access.
+    const fkValue = readFk();
+    if ((fkValue === undefined || fkValue === null) && !hydrateStub) return;
+
+    const hydrationContext = MetadataContext.capture();
+    injectLazyProxy(instance, rel.propertyKey, async () =>
+      MetadataContext.runCaptured(hydrationContext, async () => {
+        let fk = readFk();
+        if ((fk === undefined || fk === null) && hydrateStub) {
+          await hydrateStub();
+          fk = readFk();
+        }
+        if (fk === undefined || fk === null) return undefined;
+        const result = await this.ctx.em.findOne(RelatedEntity, {
+          where: { [refProperty]: fk } as any,
+        });
+        if (result) return this.resolveIdentity(RelatedEntity, result);
+        return undefined;
+      }),
+    );
+  }
+
+  /**
+   * The inverse side of a OneToOne: the target is the row whose owning
+   * OneToOne (named by `inverseSide`) holds this instance's key, matched on
+   * every column of that key.
+   */
+  private injectLazyInverseOneToOne(
+    instance: EntityInstance,
+    rel: OneToOneMetadata<any>,
+    RelatedEntity: ClazzType<any>,
+  ): void {
+    const owningFields = this.idMap
+      .foreignKeyFields(RelatedEntity)
+      .filter((f) => f.relation === rel.inverseSide);
+    if (owningFields.length === 0) return;
+
+    const where: Record<string, unknown> = {};
+    for (const field of owningFields) {
+      const keyProperty = this.idMap.referencedProperty(field);
+      const value = keyProperty ? instance[keyProperty] : undefined;
+      if (value === undefined || value === null) return;
+      where[field.column] = value;
+    }
+
+    const hydrationContext = MetadataContext.capture();
+    injectLazyProxy(instance, rel.propertyKey, async () =>
+      MetadataContext.runCaptured(hydrationContext, async () => {
+        const result = await this.ctx.em.findOne(RelatedEntity, { where } as any);
+        if (result) return this.resolveIdentity(RelatedEntity, result);
+        return undefined;
+      }),
+    );
   }
 
   /**
