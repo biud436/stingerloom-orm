@@ -88,10 +88,22 @@ export interface ModelRelationField {
   targetClass: string;
   /** True when the FK points back at the same table. */
   selfReference: boolean;
+  /** The join column; for a key over several columns, the first of {@link fkColumns}. */
   fkColumn: string;
   fkType: ColumnType;
   fkNullable: boolean;
   referencedColumn?: string;
+  /**
+   * Every join column of a foreign key over several columns, in constraint
+   * order. Absent for a single-column key, which `fkColumn` describes.
+   */
+  fkColumns?: Array<{
+    column: string;
+    type: ColumnType;
+    nullable: boolean;
+    /** The target's primary key column it holds. */
+    referencedColumn: string;
+  }>;
   /** Declared when the constraint has an action other than NO ACTION. */
   onDelete?: ReferentialAction;
   onUpdate?: ReferentialAction;

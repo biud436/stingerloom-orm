@@ -36,6 +36,20 @@ export function relationColumnOptions(field: ModelRelationField): string {
   return `{ ${opts.join(", ")} }`;
 }
 
+/**
+ * One `{ name, type, nullable, referencedColumn }` entry per join column of a
+ * foreign key over several columns, or null for a single-column key. Each
+ * entry names the column it references, as a list requires.
+ */
+export function relationColumnEntries(field: ModelRelationField): string[] | null {
+  if (!field.fkColumns || field.fkColumns.length < 2) return null;
+  return field.fkColumns.map(
+    (part) =>
+      `{ name: ${lit(part.column)}, type: ${lit(part.type)}, nullable: ${part.nullable}, ` +
+      `referencedColumn: ${lit(part.referencedColumn)} }`,
+  );
+}
+
 /** `onDelete` / `onUpdate` entries for a relation, when it declares any. */
 export function referentialActionEntries(field: ModelRelationField): string[] {
   const entries: string[] = [];

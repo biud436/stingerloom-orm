@@ -83,7 +83,7 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
       continue;
     }
     relationFks.push(fk);
-    relationColumns.add(fk.columns[0]);
+    for (const column of fk.columns) relationColumns.add(column);
   }
   // A foreign key column that is also part of the primary key (closure and
   // join tables) is declared as a primary column *and* as the relation.
@@ -97,7 +97,9 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
     propertyOf.set(col.name, namer.claim(columnNameToPropertyName(col.name) || `column${i + 1}`));
   });
   const relationNames = relationFks.map((fk) =>
-    namer.claim(fkToPropertyName(fk.columns[0]), columnNameToPropertyName(fk.columns[0])),
+    fk.columns.length > 1
+      ? namer.claim(...compositeRelationNames(fk, ctx.naming.classNameOf(fk.referencedTable)))
+      : namer.claim(fkToPropertyName(fk.columns[0]), columnNameToPropertyName(fk.columns[0])),
   );
 
   // ── Indexes ─────────────────────────────────────────────────────────────
@@ -180,13 +182,6 @@ function relationBlocker(
 ): string | null {
   const target = `${fk.referencedSchema ? `${fk.referencedSchema}.` : ""}${fk.referencedTable}`;
   const spelled = `(${fk.columns.join(", ")}) → ${target}(${fk.referencedColumns.join(", ")})`;
-  if (fk.columns.length !== 1) {
-    return (
-      `Composite foreign key ${spelled} is not declared: introspection does not write a ` +
-      "relation over several columns yet. Its columns are kept as plain columns; declare the relation " +
-      "by hand with a @RelationColumn list, or recreate the constraint in a migration."
-    );
-  }
   if (fk.referencedSchema) {
     return (
       `Foreign key ${spelled} is not declared: it references a table in another ` +
@@ -199,13 +194,48 @@ function relationBlocker(
       "is not among the generated tables. The column is kept as a plain column."
     );
   }
-  if (taken.has(fk.columns[0])) {
+  if (fk.columns.length > 1) {
+    const targetPks =
+      ctx.tables?.get(fk.referencedTable)?.primaryKey ??
+      ctx.primaryKeysByTable?.[fk.referencedTable];
+    if (targetPks && !sameSet(fk.referencedColumns, targetPks)) {
+      return (
+        `Composite foreign key ${spelled} is not declared: it references ` +
+        `(${fk.referencedColumns.join(", ")}), not the primary key of "${fk.referencedTable}" ` +
+        `(${targetPks.join(", ") || "none"}), and a relation over several columns references ` +
+        "the whole primary key. Its columns are kept as plain columns."
+      );
+    }
+  }
+  const held = fk.columns.find((column) => taken.has(column));
+  if (held) {
     return (
-      `Foreign key ${spelled} is not declared: column "${fk.columns[0]}" already ` +
+      `Foreign key ${spelled} is not declared: column "${held}" already ` +
       `holds another relation on "${table.name}".`
     );
   }
   return null;
+}
+
+/**
+ * Property names for a relation over several columns, best first: the words
+ * its columns share (`order` for `order_region` and `order_no`), then the
+ * target's class name (`membership` for `Membership`).
+ */
+function compositeRelationNames(fk: ForeignKeyIR, targetClass: string): string[] {
+  const split = fk.columns.map((column) => column.split("_"));
+  const shared: string[] = [];
+  for (let i = 0; split.every((words) => i < words.length - 1 && words[i] === split[0][i]); i++) {
+    shared.push(split[0][i]);
+  }
+  return [
+    columnNameToPropertyName(shared.join("_")),
+    targetClass.charAt(0).toLowerCase() + targetClass.slice(1),
+  ];
+}
+
+function sameSet(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((name) => b.includes(name));
 }
 
 function lowerColumn(
@@ -301,6 +331,9 @@ function lowerRelation(
   columnByName: ReadonlyMap<string, ColumnIR>,
   ctx: LoweringContext,
 ): ModelRelationField {
+  if (fk.columns.length > 1) {
+    return lowerCompositeRelation(fk, propertyName, table, columnByName, ctx);
+  }
   const columnName = fk.columns[0];
   const col = columnByName.get(columnName)!;
   const at = { tableName: table.name, columnName };
@@ -360,6 +393,71 @@ function lowerRelation(
   if (fk.onUpdate !== "NO ACTION") relation.onUpdate = fk.onUpdate;
   if (warnings.length > 0) relation.warnings = warnings;
   return relation;
+}
+
+/**
+ * A foreign key over several columns, as a relation with one join column per
+ * column. Each column keeps its own type and nullability and names the target
+ * column it holds; its length comes from that target column.
+ */
+function lowerCompositeRelation(
+  fk: ForeignKeyIR,
+  propertyName: string,
+  table: TableIR,
+  columnByName: ReadonlyMap<string, ColumnIR>,
+  ctx: LoweringContext,
+): ModelRelationField {
+  const warnings: string[] = [];
+  const target = ctx.tables?.get(fk.referencedTable);
+  const fkColumns: NonNullable<ModelRelationField["fkColumns"]> = fk.columns.map((columnName, i) => {
+    const col = columnByName.get(columnName)!;
+    const at = { tableName: table.name, columnName };
+    const choice = ctx.oracle.choose(col.type, at);
+    const referencedColumn = fk.referencedColumns[i];
+    if (target) {
+      const targetLength = targetColumnLength(target, referencedColumn, ctx);
+      const created = ctx.oracle.render(
+        { type: choice.orm.type, ...(targetLength !== undefined ? { length: targetLength } : {}) },
+        at,
+      );
+      if (ctx.types.compareTypes(col.type, created.created) === "different") {
+        warnings.push(
+          `The database declares "${col.nativeType}" for "${columnName}", but the ` +
+            `relation's join column is created as "${created.ddl}" — its type comes ` +
+            `from the relation column and its length from "${fk.referencedTable}"."${referencedColumn}".`,
+        );
+      }
+    }
+    if (col.default && col.default.kind !== "null") {
+      warnings.push(
+        `DEFAULT ${col.rawDefault ?? describeDefault(col.default)} on "${columnName}" ` +
+          "is not declared — a relation's join column has no default option.",
+      );
+    }
+    return { column: columnName, type: choice.orm.type, nullable: col.nullable, referencedColumn };
+  });
+
+  const relation: ModelRelationField = {
+    kind: "manyToOne",
+    propertyName,
+    targetClass: ctx.naming.classNameOf(fk.referencedTable),
+    selfReference: fk.referencedTable === table.name,
+    fkColumn: fkColumns[0].column,
+    fkType: fkColumns[0].type,
+    fkNullable: fkColumns[0].nullable,
+    fkColumns,
+  };
+  if (fk.onDelete !== "NO ACTION") relation.onDelete = fk.onDelete;
+  if (fk.onUpdate !== "NO ACTION") relation.onUpdate = fk.onUpdate;
+  if (warnings.length > 0) relation.warnings = warnings;
+  return relation;
+}
+
+/** Length of a target column as the generated target entity declares it. */
+function targetColumnLength(target: TableIR, column: string, ctx: LoweringContext): number | undefined {
+  const col = target.columns.find((c) => c.name === column);
+  if (!col) return undefined;
+  return ctx.oracle.choose(col.type, { tableName: target.name, columnName: col.name }).orm.length;
 }
 
 /** Length of the referenced primary key as the generated target entity declares it. */

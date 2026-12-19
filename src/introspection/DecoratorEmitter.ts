@@ -7,6 +7,7 @@ import {
   lit,
   noteLines,
   referentialActionEntries,
+  relationColumnEntries,
   relationColumnOptions,
 } from "./emitSyntax";
 import { fileBase } from "./lowering/Naming";
@@ -152,7 +153,12 @@ export class DecoratorEmitter {
     lines.push(
       `  @ManyToOne(() => ${field.targetClass}, (entity: any) => entity.${field.propertyName}${optionsArg})`,
     );
-    lines.push(`  @RelationColumn(${relationColumnOptions(field)})`);
+    const entries = relationColumnEntries(field);
+    if (entries) {
+      lines.push("  @RelationColumn([", ...entries.map((entry) => `    ${entry},`), "  ])");
+    } else {
+      lines.push(`  @RelationColumn(${relationColumnOptions(field)})`);
+    }
     lines.push(`  ${field.propertyName}!: Relation<${field.targetClass}>;`);
     return lines.join("\n");
   }

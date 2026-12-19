@@ -100,6 +100,45 @@ await em.save(Line, { id: 1, order: null });
 
 A bare value such as `order: 2` cannot stand for a key over several columns. A related object that gives only some of the key properties cannot either. Both are rejected with an `InvalidQueryError`.
 
+## Key Columns in the Primary Key
+
+The join columns can also be part of the entity's own primary key. The order item below is identified by its store, its order number and its line number, and it belongs to the order the first two name. Declare those columns once, with `@PrimaryColumn`, and give the relation the same column names.
+
+```typescript
+@Entity()
+export class StoreOrder {
+  @PrimaryColumn({ type: "int", name: "store_id" })
+  storeId!: number;
+
+  @PrimaryColumn({ type: "int", name: "order_no" })
+  orderNo!: number;
+
+  @OneToMany(() => OrderItem, { mappedBy: "order", cascade: true })
+  items!: OrderItem[];
+}
+
+@Entity()
+export class OrderItem {
+  @PrimaryColumn({ type: "int", name: "store_id" })
+  storeId!: number;
+
+  @PrimaryColumn({ type: "int", name: "order_no" })
+  orderNo!: number;
+
+  @PrimaryColumn({ type: "int", name: "line_no" })
+  lineNo!: number;
+
+  @ManyToOne(() => StoreOrder, (order) => order.items)
+  @RelationColumn([
+    { name: "store_id", referencedColumn: "storeId", nullable: false },
+    { name: "order_no", referencedColumn: "orderNo", nullable: false },
+  ])
+  order!: StoreOrder;
+}
+```
+
+The table gets one primary key over `store_id`, `order_no` and `line_no`, and one foreign key over `store_id` and `order_no`. Store 1 and store 2 can both have an order 42, and the database rejects an item whose order does not exist in its store. The key properties and the relation write the same columns, as described above. A cascade that inserts new items fills their `store_id` and `order_no` from the order.
+
 ## Without Decorators
 
 `defineEntity()` and `EntitySchema` take the same list in `relationColumn`.
@@ -118,7 +157,12 @@ const Line = defineEntity("line", {
 
 `em.getRelationMetadata(Line)` lists the columns in `joinColumns`. `joinColumn` holds the first of them.
 
+## Existing Databases
+
+- **Introspection:** `stingerloom introspect` writes a relation with a list for each composite foreign key that references the whole primary key of a generated table. Join columns that are also part of the primary key stay `@PrimaryColumn` declarations, as above. See [Introspection](./introspection.md#composite-foreign-keys).
+- **Existing tables:** on PostgreSQL and MySQL / MariaDB, `synchronize` and `migrate:generate` add the constraint to a table that already exists. They also replace it when `onDelete` or `onUpdate` changes. SQLite cannot add a constraint to an existing table, so there `migrate:generate` recreates the table, and `synchronize` adds the columns without the constraint.
+
 ## Limits
 
-- `stingerloom introspect` does not write such a relation yet. It keeps the columns as plain columns and reports the constraint it left out.
+- A composite foreign key that does not reference the target's whole primary key cannot be declared. `stingerloom introspect` keeps its columns as plain columns and reports the constraint it left out.
 - `@UniqueIndex`, `@Index` and the conflict columns of an upsert name the columns, not the relation: `@UniqueIndex(["order_region", "order_no"])`.

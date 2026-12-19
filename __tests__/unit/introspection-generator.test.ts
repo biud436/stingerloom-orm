@@ -1078,7 +1078,7 @@ describe("IntrospectionGenerator", () => {
       expect(order.code).toContain('@Column({ type: "text", name: "say \\"hi\\"" })\n  sayHi!: string;');
     });
 
-    it("reports a composite foreign key and an index it cannot declare", async () => {
+    it("declares a composite foreign key as a relation over every column", async () => {
       const generator = new IntrospectionGenerator(
         pgCatalog({
           memberships: {
@@ -1100,10 +1100,45 @@ describe("IntrospectionGenerator", () => {
         "postgres",
       );
       const grant = (await generator.generate()).find((r) => r.tableName === "grants")!;
-      expect(grant.code).not.toContain("@ManyToOne");
+      expect(grant.code).toContain(
+        [
+          "  @ManyToOne(() => Membership, (entity: any) => entity.membership)",
+          "  @RelationColumn([",
+          '    { name: "org_id", type: "int", nullable: false, referencedColumn: "org_id" },',
+          '    { name: "user_id", type: "int", nullable: false, referencedColumn: "user_id" },',
+          "  ])",
+          "  membership!: Relation<Membership>;",
+        ].join("\n"),
+      );
+      expect(grant.code).not.toContain("orgId!");
       expect(grant.notes).toEqual([
-        "Composite foreign key (org_id, user_id) → memberships(org_id, user_id) is not declared: introspection does not write a relation over several columns yet. Its columns are kept as plain columns; declare the relation by hand with a @RelationColumn list, or recreate the constraint in a migration.",
         'Index "idx_live" is not declared: partial index WHERE (org_id > 0) cannot be expressed with the ORM\'s index options. Recreate it in a migration.',
+      ]);
+    });
+
+    it("keeps a composite foreign key to columns other than the primary key as plain columns", async () => {
+      const generator = new IntrospectionGenerator(
+        pgCatalog({
+          memberships: {
+            columns: [pgCol("id", "integer"), pgCol("org_id", "integer"), pgCol("user_id", "integer")],
+            pk: ["id"],
+          },
+          grants: {
+            columns: [pgCol("id", "integer"), pgCol("org_id", "integer"), pgCol("user_id", "integer")],
+            pk: ["id"],
+            fks: [
+              pgFk("fk_member", "org_id", "memberships", "org_id"),
+              pgFk("fk_member", "user_id", "memberships", "user_id"),
+            ],
+          },
+        }),
+        "postgres",
+      );
+      const grant = (await generator.generate()).find((r) => r.tableName === "grants")!;
+      expect(grant.code).not.toContain("@ManyToOne");
+      expect(grant.code).toContain("orgId!");
+      expect(grant.notes).toEqual([
+        'Composite foreign key (org_id, user_id) → memberships(org_id, user_id) is not declared: it references (org_id, user_id), not the primary key of "memberships" (id), and a relation over several columns references the whole primary key. Its columns are kept as plain columns.',
       ]);
     });
 

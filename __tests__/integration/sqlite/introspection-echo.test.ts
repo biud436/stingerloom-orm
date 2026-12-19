@@ -68,6 +68,30 @@ const FAITHFUL_DDL = [
      parent_id INTEGER,
      FOREIGN KEY (parent_id) REFERENCES comments(id)
    )`,
+  // A foreign key over two columns that are also part of the primary key.
+  `CREATE TABLE store_orders (
+     store_id INTEGER NOT NULL,
+     order_no INTEGER NOT NULL,
+     placed_on TEXT NOT NULL,
+     PRIMARY KEY (store_id, order_no)
+   )`,
+  `CREATE TABLE order_items (
+     store_id INTEGER NOT NULL,
+     order_no INTEGER NOT NULL,
+     line_no INTEGER NOT NULL,
+     sku VARCHAR(40) NOT NULL,
+     PRIMARY KEY (store_id, order_no, line_no),
+     FOREIGN KEY (store_id, order_no) REFERENCES store_orders(store_id, order_no) ON DELETE CASCADE
+   )`,
+  // A foreign key over two columns of its own, which the relation declares
+  // after the table's other columns.
+  `CREATE TABLE shipments (
+     id INTEGER PRIMARY KEY,
+     carrier VARCHAR(40) NOT NULL,
+     order_store_id INTEGER NOT NULL,
+     order_order_no INTEGER,
+     FOREIGN KEY (order_store_id, order_order_no) REFERENCES store_orders(store_id, order_no)
+   )`,
   // Would be class `Error`, which shadows the global the metadata refers to.
   `CREATE TABLE errors (
      id INTEGER PRIMARY KEY,
@@ -299,7 +323,6 @@ describe("[Integration] SQLite: introspection echo (table → entity → table)"
         const { entities, dbFile } = await echo(source, style);
         const players = entities.find((e) => e.tableName === "players")!;
         expect(players.notes).toEqual([
-          "Composite foreign key (org_id, team_no) → teams(org_id, team_no) is not declared: introspection does not write a relation over several columns yet. Its columns are kept as plain columns; declare the relation by hand with a @RelationColumn list, or recreate the constraint in a migration.",
           'Index "idx_players_lower" is not declared: expression key part cannot be expressed with the ORM\'s index options. Recreate it in a migration.',
           'Index "idx_players_named" is not declared: partial index (WHERE clause) cannot be expressed with the ORM\'s index options. Recreate it in a migration.',
           "nameKey: This is a generated column, emitted as a plain column. Declare it as a computed column to keep the database computing it.",
@@ -309,15 +332,19 @@ describe("[Integration] SQLite: introspection echo (table → entity → table)"
         // Everything not flagged came back.
         const after = await snapshot(dbFile);
         expect(after.teams).toEqual(before.teams);
+        // The relation's join columns move to the end of the table, so the
+        // columns are compared by name.
+        const byName = (columns: any[]) =>
+          [...columns].sort((a, b) => a.name.localeCompare(b.name));
         const beforeColumns = before.players.columns;
-        const signedOn = beforeColumns.findIndex((c) => c.name === "signed_on");
-        expect(after.players.columns).toEqual([
-          ...beforeColumns.slice(0, signedOn),
-          // table_info hides the generated column; its plain copy shows up.
-          expect.objectContaining({ name: "name_key" }),
-          { ...beforeColumns[signedOn], affinity: "TEXT" },
-        ]);
-        expect(after.players.fks).toEqual([]);
+        const signedOn = beforeColumns.find((c) => c.name === "signed_on")!;
+        // table_info hides the generated column; its plain copy shows up.
+        expect(after.players.columns).toContainEqual(expect.objectContaining({ name: "name_key" }));
+        expect(byName(after.players.columns.filter((c) => c.name !== "name_key"))).toEqual(
+          byName([...beforeColumns.filter((c) => c !== signedOn), { ...signedOn, affinity: "TEXT" }]),
+        );
+        // The composite foreign key came back as a relation over both columns.
+        expect(after.players.fks).toEqual(before.players.fks);
         expect(after.players.indexes).toEqual([{ unique: false, columns: ["name"] }]);
       }, 120000);
     },

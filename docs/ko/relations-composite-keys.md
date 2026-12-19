@@ -100,6 +100,45 @@ await em.save(Line, { id: 1, order: null });
 
 `order: 2` 같은 값 하나로는 컬럼 여러 개로 된 키를 나타내지 못합니다. 키 속성의 일부만 담은 객체도 마찬가지입니다. 두 경우 모두 `InvalidQueryError`로 거부합니다.
 
+## 기본 키에 속한 조인 컬럼
+
+조인 컬럼이 엔티티 자신의 기본 키에 속할 수도 있습니다. 아래 `OrderItem`은 매장, 주문 번호, 줄 번호로 식별합니다. 그리고 매장과 주문 번호가 가리키는 주문에 속합니다. 이런 컬럼은 `@PrimaryColumn`으로 한 번만 선언합니다. 관계에는 같은 컬럼 이름을 적습니다.
+
+```typescript
+@Entity()
+export class StoreOrder {
+  @PrimaryColumn({ type: "int", name: "store_id" })
+  storeId!: number;
+
+  @PrimaryColumn({ type: "int", name: "order_no" })
+  orderNo!: number;
+
+  @OneToMany(() => OrderItem, { mappedBy: "order", cascade: true })
+  items!: OrderItem[];
+}
+
+@Entity()
+export class OrderItem {
+  @PrimaryColumn({ type: "int", name: "store_id" })
+  storeId!: number;
+
+  @PrimaryColumn({ type: "int", name: "order_no" })
+  orderNo!: number;
+
+  @PrimaryColumn({ type: "int", name: "line_no" })
+  lineNo!: number;
+
+  @ManyToOne(() => StoreOrder, (order) => order.items)
+  @RelationColumn([
+    { name: "store_id", referencedColumn: "storeId", nullable: false },
+    { name: "order_no", referencedColumn: "orderNo", nullable: false },
+  ])
+  order!: StoreOrder;
+}
+```
+
+ORM은 이 테이블에 `store_id`, `order_no`, `line_no`를 묶은 기본 키 하나를 생성합니다. 그리고 `store_id`와 `order_no`를 묶은 외래 키 하나를 생성합니다. 매장 1과 매장 2에 모두 42번 주문이 있어도 됩니다. 반면 자기 매장에 없는 주문을 가리키는 `OrderItem`은 데이터베이스가 거부합니다. 키 속성과 관계는 앞에서 설명한 대로 같은 컬럼에 값을 저장합니다. cascade로 새 `OrderItem`을 삽입하면 그 `store_id`와 `order_no`는 주문에서 채웁니다.
+
 ## 데코레이터 없는 선언
 
 `defineEntity()`와 `EntitySchema`에서도 `relationColumn`에 같은 배열을 넘깁니다.
@@ -118,7 +157,12 @@ const Line = defineEntity("line", {
 
 `em.getRelationMetadata(Line)`이 반환하는 `joinColumns`에는 조인 컬럼이 모두 들어 있습니다. `joinColumn`에는 그중 첫 컬럼이 들어 있습니다.
 
+## 기존 데이터베이스
+
+- **인트로스펙션:** `stingerloom introspect`는 생성 대상 테이블의 기본 키 전체를 참조하는 복합 외래 키마다 조인 컬럼을 배열로 선언한 관계를 생성합니다. 기본 키에 속한 조인 컬럼은 앞의 예처럼 `@PrimaryColumn`으로도 선언합니다. 자세한 내용은 [인트로스펙션](./introspection.md#복합-외래-키)에 있습니다.
+- **기존 테이블:** PostgreSQL과 MySQL / MariaDB에서는 `synchronize`와 `migrate:generate`가 이미 있는 테이블에 제약 조건을 추가합니다. `onDelete`나 `onUpdate`가 바뀌면 제약 조건을 교체합니다. SQLite는 기존 테이블에 제약 조건을 추가하지 못합니다. 그래서 SQLite에서는 `migrate:generate`가 테이블을 다시 생성합니다. 반면 `synchronize`는 컬럼만 추가하고 제약 조건은 추가하지 않습니다.
+
 ## 제한 사항
 
-- `stingerloom introspect`는 아직 복합 외래 키 관계를 생성하지 않습니다. 조인 컬럼은 일반 컬럼으로 남깁니다. 그리고 관계로 선언하지 못한 외래 키 제약 조건을 알립니다.
+- 대상의 기본 키 전체를 참조하지 않는 복합 외래 키는 선언하지 못합니다. `stingerloom introspect`는 이런 외래 키의 조인 컬럼을 일반 컬럼으로 남깁니다. 그리고 선언하지 못한 제약 조건을 알립니다.
 - `@UniqueIndex`, `@Index`, upsert의 충돌 컬럼에는 관계 이름 대신 컬럼 이름을 적습니다. 예를 들면 `@UniqueIndex(["order_region", "order_no"])`입니다.
