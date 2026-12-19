@@ -14,7 +14,8 @@ import {
   type JoinedChildSourceContext,
 } from "../JoinedChildSource";
 import type { ColumnMetadata } from "../../scanner/ColumnScanner";
-import { isCompositeJoin, type RelationMetadataResolver } from "../RelationMetadataResolver";
+import { isCompositeJoin, referencedColumnIn, type RelationMetadataResolver } from "../RelationMetadataResolver";
+import { InvalidQueryError } from "../../errors";
 import type { EntityScannerMetadata } from "../../scanner";
 import { JoinOnBuilder } from "../query-builder/join/JoinOnBuilder";
 import type { SelectQueryBuilder } from "../SelectQueryBuilder";
@@ -339,7 +340,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       : (rel.joinColumn ?? `${rel.columnName}_id`);
 
     // PK column on related entity
-    const referencedColumn = rel.references ?? this.findPrimaryColumn(relatedMeta) ?? "id";
+    const referencedColumn = this.keyColumnIn(relatedMeta, rel.references);
 
     // Register alias
     const propToCol = this.buildPropertyToColumnMapFromMetadata(relatedMeta);
@@ -410,9 +411,10 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       fkColumn = propToCol.get(`${rel.mappedBy}Id`) ?? `${rel.mappedBy}_id`;
     }
 
-    // PK column on source entity
+    // The column of the source entity the FK holds: the one the owning
+    // ManyToOne references, otherwise the primary key.
     const sourceMeta = resolver.resolveEntityMetadata(sourceEntity);
-    const pk = sourceMeta ? this.findPrimaryColumn(sourceMeta) ?? "id" : "id";
+    const pk = sourceMeta ? this.keyColumnIn(sourceMeta, reverseRel?.references) : "id";
 
     this.aliasRegistry.set(alias, {
       entity: RelatedEntity,
@@ -465,12 +467,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       );
     }
 
-    const sourceEntry = this.aliasRegistry.get(sourceAlias);
-    const joinColumn = sourceEntry
-      ? (sourceEntry.propertyToColumnMap.get(rel.joinColumn ?? `${rel.propertyKey}Id`) ?? rel.joinColumn ?? `${rel.propertyKey}_id`)
-      : (rel.joinColumn ?? `${rel.propertyKey}_id`);
-
-    const referencedColumn = this.findPrimaryColumn(relatedMeta) ?? "id";
+    const pairs = this.oneToOneColumnPairs(resolver, rel, sourceAlias, RelatedEntity, relatedMeta);
 
     const propToCol = this.buildPropertyToColumnMapFromMetadata(relatedMeta);
     this.aliasRegistry.set(alias, {
@@ -480,12 +477,10 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     });
 
     const condition = this.columnsEqual(
-      this.relationColumnPairs(resolver, rel, RelatedEntity, [joinColumn, referencedColumn]).map(
-        ([fk, ref]) => [
-          `${this.em.wrap(sourceAlias)}.${this.em.wrap(fk)}`,
-          `${this.em.wrap(alias)}.${this.em.wrap(ref)}`,
-        ],
-      ),
+      pairs.map(([sourceColumn, relatedColumn]) => [
+        `${this.em.wrap(sourceAlias)}.${this.em.wrap(sourceColumn)}`,
+        `${this.em.wrap(alias)}.${this.em.wrap(relatedColumn)}`,
+      ]),
     );
 
     this.joinClauses.push({
@@ -530,6 +525,60 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
   private columnsEqual(pairs: ReadonlyArray<[left: string, right: string]>): Sql {
     const conditions = pairs.map(([left, right]) => Conditions.compareColumns(left, "=", right));
     return conditions.length === 1 ? conditions[0] : join(conditions, " AND ");
+  }
+
+  /**
+   * The column of `metadata` a join column holds: the one `references` names
+   * (by DB column or property), otherwise the primary key.
+   */
+  private keyColumnIn(metadata: EntityScannerMetadata, references: string | undefined): string {
+    if (references) {
+      const named = referencedColumnIn(metadata.columns, references);
+      if (named) return named.name;
+    }
+    return this.findPrimaryColumn(metadata) ?? "id";
+  }
+
+  /**
+   * The columns a OneToOne joins on, as `[source column, related column]`
+   * pairs. The owning side holds the join column and the related entity its
+   * primary key. The inverse side is joined through the owning OneToOne its
+   * `inverseSide` names: the source's primary key against the related
+   * entity's join column.
+   */
+  private oneToOneColumnPairs(
+    resolver: RelationMetadataResolver,
+    rel: any,
+    sourceAlias: string,
+    RelatedEntity: ClazzType<any>,
+    relatedMeta: EntityScannerMetadata,
+  ): Array<[sourceColumn: string, relatedColumn: string]> {
+    const sourceEntry = this.aliasRegistry.get(sourceAlias);
+    if (rel.joinColumn) {
+      const joinColumn = sourceEntry?.propertyToColumnMap.get(rel.joinColumn) ?? rel.joinColumn;
+      const referencedColumn = this.findPrimaryColumn(relatedMeta) ?? "id";
+      return this.relationColumnPairs(resolver, rel, RelatedEntity, [joinColumn, referencedColumn]);
+    }
+
+    const sourceEntity = (sourceEntry?.entity ?? this.entity) as ClazzType<any>;
+    const owner = resolver
+      .resolveOneToOneMetadata(RelatedEntity)
+      .find((r) => r.propertyKey === rel.inverseSide && !!r.joinColumn);
+    if (!owner?.joinColumn) {
+      throw new InvalidQueryError(
+        `Relation "${rel.propertyKey}" of "${sourceEntity.name}" cannot be joined: it is the inverse side of a OneToOne` +
+          (rel.inverseSide
+            ? ` and "${rel.inverseSide}" on "${RelatedEntity.name}" holds no join column.`
+            : ` and names no inverseSide on "${RelatedEntity.name}".`),
+        `Give the owning side its column (@RelationColumn on "${RelatedEntity.name}") and name it in inverseSide.`,
+      );
+    }
+    const sourceMeta = resolver.resolveEntityMetadata(sourceEntity);
+    const primaryKey = (sourceMeta && this.findPrimaryColumn(sourceMeta)) ?? "id";
+    return this.relationColumnPairs(resolver, { ...owner, references: undefined }, sourceEntity, [
+      owner.joinColumn,
+      primaryKey,
+    ]).map(([ownerColumn, sourceColumn]): [string, string] => [sourceColumn, ownerColumn]);
   }
 
   protected findPrimaryColumn(metadata: EntityScannerMetadata): string | null {
@@ -641,7 +690,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const joinColumn = sourceEntry
       ? (sourceEntry.propertyToColumnMap.get(rel.joinColumn ?? `${rel.columnName}Id`) ?? rel.joinColumn ?? `${rel.columnName}_id`)
       : (rel.joinColumn ?? `${rel.columnName}_id`);
-    const referencedColumn = rel.references ?? this.findPrimaryColumn(relatedMeta) ?? "id";
+    const referencedColumn = this.keyColumnIn(relatedMeta, rel.references);
 
     const innerAlias = `__sub_${rel.columnName}`;
     const selectExpr = mode === "exists" ? "1" : "COUNT(*)";
@@ -708,7 +757,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     }
 
     const sourceMeta = resolver.resolveEntityMetadata(sourceEntity);
-    const pk = sourceMeta ? this.findPrimaryColumn(sourceMeta) ?? "id" : "id";
+    const pk = sourceMeta ? this.keyColumnIn(sourceMeta, reverseRel?.references) : "id";
 
     const innerAlias = `__sub_${rel.propertyKey}`;
     const selectExpr = mode === "exists" ? "1" : "COUNT(*)";
@@ -762,19 +811,13 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       throw new OrmError(OrmErrorCode.ENTITY_METADATA_NOT_FOUND, `Entity metadata not found for ${RelatedEntity.name}.`);
     }
 
-    const sourceEntry = this.aliasRegistry.get(sourceAlias);
-    const joinColumn = sourceEntry
-      ? (sourceEntry.propertyToColumnMap.get(rel.joinColumn ?? `${rel.propertyKey}Id`) ?? rel.joinColumn ?? `${rel.propertyKey}_id`)
-      : (rel.joinColumn ?? `${rel.propertyKey}_id`);
-    const referencedColumn = this.findPrimaryColumn(relatedMeta) ?? "id";
-
     const innerAlias = `__sub_${rel.propertyKey}`;
     const selectExpr = mode === "exists" ? "1" : "COUNT(*)";
 
-    const correlation = this.relationColumnPairs(resolver, rel, RelatedEntity, [joinColumn, referencedColumn]).map(
-      ([fk, ref]): [string, string] => [
-        `${this.em.wrap(innerAlias)}.${this.em.wrap(ref)}`,
-        `${this.em.wrap(sourceAlias)}.${this.em.wrap(fk)}`,
+    const correlation = this.oneToOneColumnPairs(resolver, rel, sourceAlias, RelatedEntity, relatedMeta).map(
+      ([sourceColumn, relatedColumn]): [string, string] => [
+        `${this.em.wrap(innerAlias)}.${this.em.wrap(relatedColumn)}`,
+        `${this.em.wrap(sourceAlias)}.${this.em.wrap(sourceColumn)}`,
       ],
     );
 
