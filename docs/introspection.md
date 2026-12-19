@@ -8,7 +8,7 @@ Without introspection, you would open pgAdmin or DBeaver, look at each table def
 
 With introspection, you point the generator at your database and it produces all 47 entity files automatically — in either of the ORM's two entity notations (decorators or the decorator-free `defineEntity` builder; see [Choosing the Output Style](#choosing-the-output-style)). Foreign keys become `@ManyToOne` + `@RelationColumn`, with their `ON DELETE` / `ON UPDATE` actions. Unique constraints become `@UniqueIndex`. `created_at` / `updated_at` / `deleted_at` columns are recognized and emitted as `@CreateTimestamp` / `@UpdateTimestamp` / `@DeletedAt`. Snake_case column names are preserved via explicit `name:` options so the generated entity is **round-trip stable** — applying it back to a fresh database creates the same schema.
 
-Where an entity *cannot* say what the table says — a type with no ORM counterpart, a composite foreign key, a partial index — the generated file tells you so in a `// NOTE:` comment on the spot, instead of quietly producing something different.
+Where an entity *cannot* say what the table says — a type with no ORM counterpart, a composite foreign key that does not reference the target's whole primary key, a partial index — the generated file tells you so in a `// NOTE:` comment on the spot, instead of quietly producing something different.
 
 Introspection is the reverse of schema synchronization. Where `synchronize: true` reads your entities and creates tables, introspection reads your tables and creates entities.
 
@@ -32,7 +32,7 @@ So introspection runs like a small compiler, with a dialect-neutral **schema IR*
 ```
 
 1. **Read.** A catalog reader per dialect turns the database's description of each table into the IR: columns with a *canonical type* (by meaning — MySQL `TIMESTAMP` and PostgreSQL `timestamptz` are both an instant, MySQL `DATETIME` and PostgreSQL `timestamp` both a wall-clock time), parsed defaults, identity, primary key, foreign keys (composite ones kept whole, with their referential actions) and indexes (with anything they have beyond plain columns). Every dialect quirk is resolved here and nowhere else.
-2. **Lower.** Each table becomes an `EntityModel`: class and property names that are valid, non-colliding identifiers; a relation per single-column foreign key; indexes; timestamp markers. The ORM column type is **not** looked up in a hand-kept reverse table. Candidate ORM types are rendered through the dialect's real column definition builder — the code `synchronize` creates tables with — and the rendered DDL is parsed back by the same reader. The first candidate that recreates the column's type is chosen, and whatever it cannot recreate is recorded.
+2. **Lower.** Each table becomes an `EntityModel`: class and property names that are valid, non-colliding identifiers; a relation per foreign key; indexes; timestamp markers. The ORM column type is **not** looked up in a hand-kept reverse table. Candidate ORM types are rendered through the dialect's real column definition builder — the code `synchronize` creates tables with — and the rendered DDL is parsed back by the same reader. The first candidate that recreates the column's type is chosen, and whatever it cannot recreate is recorded.
 3. **Emit.** The model is spelled out as decorated classes or `defineEntity` builders. Both emitters print every option the model sets, so the two notations always declare the same schema.
 
 Because the mapping is checked against the DDL the ORM actually produces, it cannot drift from it: if the ORM changes how it declares a type, the choice and its notes follow.
@@ -315,7 +315,7 @@ Some things genuinely cannot survive the trip. None of them is dropped silently:
 |------|--------------|
 | A type the ORM cannot create (`smallint`, `int unsigned`, `timestamp(3)`, `mediumtext`, `inet`, `interval`, …) | The closest ORM type is used and the note gives both spellings — what the database declares and what the entity would create. Types with no counterpart at all become `text`, which holds any value's text form. See [Type Mapping](#type-mapping) |
 | SQLite declarations whose affinity the ORM changes (`DATETIME`, `DATE`, `JSON`) | Flagged. The ORM declares `TEXT`, whose affinity stores some values differently (`'123'` stays text under TEXT but becomes an integer under the NUMERIC affinity of `DATETIME`). `BOOLEAN` → `INTEGER` keeps the affinity and is not flagged |
-| A composite foreign key | Its columns stay plain columns; the note names the constraint to recreate in a migration |
+| A composite foreign key that does not reference the target's whole primary key | Its columns stay plain columns; the note names the constraint to recreate in a migration |
 | A foreign key to a table that is not generated (excluded, or in another schema) | Kept as a plain column instead of a relation that would import a class that does not exist |
 | A foreign key that references a non-primary-key column | Flagged. Schema generation always builds the constraint against the target's primary key |
 | A partial, expression, full-text, prefix-length, descending, `INCLUDE` or non-btree index | Not declared — recreating it without that part would build a different index (a broader unique one, even). The note gives its definition |
@@ -414,11 +414,11 @@ A single-column `INTEGER PRIMARY KEY` (not `INT PRIMARY KEY`, and not in a `WITH
 
 ## Foreign Key Detection
 
-When the generator discovers a single-column foreign key to a table it is also generating, it:
+When the generator discovers a foreign key to a table it is also generating, it:
 
-1. **Skips** the FK column from `@Column` output (replaced by the relation).
-2. **Emits** a `@ManyToOne` + `@RelationColumn` pair pointing to the referenced table, with the constraint's `onDelete` / `onUpdate` when they are anything but `NO ACTION`.
-3. **Sorts** relations by the FK column's position in the table so the output is deterministic.
+1. **Skips** the FK columns from `@Column` output (replaced by the relation).
+2. **Emits** a `@ManyToOne` + `@RelationColumn` pair pointing to the referenced table, with the constraint's `onDelete` / `onUpdate` when they are anything but `NO ACTION`. A foreign key over several columns gets one relation with a list; see [Composite Foreign Keys](#composite-foreign-keys).
+3. **Sorts** relations by the position of their first FK column in the table so the output is deterministic.
 
 ```typescript
 @ManyToOne(() => User, (entity: any) => entity.author, { onDelete: "CASCADE" })
@@ -438,7 +438,22 @@ The property name is derived from the FK column by:
 
 If that derived name collides with another property (e.g., a `user` text column when an FK column is `user_id`), the generator falls back to the full camelCased FK column name (`userId`), then to a numeric suffix.
 
-A foreign key that is composite, points into another schema, or references a table that is not being generated stays a plain column, with a note (see [What the echo does not preserve](#what-the-echo-does-not-preserve)).
+A foreign key that points into another schema or references a table that is not being generated stays a plain column, with a note. So does a composite foreign key that does not reference the target's whole primary key (see [What the echo does not preserve](#what-the-echo-does-not-preserve)).
+
+### Composite Foreign Keys
+
+A foreign key over several columns becomes one relation whose `@RelationColumn` lists every column, each with its own type and nullability and the target column it holds. The relation is the one [Composite Foreign Keys](./relations-composite-keys.md) describes. It has to reference the target's whole primary key.
+
+```typescript
+@ManyToOne(() => StoreOrder, (entity: any) => entity.order)
+@RelationColumn([
+  { name: "order_store_id", type: "int", nullable: false, referencedColumn: "store_id" },
+  { name: "order_order_no", type: "int", nullable: true, referencedColumn: "order_no" },
+])
+order!: Relation<StoreOrder>;
+```
+
+The property is named after the words every column name starts with (`order` for `order_store_id` and `order_order_no`). When there are none, it is named after the target class (`storeOrder`). Each join column takes its length from the target column it holds, and the relation is flagged when that would change the column. Join columns that are also part of the primary key are emitted as `@PrimaryColumn` declarations as well, as in [Composite-PK Closure Tables](#composite-pk-closure-tables).
 
 ### Self-Referential FKs
 

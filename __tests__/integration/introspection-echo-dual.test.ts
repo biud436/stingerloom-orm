@@ -40,7 +40,14 @@ const INTEGRATION = process.env.INTEGRATION_TEST === "true";
 const drivers = INTEGRATION ? getTestDrivers() : [];
 
 const P = `ie${Date.now().toString().slice(-6)}_`;
-const TABLES = [`${P}users`, `${P}posts`, `${P}post_tags`];
+const TABLES = [
+  `${P}users`,
+  `${P}posts`,
+  `${P}post_tags`,
+  `${P}store_orders`,
+  `${P}order_items`,
+  `${P}shipments`,
+];
 
 function sourceDdl(type: TestDriverConfig["type"]): string[] {
   if (type === "postgres") {
@@ -85,6 +92,29 @@ function sourceDdl(type: TestDriverConfig["type"]): string[] {
          tag VARCHAR(30) NOT NULL,
          PRIMARY KEY (post_id, tag)
        )`,
+      `CREATE TABLE "${P}store_orders" (
+         store_code VARCHAR(8) NOT NULL,
+         order_no INTEGER NOT NULL,
+         title VARCHAR(40) NOT NULL,
+         PRIMARY KEY (store_code, order_no)
+       )`,
+      // A foreign key over two columns that are also part of the primary key.
+      `CREATE TABLE "${P}order_items" (
+         store_code VARCHAR(8) NOT NULL,
+         order_no INTEGER NOT NULL,
+         line_no INTEGER NOT NULL,
+         sku VARCHAR(40) NOT NULL,
+         PRIMARY KEY (store_code, order_no, line_no),
+         FOREIGN KEY (store_code, order_no) REFERENCES "${P}store_orders"(store_code, order_no) ON DELETE CASCADE
+       )`,
+      // A foreign key over two columns of its own.
+      `CREATE TABLE "${P}shipments" (
+         id SERIAL PRIMARY KEY,
+         carrier VARCHAR(40) NOT NULL,
+         order_store_code VARCHAR(8) NOT NULL,
+         order_order_no INTEGER,
+         FOREIGN KEY (order_store_code, order_order_no) REFERENCES "${P}store_orders"(store_code, order_no)
+       )`,
     ];
   }
   return [
@@ -124,6 +154,27 @@ function sourceDdl(type: TestDriverConfig["type"]): string[] {
        tag VARCHAR(30) NOT NULL,
        PRIMARY KEY (post_id, tag),
        CONSTRAINT \`${P}fk_tags_post\` FOREIGN KEY (post_id) REFERENCES \`${P}posts\` (id)
+     ) ENGINE=InnoDB`,
+    `CREATE TABLE \`${P}store_orders\` (
+       store_code VARCHAR(8) NOT NULL,
+       order_no INT NOT NULL,
+       title VARCHAR(40) NOT NULL,
+       PRIMARY KEY (store_code, order_no)
+     ) ENGINE=InnoDB`,
+    `CREATE TABLE \`${P}order_items\` (
+       store_code VARCHAR(8) NOT NULL,
+       order_no INT NOT NULL,
+       line_no INT NOT NULL,
+       sku VARCHAR(40) NOT NULL,
+       PRIMARY KEY (store_code, order_no, line_no),
+       CONSTRAINT \`${P}fk_items_order\` FOREIGN KEY (store_code, order_no) REFERENCES \`${P}store_orders\` (store_code, order_no) ON DELETE CASCADE
+     ) ENGINE=InnoDB`,
+    `CREATE TABLE \`${P}shipments\` (
+       id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+       carrier VARCHAR(40) NOT NULL,
+       order_store_code VARCHAR(8) NOT NULL,
+       order_order_no INT NULL,
+       CONSTRAINT \`${P}fk_shipments_order\` FOREIGN KEY (order_store_code, order_order_no) REFERENCES \`${P}store_orders\` (store_code, order_no)
      ) ENGINE=InnoDB`,
   ];
 }

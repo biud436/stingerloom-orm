@@ -9,6 +9,7 @@ import {
   lit,
   noteLines,
   referentialActionEntries,
+  relationColumnEntries,
   relationColumnOptions,
 } from "./emitSyntax";
 import { fileBase } from "./lowering/Naming";
@@ -181,6 +182,13 @@ function columnChain(field: ModelColumnField): string {
   return parts.join(".");
 }
 
+/** The `relationColumn` option of a relation, a list for a key over several columns. */
+function relationColumnLines(field: ModelRelationField): string[] {
+  const entries = relationColumnEntries(field);
+  if (!entries) return [`  relationColumn: ${relationColumnOptions(field)},`];
+  return ["  relationColumn: [", ...entries.map((entry) => `    ${entry},`), "  ],"];
+}
+
 /** The lines of one relation field, at zero indentation. */
 function relationLines(field: ModelRelationField): string[] {
   // A self-referencing entity cannot also name its own row type as the
@@ -189,7 +197,7 @@ function relationLines(field: ModelRelationField): string[] {
   const shape = field.selfReference ? "" : `<${field.targetClass}>`;
   return [
     `${field.propertyName}: t.manyToOne${shape}((): AnyEntityClass => ${field.targetClass}, {`,
-    `  relationColumn: ${relationColumnOptions(field)},`,
+    ...relationColumnLines(field),
     ...referentialActionEntries(field).map((entry) => `  ${entry},`),
     "}),",
   ];
