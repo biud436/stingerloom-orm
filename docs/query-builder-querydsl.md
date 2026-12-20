@@ -284,6 +284,49 @@ injection risk.
 aliased columns with aggregates in the same `select([...])` call is also
 supported.
 
+### Result types
+
+Each literal alias becomes a key of the row type that `getMany()`,
+`getPartialMany()` and `getRawMany()` return, so a mistyped key is a
+compile error:
+
+```typescript
+const o = qAlias(Order, "o");
+
+const rows = await em.createQueryBuilder(Order, "o")
+  .select([
+    o.id.count().as("total"),
+    o.amount.sumIf(o.status.eq("refunded")).as("refunds"),
+    o.status.as("status"),
+  ])
+  .groupBy(["o.status"])
+  .getRawMany();
+// rows: { total: number | string; refunds: number | string | null; status: unknown }[]
+
+rows[0].totl; // error: Property 'totl' does not exist
+```
+
+The value types are what the drivers return. Nothing is converted:
+
+| Expression | Value type | Why |
+|---|---|---|
+| `count()`, `countDistinct()`, `countIf()` | `number \| string` | `pg` returns a `BIGINT` count as a string |
+| `sum()`, `avg()`, `sumIf()` | `number \| string \| null` | `DECIMAL` / `NUMERIC` arrive as strings, and the result is `NULL` over no rows |
+| `min()`, `max()`, a column, a JSON path, any other expression | `unknown` | the value as the driver returns it |
+
+To get numbers, pass a `coerce` map, and the row type you declare
+replaces the inferred one: `getRawMany<{ total: number }>({ coerce: { total: "number" } })`.
+
+`addSelect()` adds its key to the current row type, and so do
+`addSelect(sql, "alias")` (typed `unknown`), `addSelectSubquery()`
+(`unknown`) and `withCount()` (`number | string`). On a query for
+entities, the key is added to the entity type.
+
+When a key cannot be named, the row also accepts any other key as
+`unknown`. That happens for an aggregate without `.as()`, which is keyed
+`agg_<func>_<col>`, and for an alias held in a `string` variable rather
+than written as a literal.
+
 ## Null handling — `coalesce()` / `nullif()`
 
 `coalesce(a, b, c, …)` returns the first non-null argument. `nullif(a,

@@ -8,7 +8,13 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
 
 ## [Unreleased]
 
+### Changed
+
+- **`select()` with aggregates or `.as("alias")` expressions is typed by its aliases instead of `any`.** `getMany()`, `getPartialMany()` and `getRawMany()` return a row with one key per literal alias, so a mistyped key is a compile error. The values are typed as drivers return them: `count()` is `number | string`, `sum()` / `avg()` are `number | string | null`, and other expressions `unknown`. Code that read these rows as `any`, such as `rows[0].total.toFixed()`, now needs a `coerce` map with a declared row type (`getRawMany<{ total: number }>({ coerce: { total: "number" } })`) or a conversion. Types only: nothing changes at run time.
+
 ### Added
+
+- **`addSelect()`, `withCount()` and `addSelectSubquery()` add their column to the result type.** `SelectQueryBuilder` gains a third type parameter, the row type of `getRawMany()` (default `Record<string, unknown>`), which `getRawMany()` / `getRawOne()` use when given no type argument. `pipe()` returns what its function returns.
 
 - **`stingerloom migrate:check` checks the migrations against the entities.** It applies every migration to an empty database (`--shadow-database <name>`, or an in-memory database on SQLite), compares the schema with the entities as `migrate:generate` does, then reverts every migration. It exits 1 when a migration fails, the schema differs (listing the statements `migrate:generate` would write), or a table is left after the revert. A database that holds a table is refused. `MigrationCli` gains `migrateCheck()`.
 - **The migration runner warns when an applied migration has changed.** `__migrations` gains a `checksum` column: a SHA-256 of each migration's `up()` and `down()` source, recorded when it is applied. `runAll()`, `status()`, `rollback()` and `revertLast()` log a warning for an applied migration whose checksum differs; the run goes on. A tracking table from before this version gets the column on the next run or status check, and `runAll()` fills in its rows from the migrations as they are then. A different TypeScript version or compile target also changes the checksum; setting a row's checksum to NULL makes the next run record the current one.

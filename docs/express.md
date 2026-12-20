@@ -536,7 +536,7 @@ Choose your execution method by what you want back:
 |---|---|---|
 | `getMany()` / `getOne()` | entity instances | normal reads; rejects partial selects that drop non-nullable columns |
 | `getPartialMany()` | plain objects | projections — list views that select a few columns |
-| `getRawMany()` | untyped rows | aggregates and hand-written expressions |
+| `getRawMany()` | rows keyed by the query's aliases | aggregates and hand-written expressions |
 | `paginate()` / `getCursor()` | page / cursor result | paginated endpoints |
 | `getCount()` / `getSum()` / `exists()` | scalar | counters and existence checks |
 

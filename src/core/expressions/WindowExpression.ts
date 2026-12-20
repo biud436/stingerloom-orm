@@ -127,7 +127,7 @@ export class WindowBuilder {
   }
 
   /** Shorthand — finalize with a SELECT alias. */
-  as(alias: string): AliasedExpression {
+  as<N extends string>(alias: N): AliasedExpression<unknown, N> {
     return this.toScalar().as(alias);
   }
 

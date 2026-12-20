@@ -60,12 +60,16 @@ import type { SelectQueryBuilder } from "../SelectQueryBuilder";
  *
  * @internal
  */
-export abstract class SelectQueryBuilderExecution<T, TResult> extends SelectQueryBuilderRendering<T> {
+export abstract class SelectQueryBuilderExecution<
+  T,
+  TResult,
+  TRaw = Record<string, unknown>,
+> extends SelectQueryBuilderRendering<T> {
   /**
    * Create a shallow clone of this query builder.
    * Useful for building variations of the same base query.
    */
-  abstract clone(): SelectQueryBuilder<T, TResult>;
+  abstract clone(): SelectQueryBuilder<T, TResult, TRaw>;
 
   // ── EXECUTION: Safe (class instances) ───────────────────
 
@@ -920,6 +924,8 @@ export abstract class SelectQueryBuilderExecution<T, TResult> extends SelectQuer
    * (e.g. `addSelect(sql\`COUNT(*)\`, "cnt")`). No deserialization,
    * no validation.
    *
+   * The row type defaults to the keys `select()` / `addSelect()` named with
+   * `.as("alias")`, or `Record<string, unknown>` when they named none.
    * Pass a type parameter to declare the row shape, and an optional
    * `coerce` map to normalize driver-native values — `mysql2` returns
    * `BIGINT` / `DECIMAL` as strings, `pg` returns `NUMERIC` as strings,
@@ -936,7 +942,7 @@ export abstract class SelectQueryBuilderExecution<T, TResult> extends SelectQuer
    *   });
    * ```
    */
-  async getRawMany<T = Record<string, unknown>>(
+  async getRawMany<T = TRaw>(
     options?: RawResultOptions<T>,
   ): Promise<T[]> {
     const built = this.toSql();
@@ -954,7 +960,7 @@ export abstract class SelectQueryBuilderExecution<T, TResult> extends SelectQuer
    * Accepts the same type parameter and `coerce` option as
    * {@link getRawMany}.
    */
-  async getRawOne<T = Record<string, unknown>>(
+  async getRawOne<T = TRaw>(
     options?: RawResultOptions<T>,
   ): Promise<T | null> {
     if (this.limitValue === undefined) {

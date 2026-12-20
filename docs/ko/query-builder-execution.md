@@ -552,7 +552,7 @@ const emails = await em
 
 | 메서드 | 반환 | 설명 |
 |--------|------|------|
-| `getRawMany<T>(options?)` | `T[]` | plain object (타입 인자 없으면 `Record<string, unknown>`) |
+| `getRawMany<T>(options?)` | `T[]` | plain object. 타입 인자를 생략하면 행 타입은 쿼리에서 지정한 별칭마다 키가 하나씩 있습니다. 별칭을 하나도 지정하지 않았으면 `Record<string, unknown>`입니다. [결과 타입](./query-builder-querydsl.md#결과-타입) 참고 |
 | `getRawOne<T>(options?)` | `T \| null` | 단일 plain object 또는 null |
 
 결과에 엔티티에 없는 계산 컬럼이 섞일 때 씁니다(예: `addSelect(sql`COUNT(*)`, "cnt")`). 역직렬화는 하지 않습니다.
@@ -660,7 +660,7 @@ await qb.select(["bio"]).getPartialMany();  // OK: plain object
 | `em.save()`에 넘길 데이터 | `getMany()` | 전체 생명주기를 지원하는 클래스 인스턴스 |
 | EntitySubscriber / 생명주기 훅 | `getMany()` | 클래스 인스턴스만 `listenTo()`에 매칭 |
 | 읽기 전용 API 응답 | `getPartialMany()` | 타입 있는 DTO, 컴파일 시점 안전, 가벼움 |
-| 집계 / 계산 컬럼 | `getRawMany()` | `addSelect(sql`COUNT(*)`, "cnt")`는 `Pick`으로 타이핑 불가 |
+| 집계 / 계산 컬럼 | `getRawMany()` | 별칭이 키가 됨. `addSelect(sql`COUNT(*)`, "cnt")`의 `cnt`는 `unknown`, `count().as("total")`의 `total`은 `number \| string` |
 | 존재 여부 확인 | `exists()` | boolean만 반환. 데이터는 조회하지 않음 |
 
 `em.find()`에 `select` 옵션을 주면 반환 타입도 같은 방식으로 좁혀집니다([선택하지 않은 컬럼은 어떻게 되나요?](./entity-manager-querying.md#선택하지-않은-컬럼)). 그래서 타입 있는 투영에 쿼리 빌더가 꼭 필요하지는 않습니다.

@@ -353,7 +353,7 @@ class JsonPathExpressionBase {
    * qb.select([u.metadata.profile.email.as("contact")]).getRawMany();
    * ```
    */
-  as(alias: string): AliasedExpression {
+  as<N extends string>(alias: N): AliasedExpression<unknown, N> {
     const ref = this._ref;
     const path = this._path;
     const meta = this._meta;

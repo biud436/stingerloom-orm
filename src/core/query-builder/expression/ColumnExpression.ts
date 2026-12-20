@@ -323,7 +323,7 @@ export class ColumnExpression {
    * qb.select([u.firstName.as("name"), u.age.as("years")]).getRawMany();
    * ```
    */
-  as(alias: string): AliasedExpression {
+  as<N extends string>(alias: N): AliasedExpression<unknown, N> {
     const ref = this.ref;
     return new AliasedExpression(alias, (resolveColumn) =>
       sql`${raw(resolveColumn(ref))}`,
@@ -609,27 +609,27 @@ export class ColumnExpression {
   // ── Aggregate helpers (Tier 1) ─────────────────────────
 
   /** `COUNT(column)` aggregate. */
-  count(): AggregateExpression {
-    return new AggregateExpression(this.ref, "COUNT", false, undefined);
+  count(): AggregateExpression<number | string, undefined> {
+    return new AggregateExpression<number | string, undefined>(this.ref, "COUNT", false, undefined);
   }
   /** `COUNT(DISTINCT column)` aggregate. */
-  countDistinct(): AggregateExpression {
-    return new AggregateExpression(this.ref, "COUNT", true, undefined);
+  countDistinct(): AggregateExpression<number | string, undefined> {
+    return new AggregateExpression<number | string, undefined>(this.ref, "COUNT", true, undefined);
   }
   /** `SUM(column)` aggregate. */
-  sum(): AggregateExpression {
-    return new AggregateExpression(this.ref, "SUM", false, undefined);
+  sum(): AggregateExpression<number | string | null, undefined> {
+    return new AggregateExpression<number | string | null, undefined>(this.ref, "SUM", false, undefined);
   }
   /** `AVG(column)` aggregate. */
-  avg(): AggregateExpression {
-    return new AggregateExpression(this.ref, "AVG", false, undefined);
+  avg(): AggregateExpression<number | string | null, undefined> {
+    return new AggregateExpression<number | string | null, undefined>(this.ref, "AVG", false, undefined);
   }
   /** `MIN(column)` aggregate. */
-  min(): AggregateExpression {
+  min(): AggregateExpression<unknown, undefined> {
     return new AggregateExpression(this.ref, "MIN", false, undefined);
   }
   /** `MAX(column)` aggregate. */
-  max(): AggregateExpression {
+  max(): AggregateExpression<unknown, undefined> {
     return new AggregateExpression(this.ref, "MAX", false, undefined);
   }
 
@@ -643,7 +643,7 @@ export class ColumnExpression {
    * qb.select([u.id.countIf(u.status.eq("active")).as("active")]);
    * ```
    */
-  countIf(condition: ConditionLike): AggregateExpression {
+  countIf(condition: ConditionLike): AggregateExpression<number | string, undefined> {
     return this.count().filter(condition);
   }
 
@@ -657,7 +657,7 @@ export class ColumnExpression {
    * qb.select([o.amount.sumIf(o.type.eq("refund")).as("refunds")]);
    * ```
    */
-  sumIf(condition: ConditionLike): AggregateExpression {
+  sumIf(condition: ConditionLike): AggregateExpression<number | string | null, undefined> {
     return this.sum().filter(condition);
   }
 

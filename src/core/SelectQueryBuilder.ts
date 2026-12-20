@@ -61,6 +61,7 @@ import {
 } from "./select-query-builder/SelectQueryBuilderCore";
 import { SelectQueryBuilderExecution } from "./select-query-builder/SelectQueryBuilderExecution";
 import { registerSelectQueryBuilder } from "./select-query-builder/builderFactory";
+import type { BuilderRow, NamedColumn, ProjectionRow } from "./select-query-builder/ProjectionRow";
 import type {
   RowValidator,
   ArrayValidator,
@@ -136,7 +137,11 @@ type OrderBySpec<T> = {
  * users[0].email; // ✗ Compile error — "email" not in Pick<User, "id" | "name">
  * ```
  */
-export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderExecution<T, TResult> {
+export class SelectQueryBuilder<
+  T,
+  TResult = T,
+  TRaw = Record<string, unknown>,
+> extends SelectQueryBuilderExecution<T, TResult, TRaw> {
   // ── Helpers ──────────────────────────────────────────────
 
   /**
@@ -274,39 +279,46 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderExecut
   ): SelectQueryBuilder<T, Pick<T, K>>;
   select(columns: "*"): SelectQueryBuilder<T, T>;
   /**
-   * Seed the SELECT clause with one or more {@link AggregateExpression}s.
+   * Seed the SELECT clause with one or more {@link AggregateExpression}s
+   * and {@link AliasedExpression}s: aggregates, and columns or JSON-path
+   * extractions tagged with a result alias via `.as("name")`. A list mixing
+   * both is rendered as a parameterized SELECT fragment so JSON path
+   * literals survive execution.
    *
-   * Result keying: aggregate columns are exposed under their alias — either
-   * the one passed to `.as("name")` or the deterministic default from
-   * `AggregateExpression.getAlias()` (e.g. `agg_count_id`). Prefer
-   * `getRawMany()` when the projection is aggregate-only, since TResult
-   * no longer matches the entity shape.
+   * Result keying: each column is exposed under its alias, either the one
+   * passed to `.as("name")` or, for an aggregate without one, the
+   * deterministic default from `AggregateExpression.getAlias()` (e.g.
+   * `agg_count_id`).
+   *
+   * The result type of `getMany()`, `getPartialMany()` and `getRawMany()`
+   * has one key per literal alias. `COUNT` is typed `number | string`,
+   * `SUM` / `AVG` `number | string | null`, and other expressions
+   * `unknown`: drivers return a `BIGINT` or `DECIMAL` as a string, and
+   * nothing is converted. When an alias is not a literal, or an aggregate
+   * has none, the row also accepts any other key as `unknown`.
+   *
+   * @example
+   * ```ts
+   * const rows = await qb
+   *   .select([o.id.count().as("total"), o.amount.sumIf(refunded).as("refunds")])
+   *   .getRawMany();
+   * // rows: { total: number | string; refunds: number | string | null }[]
+   * ```
    */
-  select(aggregate: AggregateExpression): SelectQueryBuilder<T, any>;
-  select(aggregates: AggregateExpression[]): SelectQueryBuilder<T, any>;
-  /**
-   * Seed the SELECT clause with one or more {@link AliasedExpression}s
-   * — columns or JSON-path extractions tagged with an explicit result
-   * alias via `.as("name")`. Mix of {@link AliasedExpression} and
-   * {@link AggregateExpression} is supported; the list is rendered as a
-   * parameterized SELECT fragment so JSON path literals survive
-   * execution.
-   */
-  select(aliased: AliasedExpression): SelectQueryBuilder<T, any>;
-  select(aliased: AliasedExpression[]): SelectQueryBuilder<T, any>;
-  select(
-    projections: Array<AliasedExpression | AggregateExpression>,
-  ): SelectQueryBuilder<T, any>;
+  select<P extends AggregateExpression<any, any> | AliasedExpression<any, any>>(
+    projection: P,
+  ): SelectQueryBuilder<T, ProjectionRow<P>, ProjectionRow<P>>;
+  select<P extends AggregateExpression<any, any> | AliasedExpression<any, any>>(
+    projections: P[],
+  ): SelectQueryBuilder<T, ProjectionRow<P>, ProjectionRow<P>>;
   select<K extends ColumnOf<T>>(
     columns:
       | K[]
       | "*"
-      | AggregateExpression
-      | AggregateExpression[]
-      | AliasedExpression
-      | AliasedExpression[]
-      | Array<AliasedExpression | AggregateExpression>,
-  ): SelectQueryBuilder<T, any> {
+      | AggregateExpression<any, any>
+      | AliasedExpression<any, any>
+      | Array<AliasedExpression<any, any> | AggregateExpression<any, any>>,
+  ): SelectQueryBuilder<T, any, any> {
     if (isAliasedExpression(columns)) {
       return this.selectAliased([columns]);
     }
@@ -463,8 +475,13 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderExecut
     return resolveColumnOrExpression(token, internalState(this).columnResolver, clause);
   }
 
-  addSelect(expr: AggregateExpression): this;
-  addSelect(expr: AliasedExpression): this;
+  /**
+   * Append an aggregate or an aliased expression to the SELECT list. Its
+   * alias becomes a key of the result type, typed as in {@link select}.
+   */
+  addSelect<P extends AggregateExpression<any, any> | AliasedExpression<any, any>>(
+    expr: P,
+  ): SelectQueryBuilder<T, TResult & ProjectionRow<P>, TRaw & ProjectionRow<P>>;
   /**
    * #372: expression-builder form. The callback receives the same
    * dialect-portable `e` context as `@ComputedColumn({ expression })` —
@@ -476,14 +493,26 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderExecut
    * qb.addSelect((e) => e.count("node.name").sub(1), "depth")
    * qb.addSelect((e) => e.col("c.rgt").sub(e.col("c.lft").add(1)).div(2).floor(), "children")
    * ```
+   *
+   * The column's key is added to the result type: `alias` when given, or
+   * the alias of the returned expression.
    */
-  addSelect(
-    builder: (
-      e: SelectExpressionContext,
-    ) => ScalarExpression | AggregateExpression | AliasedExpression,
-    alias?: string,
-  ): this;
-  addSelect(expr: Sql | string, alias?: string): this;
+  addSelect<
+    R extends ScalarExpression | AggregateExpression<any, any> | AliasedExpression<any, any>,
+    N extends string = never,
+  >(
+    builder: (e: SelectExpressionContext) => R,
+    alias?: N,
+  ): SelectQueryBuilder<T, TResult & BuilderRow<R, N>, TRaw & BuilderRow<R, N>>;
+  /**
+   * Append a raw SQL or string column. With `alias`, the key is added to
+   * the result type as `unknown`.
+   */
+  addSelect<N extends string>(
+    expr: Sql | string,
+    alias: N,
+  ): SelectQueryBuilder<T, TResult & NamedColumn<N, unknown>, TRaw & NamedColumn<N, unknown>>;
+  addSelect(expr: Sql | string): this;
   addSelect(
     expr:
       | Sql
@@ -494,7 +523,7 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderExecut
           e: SelectExpressionContext,
         ) => ScalarExpression | AggregateExpression | AliasedExpression),
     alias?: string,
-  ): this {
+  ): SelectQueryBuilder<T, any, any> {
     if (typeof expr === "function") {
       const result = expr(getExpressionContext());
       if (isScalarExpression(result)) {
@@ -1395,12 +1424,14 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderExecut
     schema: TSchema,
   ): SelectQueryBuilder<
     T,
-    TSchema extends { parse(data: unknown): infer O } ? O : never
+    TSchema extends { parse(data: unknown): infer O } ? O : never,
+    TRaw
   > {
     this.rowValidator = schema as unknown as RowValidator<TResult>;
     return this as unknown as SelectQueryBuilder<
       T,
-      TSchema extends { parse(data: unknown): infer O } ? O : never
+      TSchema extends { parse(data: unknown): infer O } ? O : never,
+      TRaw
     >;
   }
 
@@ -1474,8 +1505,11 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderExecut
    *   .pipe(withPagination(2, 20))
    *   .getMany();
    * ```
+   *
+   * The result is whatever `fn` returns, so a transform may widen the
+   * result type, as `addSelect(count.as("n"))` does.
    */
-  pipe(fn: (qb: this) => this): this {
+  pipe<R = this>(fn: (qb: this) => R): R {
     return fn(this);
   }
 
@@ -1608,17 +1642,26 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderExecut
    *   .getRawMany();
    * ```
    */
-  withCount(
-    relation: string,
-    alias?: string,
+  withCount<R extends string, N extends string = `${R}_count`>(
+    relation: R,
+    alias?: N,
     fn?: (subQb: SelectQueryBuilder<any, any>) => void,
-  ): this {
+  ): SelectQueryBuilder<
+    T,
+    TResult & NamedColumn<N, number | string>,
+    TRaw & NamedColumn<N, number | string>
+  > {
     const countSql = this.buildRelationCountSubquery(relation, fn);
     const colAlias = alias ?? `${relation}_count`;
     this.selectExpressions.push(
       sql`(${countSql}) AS ${raw(this.em.wrap(colAlias))}`,
     );
-    return this;
+    // The same builder, its result type widened by the count column.
+    return this as unknown as SelectQueryBuilder<
+      T,
+      TResult & NamedColumn<N, number | string>,
+      TRaw & NamedColumn<N, number | string>
+    >;
   }
 
   /**
@@ -1754,12 +1797,19 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderExecut
    *   );
    * ```
    */
-  addSelectSubquery(subQb: SubqueryInput, alias: string): this {
+  addSelectSubquery<N extends string>(
+    subQb: SubqueryInput,
+    alias: N,
+  ): SelectQueryBuilder<T, TResult & NamedColumn<N, unknown>, TRaw & NamedColumn<N, unknown>> {
     const subSql = this.resolveSubquery(subQb).toSql();
     this.selectExpressions.push(
       sql`(${subSql}) AS ${raw(this.em.wrap(alias))}`,
     );
-    return this;
+    return this as unknown as SelectQueryBuilder<
+      T,
+      TResult & NamedColumn<N, unknown>,
+      TRaw & NamedColumn<N, unknown>
+    >;
   }
 
   /**
@@ -1859,8 +1909,8 @@ export class SelectQueryBuilder<T, TResult = T> extends SelectQueryBuilderExecut
    * Create a shallow clone of this query builder.
    * Useful for building variations of the same base query.
    */
-  clone(): SelectQueryBuilder<T, TResult> {
-    const cloned = new SelectQueryBuilder<T, TResult>(this.entity, this.alias, this.em);
+  clone(): SelectQueryBuilder<T, TResult, TRaw> {
+    const cloned = new SelectQueryBuilder<T, TResult, TRaw>(this.entity, this.alias, this.em);
     cloned.selectColumns = this.selectColumns === "*" ? "*" : [...this.selectColumns as string[]];
     cloned.distinct = this.distinct;
     cloned.whereClauses = [...this.whereClauses];
