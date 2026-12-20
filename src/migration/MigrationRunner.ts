@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { createHash } from "crypto";
 import { ISqlDriver } from "../dialects/SqlDriver";
 import { sqlStringLiteral } from "../utils/escapeSqlLiteral";
 import { Logger } from "../utils";
@@ -15,6 +16,17 @@ import { asError, MigrationListeners } from "./MigrationListeners";
  * added in the same transaction).
  */
 const TRANSACTION_BLOCK_ERROR = /(?:inside|within) a transaction|unsafe use of new value/i;
+
+/**
+ * The checksum recorded with `migration`: a SHA-256 of the source of its
+ * `up()` and `down()`. Editing either changes it. So does compiling them
+ * differently (another TypeScript version or target).
+ */
+function migrationChecksum(migration: Migration): string {
+  return createHash("sha256")
+    .update(`${String(migration.up)}\n${String(migration.down)}`)
+    .digest("hex");
+}
 
 function withoutFinalPeriod(message: string): string {
   return message.replace(/[.\s]+$/, "");
@@ -43,6 +55,12 @@ export interface MigrationResult {
 export interface MigrationRecord {
   name: string;
   executed_at: string;
+  /**
+   * The checksum of the migration's `up()` and `down()` when it was applied.
+   * Null for a row written before checksums were recorded, until the next
+   * `runAll()` fills it in.
+   */
+  checksum?: string | null;
 }
 
 /**
@@ -136,6 +154,8 @@ export abstract class MigrationRunner {
     MigrationRunner.name,
     this.logger,
   );
+  /** Whether the tracking table is known to have its checksum column. */
+  private checksumColumnReady = false;
 
   constructor(
     migrations: Migration[],
@@ -295,9 +315,87 @@ export abstract class MigrationRunner {
       `CREATE TABLE IF NOT EXISTS ${w(this.tableName)} (` +
         `${w("id")} ${this.autoIncrementPkDefinition()}, ` +
         `${w("name")} VARCHAR(255) NOT NULL UNIQUE, ` +
-        `${w("executed_at")} TIMESTAMP DEFAULT CURRENT_TIMESTAMP` +
+        `${w("executed_at")} TIMESTAMP DEFAULT CURRENT_TIMESTAMP, ` +
+        `${w("checksum")} VARCHAR(64)` +
         `)`,
     );
+    await this.ensureChecksumColumn();
+  }
+
+  /**
+   * Adds the checksum column to a tracking table created before checksums
+   * were recorded.
+   */
+  private async ensureChecksumColumn(): Promise<void> {
+    if (this.checksumColumnReady) return;
+    if (!(await this.hasChecksumColumn())) {
+      const w = (n: string) => this.wrapIdentifier(n);
+      try {
+        await this.queryRunner.query(
+          `ALTER TABLE ${w(this.tableName)} ADD COLUMN ${w("checksum")} VARCHAR(64)`,
+        );
+      } catch (e) {
+        // Another runner may have added it in the meantime.
+        if (!(await this.hasChecksumColumn())) throw e;
+      }
+    }
+    this.checksumColumnReady = true;
+  }
+
+  private async hasChecksumColumn(): Promise<boolean> {
+    const w = (n: string) => this.wrapIdentifier(n);
+    try {
+      await this.queryRunner.query(
+        `SELECT ${w("checksum")} FROM ${w(this.tableName)} WHERE 1 = 0`,
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** The checksum recorded with each applied migration, by name. */
+  private async recordedChecksums(): Promise<Map<string, string | null>> {
+    const w = (n: string) => this.wrapIdentifier(n);
+    const rows = this.normalizeRows(
+      await this.queryRunner.query(
+        `SELECT ${w("name")}, ${w("checksum")} FROM ${w(this.tableName)}`,
+      ),
+    );
+    return new Map(rows.map((row: any) => [row.name, row.checksum ?? null]));
+  }
+
+  /**
+   * Warns about each applied migration among `names` whose `up()` or
+   * `down()` changed since it was applied. With `fill`, a row recorded
+   * without a checksum gets the current one.
+   */
+  private async compareChecksums(names: readonly string[], fill: boolean): Promise<void> {
+    if (names.length === 0) return;
+    const recorded = await this.recordedChecksums();
+    const w = (n: string) => this.wrapIdentifier(n);
+    for (const name of names) {
+      const migration = this.migrations.find((m) => m.name === name);
+      if (!migration || !recorded.has(name)) continue;
+      const current = migrationChecksum(migration);
+      const stored = recorded.get(name);
+      if (stored == null) {
+        if (fill) {
+          await this.queryRunner.query(
+            `UPDATE ${w(this.tableName)} SET ${w("checksum")} = ${this.stringLiteral(current)} ` +
+              `WHERE ${w("name")} = ${this.stringLiteral(name)}`,
+          );
+        }
+      } else if (stored !== current) {
+        this.logger.warn(
+          `Migration "${name}" changed after it was applied: the checksum of its up() and down() ` +
+            `differs from the one recorded in ${this.tableName}. The database keeps the version that ran; ` +
+            `put the change in a new migration. Compiling with another TypeScript version or target also ` +
+            `changes the checksum: to accept the current version, set the row's checksum to NULL and the ` +
+            `next run records it.`,
+        );
+      }
+    }
   }
 
   /**
@@ -325,6 +423,7 @@ export abstract class MigrationRunner {
       const pending = await this.reportingThrown("up", async () => {
         await this.ensureMigrationTable();
         const executed = await this.getExecutedMigrations();
+        await this.compareChecksums(executed, true);
         await this.hooks.beforeAll?.(ctx);
         return this.migrations.filter((m) => !executed.includes(m.name));
       });
@@ -501,7 +600,7 @@ export abstract class MigrationRunner {
       };
       await (direction === "up" ? migration.up(context) : migration.down(context));
       try {
-        await this.track(direction, migration.name, (sql) => session.query(sql));
+        await this.track(direction, migration, (sql) => session.query(sql));
       } catch (trackError: unknown) {
         throw new TrackingFailure(trackError);
       }
@@ -528,7 +627,7 @@ export abstract class MigrationRunner {
     await (direction === "up" ? migration.up(context) : migration.down(context));
 
     try {
-      await this.track(direction, migration.name, (sql) => this.queryRunner.query(sql));
+      await this.track(direction, migration, (sql) => this.queryRunner.query(sql));
     } catch (trackError: unknown) {
       throw new TrackingFailure(trackError);
     }
@@ -560,12 +659,12 @@ export abstract class MigrationRunner {
 
   private track(
     direction: "up" | "down",
-    name: string,
+    migration: Migration,
     query: (sql: string) => Promise<any>,
   ): Promise<void> {
     return direction === "up"
-      ? this.recordMigration(name, query)
-      : this.removeMigrationRecord(name, query);
+      ? this.recordMigration(migration, query)
+      : this.removeMigrationRecord(migration.name, query);
   }
 
   /**
@@ -590,6 +689,7 @@ export abstract class MigrationRunner {
       if (!migration) {
         return this.notRegistered(lastName);
       }
+      await this.reportingThrown("down", () => this.compareChecksums([lastName], false));
 
       return this.runDown(migration);
     });
@@ -629,6 +729,7 @@ export abstract class MigrationRunner {
       const results: MigrationResult[] = [];
 
       const toRevert = executed.slice(-n).reverse();
+      await this.reportingThrown("down", () => this.compareChecksums(toRevert, false));
 
       for (const name of toRevert) {
         const migration = this.migrations.find((m) => m.name === name);
@@ -657,6 +758,7 @@ export abstract class MigrationRunner {
   }> {
     await this.ensureMigrationTable();
     const executed = await this.getExecutedMigrations();
+    await this.compareChecksums(executed, false);
     const pending = this.migrations
       .filter((m) => !executed.includes(m.name))
       .map((m) => m.name);
@@ -680,12 +782,13 @@ export abstract class MigrationRunner {
   }
 
   private async recordMigration(
-    name: string,
+    migration: Migration,
     query: (sql: string) => Promise<any>,
   ): Promise<void> {
     const w = (n: string) => this.wrapIdentifier(n);
     await query(
-      `INSERT INTO ${w(this.tableName)} (${w("name")}) VALUES (${this.stringLiteral(name)})`,
+      `INSERT INTO ${w(this.tableName)} (${w("name")}, ${w("checksum")}) ` +
+        `VALUES (${this.stringLiteral(migration.name)}, ${this.stringLiteral(migrationChecksum(migration))})`,
     );
   }
 

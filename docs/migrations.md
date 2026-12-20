@@ -167,7 +167,8 @@ For PostgreSQL / SQLite, the table looks like this:
 CREATE TABLE IF NOT EXISTS "__migrations" (
   "id" SERIAL PRIMARY KEY,
   "name" VARCHAR(255) NOT NULL UNIQUE,
-  "executed_at" TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  "executed_at" TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  "checksum" VARCHAR(64)
 );
 ```
 
@@ -177,14 +178,15 @@ For MySQL:
 CREATE TABLE IF NOT EXISTS `__migrations` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `name` VARCHAR(255) NOT NULL UNIQUE,
-  `executed_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  `executed_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  `checksum` VARCHAR(64)
 );
 ```
 
-Every time a migration runs successfully, a row is inserted:
+Every time a migration runs successfully, a row is inserted with a [checksum](#changed-migrations) of the migration:
 
 ```sql
-INSERT INTO "__migrations" ("name") VALUES ('CreateUsersTable');
+INSERT INTO "__migrations" ("name", "checksum") VALUES ('CreateUsersTable', '9f2c...');
 ```
 
 When you run migrations again, the runner queries this table first:
@@ -202,6 +204,24 @@ When you rollback, the corresponding row is deleted:
 DELETE FROM "__migrations" WHERE "name" = 'AddPhoneToUsers';
 ```
 
+### Changed Migrations
+
+A migration that already ran is not run again, so editing it later changes nothing in the database. To catch that, the runner records a checksum with each migration: a SHA-256 of the source of its `up()` and `down()`. When `migrate:run`, `migrate:status` or a rollback finds an applied migration whose checksum differs from the recorded one, it logs a warning:
+
+```
+WARN [MigrationRunner] Migration "AddPhoneToUsers" changed after it was applied: ...
+```
+
+The warning does not stop the run. Put the change in a new migration instead of editing the applied one.
+
+The checksum covers the compiled code of `up()` and `down()`, not the file. So a different TypeScript version or compile target can change it without any edit, and a helper method they call is not covered. To accept the current version of a migration, set its checksum to NULL. The next `migrate:run` records the current one:
+
+```sql
+UPDATE "__migrations" SET "checksum" = NULL WHERE "name" = 'AddPhoneToUsers';
+```
+
+A `__migrations` table created before checksums were recorded gets the column on the next run or status check. Its rows have no checksum until the next `migrate:run` fills them in from the migrations as they are then.
+
 ---
 
 ## Migrations Run in a Transaction
@@ -211,7 +231,7 @@ On PostgreSQL and SQLite, the runner applies each migration in a transaction, to
 ```sql
 BEGIN;
 -- every statement up() runs
-INSERT INTO "__migrations" ("name") VALUES ('AddPhoneToUsers');
+INSERT INTO "__migrations" ("name", "checksum") VALUES ('AddPhoneToUsers', '3b7e...');
 COMMIT;
 ```
 

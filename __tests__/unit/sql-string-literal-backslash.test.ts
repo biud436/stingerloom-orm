@@ -84,6 +84,8 @@ describe("column default with a backslash", () => {
   });
 });
 
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 describe("migration tracking row with a backslash in the name", () => {
   function setup() {
     const queries: string[] = [];
@@ -116,7 +118,8 @@ describe("migration tracking row with a backslash in the name", () => {
     const { queries, queryRunner, driver, migrations } = setup();
     await new Runner(migrations, driver, queryRunner).runAll();
     const insert = queries.find((q) => q.startsWith("INSERT INTO"));
-    expect(insert).toContain(`VALUES (${literal})`);
+    // The name, then the migration's checksum.
+    expect(insert).toMatch(new RegExp(`VALUES \\(${escapeRegExp(literal)}, E?'[0-9a-f]{64}'\\)$`));
   });
 });
 
