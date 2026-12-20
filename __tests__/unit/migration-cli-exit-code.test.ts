@@ -17,6 +17,7 @@ import * as os from "os";
 import {
   parseArgs,
   migrationFailures,
+  shadowDatabaseOptions,
 } from "../../src/migration/cli-entry";
 
 const projectRoot = path.resolve(__dirname, "../..");
@@ -114,6 +115,44 @@ describe("parseArgs", () => {
 
     expect(parsed.style).toBe("code-first");
     expect(parsed.errors).toEqual([]);
+  });
+});
+
+describe("migrate:check shadow database", () => {
+  it("parses --shadow-database", () => {
+    const parsed = parseArgs(["node", "cli", "migrate:check", "--shadow-database", "app_shadow"]);
+
+    expect(parsed.command).toBe("migrate:check");
+    expect(parsed.shadowDatabase).toBe("app_shadow");
+    expect(parsed.errors).toEqual([]);
+  });
+
+  it("replaces only the database of the config's connection", () => {
+    const options = { type: "postgres", host: "db", username: "app", database: "app", schema: "s" };
+
+    expect(shadowDatabaseOptions(options, "app_shadow")).toEqual({ ...options, database: "app_shadow" });
+  });
+
+  it("uses an in-memory database on SQLite when none is named", () => {
+    expect(shadowDatabaseOptions({ type: "sqlite", database: "./app.db" }, undefined)).toEqual({
+      type: "sqlite",
+      database: ":memory:",
+    });
+  });
+
+  it("requires a database on PostgreSQL and MySQL", () => {
+    expect(() => shadowDatabaseOptions({ type: "postgres", database: "app" }, undefined)).toThrow(
+      "migrate:check needs an empty database",
+    );
+    expect(() => shadowDatabaseOptions({ type: "mysql", database: "app" }, undefined)).toThrow(
+      "migrate:check needs an empty database",
+    );
+  });
+
+  it("refuses the database the config names", () => {
+    expect(() => shadowDatabaseOptions({ type: "postgres", database: "app" }, "app")).toThrow(
+      'is the database in the config',
+    );
   });
 });
 
@@ -350,6 +389,31 @@ function runCli(args: string[], env: NodeJS.ProcessEnv = {}): CliRun {
 
       expect(run.status).toBe(1);
       expect(run.stderr).toContain('Unknown option: "--ouput"');
+      expect(run.output).not.toContain("Running pending migrations");
+    });
+
+    it("exits 0 when migrate:check applies, compares and reverts every migration", () => {
+      const run = runCli(["migrate:check", "--config", configArg(configPath)]);
+
+      expect(run.status).toBe(0);
+      expect(run.output).toContain("migrate:check passed");
+    });
+
+    it("exits 1 when migrate:check cannot revert a migration", () => {
+      const run = runCli(["migrate:check", "--config", configArg(configPath)], {
+        SMOKE_DOWN_FAILS: "1",
+      });
+
+      expect(run.status).toBe(1);
+      expect(run.output).toContain("smoke rollback failure");
+      expect(run.output).toContain("migrate:check failed");
+    });
+
+    it("exits 1 for --shadow-database on another command", () => {
+      const run = runCli(["migrate:run", "--shadow-database", "x", "--config", configArg(configPath)]);
+
+      expect(run.status).toBe(1);
+      expect(run.stderr).toContain("--shadow-database applies to migrate:check only");
       expect(run.output).not.toContain("Running pending migrations");
     });
 

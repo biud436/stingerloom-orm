@@ -301,6 +301,9 @@ npx stingerloom migrate:status
 
 # Auto-generate a migration from schema diff (see below)
 npx stingerloom migrate:generate
+
+# Apply every migration to an empty database, compare it with the entities, then revert
+npx stingerloom migrate:check --shadow-database mydb_check
 ```
 
 #### Config File
@@ -350,6 +353,7 @@ npx stingerloom migrate:generate --output ./src/migrations --name AddEmailIndex
 | `--config <path>` | Path to config file (default: auto-detect) |
 | `--output <dir>` | Output directory for generated migrations (default: `./migrations`) |
 | `--name <suffix>` | Migration name suffix for generated file |
+| `--shadow-database <name>` | Empty database for `migrate:check` (see [migrate:check](./cli.md#migrate-check)) |
 | `--help` | Show help message |
 
 > The CLI supports TypeScript config files natively via `ts-node` or `tsx`. If neither is installed, use `.js` config files.

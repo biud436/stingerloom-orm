@@ -142,6 +142,27 @@ npx stingerloom migrate:generate --output ./migrations --name add_posts
 
 This runs `SchemaDiff` to detect changes and produces a timestamped migration file with both `up()` and `down()` methods.
 
+### migrate:check
+
+Check that the migrations build the schema the entities describe. The command applies every migration to an empty database, compares the result with the entities, then reverts every migration.
+
+```bash
+npx stingerloom migrate:check --shadow-database myapp_check   # PostgreSQL, MySQL
+npx stingerloom migrate:check                                 # SQLite: an in-memory database
+```
+
+The check runs on the config's connection with only the database replaced by `--shadow-database`. Create that database beforehand and keep it for this command alone. A database that holds any table is refused, so the check never applies migrations to a database in use. The flag is required on PostgreSQL and MySQL, and it cannot name the database in the config. On SQLite it defaults to `:memory:`.
+
+The command exits 1 when any of these happens:
+
+- A migration's `up()` fails. The migrations applied before it are still reverted.
+- The schema the migrations build differs from the entities. The output lists the statements `migrate:generate` would write to close the gap.
+- A `down()` fails, or a table is left after every migration is reverted.
+
+When nothing is left, the command drops the tracking table too, so the database is empty for the next run. When a table is left, the tracking table stays as well and shows what was applied.
+
+The comparison is the one `migrate:generate` makes, so it misses the same changes (see [What the Schema Diff Does Not Compare](./migrations.md#what-the-schema-diff-does-not-compare)).
+
 ## CLI Options
 
 | Flag | Description | Default |
@@ -149,6 +170,7 @@ This runs `SchemaDiff` to detect changes and produces a timestamped migration fi
 | `--config <path>` | Path to config file | Auto-detected |
 | `--output <dir>` | Output directory for generated migrations | `./migrations` |
 | `--name <suffix>` | Name suffix for generated migration file | `auto_migration` |
+| `--shadow-database <name>` | Empty database `migrate:check` runs on, on the config's connection | `:memory:` on SQLite, required otherwise |
 | `--version` | Print the installed `@stingerloom/orm` version | -- |
 | `--help`, `-h` | Show help | -- |
 
@@ -166,6 +188,8 @@ Exit code 1 covers every failure the CLI can observe, including the one that is 
 ```bash
 npx stingerloom migrate:run && ./deploy.sh   # deploy only runs if every migration applied
 ```
+
+`migrate:check` exits 1 when the check finds a problem (see [migrate:check](#migrate-check)).
 
 Also exit 1: a config file that cannot be found, loaded, or parsed; a config whose `type` is missing or unsupported; an unknown command, an unknown option, or a missing option value. Errors are printed as a message and, where one applies, a suggestion -- not as a stack trace. `migrate:run` with nothing pending is a success (exit 0), as is `migrate:rollback` with nothing to roll back.
 
@@ -201,7 +225,7 @@ export default {
     username: "postgres",
     password: "password",
     database: "mydb",
-    entities: [User, Post],     // Required for migrate:generate
+    entities: [User, Post],     // Required for migrate:generate and migrate:check
   },
   migrations: [
     new CreateUsersTable(),
@@ -210,7 +234,7 @@ export default {
 };
 ```
 
-The `entities` array is only needed for `migrate:generate` -- that is how the CLI knows what your schema *should* look like. It accepts glob pattern strings as well as classes (`entities: ["./src/**/*.entity.ts"]`), resolved from the directory the CLI runs in. A matched file that fails to load stops the command with `OrmError(ENTITY_GLOB_LOAD_FAILED)`, naming each such file and its error — the same as at `register()`. The `migrations` array lists the migration classes in the order they should be executed.
+The `entities` array is only needed for `migrate:generate` and `migrate:check` -- that is how the CLI knows what your schema *should* look like. It accepts glob pattern strings as well as classes (`entities: ["./src/**/*.entity.ts"]`), resolved from the directory the CLI runs in. A matched file that fails to load stops the command with `OrmError(ENTITY_GLOB_LOAD_FAILED)`, naming each such file and its error — the same as at `register()`. The `migrations` array lists the migration classes in the order they should be executed.
 
 A flat `DatabaseClientOptions` object (no `connection` wrapper) is also accepted: `export default { type: "sqlite", database: "./app.sqlite", migrations: [] }`.
 
@@ -337,6 +361,7 @@ await cli.close();
 | `migrateRollback()` | `Promise<MigrationResult[]>` | Rollback last migration |
 | `migrateStatus()` | `Promise<{executed, pending}>` | Get migration status |
 | `migrateGenerate()` | `Promise<{filePath, sql}>` | Auto-generate migration |
+| `migrateCheck()` | `Promise<{ok, applied, differences, reverted, remainingTables}>` | Apply, compare and revert every migration on the connected database, which must be empty |
 | `setGenerateOptions(opts)` | `this` | Set output dir and name |
 
 ## Schema Diff Auto-Generation -- A Traced Example
