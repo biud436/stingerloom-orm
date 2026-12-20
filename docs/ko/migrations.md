@@ -167,7 +167,8 @@ PostgreSQL / SQLite에서는 테이블이 다음과 같습니다.
 CREATE TABLE IF NOT EXISTS "__migrations" (
   "id" SERIAL PRIMARY KEY,
   "name" VARCHAR(255) NOT NULL UNIQUE,
-  "executed_at" TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  "executed_at" TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  "checksum" VARCHAR(64)
 );
 ```
 
@@ -177,14 +178,15 @@ MySQL에서는 다음과 같습니다.
 CREATE TABLE IF NOT EXISTS `__migrations` (
   `id` INT AUTO_INCREMENT PRIMARY KEY,
   `name` VARCHAR(255) NOT NULL UNIQUE,
-  `executed_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  `executed_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  `checksum` VARCHAR(64)
 );
 ```
 
-마이그레이션이 성공할 때마다 행이 하나 삽입됩니다.
+마이그레이션이 성공할 때마다 행이 하나 삽입됩니다. 이 행에는 마이그레이션의 [체크섬(checksum)](#마이그레이션-수정-감지)도 함께 기록됩니다.
 
 ```sql
-INSERT INTO "__migrations" ("name") VALUES ('CreateUsersTable');
+INSERT INTO "__migrations" ("name", "checksum") VALUES ('CreateUsersTable', '9f2c...');
 ```
 
 마이그레이션을 다시 실행하면 러너가 먼저 이 테이블을 조회합니다.
@@ -202,6 +204,26 @@ SELECT "name" FROM "__migrations" ORDER BY "id" ASC;
 DELETE FROM "__migrations" WHERE "name" = 'AddPhoneToUsers';
 ```
 
+### 마이그레이션 수정 감지
+
+이미 실행한 마이그레이션은 다시 실행하지 않습니다. 그래서 적용한 뒤에 마이그레이션을 수정해도 데이터베이스에는 반영되지 않습니다. 러너는 이런 수정을 감지하려고 마이그레이션마다 체크섬을 기록합니다. 체크섬은 `up()`과 `down()` 소스의 SHA-256 값입니다. 러너는 `migrate:run`, `migrate:status`, 롤백을 실행할 때 체크섬을 비교합니다. 기록된 체크섬과 현재 체크섬이 다른 마이그레이션이 있으면 경고를 출력합니다.
+
+```
+WARN [MigrationRunner] Migration "AddPhoneToUsers" changed after it was applied: ...
+```
+
+경고를 출력해도 실행은 멈추지 않습니다. 적용한 마이그레이션은 수정하지 말고 새 마이그레이션을 추가하세요.
+
+체크섬은 파일이 아니라 컴파일된 `up()`과 `down()` 코드로 계산합니다. 그래서 코드를 수정하지 않고 TypeScript 버전이나 `target` 같은 컴파일 설정만 바꿔도 체크섬이 달라질 수 있습니다. 반대로 `up()`과 `down()`이 호출하는 헬퍼 메서드를 수정해도 체크섬은 그대로입니다.
+
+현재 버전을 기준으로 삼으려면 해당 마이그레이션의 `__migrations` 행에서 체크섬을 NULL로 설정하세요. 그러면 다음 `migrate:run`이 현재 체크섬을 기록합니다.
+
+```sql
+UPDATE "__migrations" SET "checksum" = NULL WHERE "name" = 'AddPhoneToUsers';
+```
+
+체크섬 컬럼이 없는 기존 `__migrations` 테이블에는 다음에 마이그레이션을 실행하거나 상태를 확인할 때 이 컬럼이 추가됩니다. 기존 행의 체크섬은 NULL로 남습니다. 다음 `migrate:run`이 그때의 마이그레이션 코드로 체크섬을 계산해서 채웁니다.
+
 ---
 
 ## 마이그레이션과 트랜잭션
@@ -211,7 +233,7 @@ PostgreSQL과 SQLite에서는 러너가 마이그레이션 하나를 `__migratio
 ```sql
 BEGIN;
 -- up()이 실행하는 SQL 문 전부
-INSERT INTO "__migrations" ("name") VALUES ('AddPhoneToUsers');
+INSERT INTO "__migrations" ("name", "checksum") VALUES ('AddPhoneToUsers', '3b7e...');
 COMMIT;
 ```
 

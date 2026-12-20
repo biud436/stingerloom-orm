@@ -120,7 +120,7 @@ describe("MigrationRunner transactions", () => {
       "BEGIN as public",
       "tx:CREATE TABLE t (id INT)",
       "tx:ALTER TABLE t ADD COLUMN v INT",
-      `tx:INSERT INTO "__migrations" ("name") VALUES ('add_table')`,
+      expect.stringMatching(/^tx:INSERT INTO "__migrations" \("name", "checksum"\) VALUES \('add_table', '[0-9a-f]{64}'\)$/),
       "COMMIT",
       "afterEach:add_table",
     ]);
@@ -211,7 +211,7 @@ describe("MigrationRunner transactions", () => {
     expect(h.events).toEqual([
       "pool:CREATE TABLE t (id INT)",
       "pool:ALTER TABLE t ADD COLUMN v INT",
-      `pool:INSERT INTO "__migrations" ("name") VALUES ('add_table')`,
+      expect.stringMatching(/^pool:INSERT INTO "__migrations" \("name", "checksum"\) VALUES \('add_table', '[0-9a-f]{64}'\)$/),
     ]);
     expect(AddTable.seenDriver).toBe(h.driver);
   });

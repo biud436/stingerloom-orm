@@ -144,10 +144,14 @@ describe("Migration System", () => {
       runner = new PostgresMigrationRunner([], driver, queryRunner);
       await runner.ensureMigrationTable();
 
-      expect(queryRunner.queries.length).toBe(1);
       expect(queryRunner.queries[0]).toContain("CREATE TABLE IF NOT EXISTS");
       expect(queryRunner.queries[0]).toContain('"__migrations"');
       expect(queryRunner.queries[0]).toContain("SERIAL PRIMARY KEY");
+      expect(queryRunner.queries[0]).toContain('"checksum" VARCHAR(64)');
+      // The checksum column is probed; it exists, so no ALTER follows.
+      expect(queryRunner.queries.slice(1)).toEqual([
+        expect.stringMatching(/^SELECT .checksum. FROM .__migrations. WHERE 1 = 0$/),
+      ]);
     });
 
     it("미실행 마이그레이션을 순서대로 실행해야 함", async () => {
@@ -322,10 +326,14 @@ describe("Migration System", () => {
       runner = new MySqlMigrationRunner([], driver, queryRunner);
       await runner.ensureMigrationTable();
 
-      expect(queryRunner.queries.length).toBe(1);
       expect(queryRunner.queries[0]).toContain("CREATE TABLE IF NOT EXISTS");
       expect(queryRunner.queries[0]).toContain("`__migrations`");
       expect(queryRunner.queries[0]).toContain("AUTO_INCREMENT");
+      expect(queryRunner.queries[0]).toContain("`checksum` VARCHAR(64)");
+      // The checksum column is probed; it exists, so no ALTER follows.
+      expect(queryRunner.queries.slice(1)).toEqual([
+        expect.stringMatching(/^SELECT .checksum. FROM .__migrations. WHERE 1 = 0$/),
+      ]);
     });
 
     it("MySQL에서도 마이그레이션이 순서대로 실행되어야 함", async () => {
