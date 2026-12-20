@@ -27,6 +27,12 @@ import { UnsupportedFeatureError } from "../../errors/UnsupportedFeatureError";
 import { sqliteQueryWithOptions } from "./sqliteQueryWithOptions";
 import { SqliteTransactionGate } from "./SqliteTransactionGate";
 
+/** The file locks `SqliteConnector` provides. */
+interface FileLockConnector {
+  acquireFileLock(lockId: string, timeoutMs: number): Promise<boolean>;
+  releaseFileLock(lockId: string): Promise<void>;
+}
+
 /**
  * SQL driver implementation for SQLite.
  * Generates queries compatible with SQLite's DDL/DML syntax.
@@ -445,13 +451,21 @@ export class SqliteDriver implements ISqlDriver {
     );
   }
 
-  // SQLite runs in a single process, so advisory locks are treated as no-op.
-  async acquireAdvisoryLock(_lockId: string, _timeoutMs?: number): Promise<boolean> {
-    return true;
+  /**
+   * SQLite has no advisory locks, and several processes can open one
+   * database file. The lock is held in a file beside the database instead
+   * (see `SqliteFileLocks`); an in-memory database is always granted it.
+   * A connector without file locks (a test double) grants it as well.
+   */
+  async acquireAdvisoryLock(lockId: string, timeoutMs: number = 0): Promise<boolean> {
+    const locks = this.connector as Partial<FileLockConnector>;
+    if (typeof locks.acquireFileLock !== "function") return true;
+    return locks.acquireFileLock(lockId, timeoutMs);
   }
 
-  async releaseAdvisoryLock(_lockId: string): Promise<void> {
-    // no-op
+  async releaseAdvisoryLock(lockId: string): Promise<void> {
+    const locks = this.connector as Partial<FileLockConnector>;
+    if (typeof locks.releaseFileLock === "function") await locks.releaseFileLock(lockId);
   }
 
   createSavepointSql(name: string): string {

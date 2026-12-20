@@ -17,6 +17,7 @@ import { planSafeIntegers, normalizeSafeIntegerRows } from "./SqliteSafeIntegers
 import { sanitizeSqliteBindValues } from "./SqliteBindValues";
 import { DEFAULT_SQLITE_WAIT_MS, SqliteTransactionGate } from "./SqliteTransactionGate";
 import { toConstraintViolation } from "../constraintViolation";
+import { SqliteFileLocks, isInMemoryDatabase, lockFilePath } from "./SqliteFileLock";
 import type { SqliteHandle, SqliteStatementHandle } from "./SqliteHandle";
 import {
   missingNodeSqliteFeatures,
@@ -39,6 +40,15 @@ let warnedTimezoneIgnored = false;
 
 export class SqliteConnector extends IConnector {
   private db?: SqliteHandle;
+  /** The `database` option the connection was opened with. */
+  private database?: string;
+  private sqliteModule?: "better-sqlite3" | "node:sqlite";
+  /** Locks held across processes, each in a file beside the database. */
+  private readonly fileLocks = new SqliteFileLocks((path) =>
+    this.sqliteModule === "node:sqlite"
+      ? this.openWithNodeSqlite(path)
+      : this.openWithBetterSqlite3(path),
+  );
   private isDebug = false;
   private readonly logger = new Logger("SqliteConnector");
   private _dbVersion: DbVersion = DbVersion.UNKNOWN;
@@ -75,6 +85,8 @@ export class SqliteConnector extends IConnector {
         sqliteModule === "node:sqlite"
           ? await this.openWithNodeSqlite(database)
           : await this.openWithBetterSqlite3(database);
+      this.database = database;
+      this.sqliteModule = sqliteModule;
       this.isDebug = !!logging;
       // Work waits for the one connection while another flow's transaction
       // holds it, as long as a pool waits for a free connection.
@@ -348,12 +360,29 @@ export class SqliteConnector extends IConnector {
   }
 
   async close(): Promise<void> {
+    this.fileLocks.releaseAll();
     if (!this.db) {
       return;
     }
 
     this.db.close();
     this.db = undefined;
+  }
+
+  /**
+   * Takes lock `lockId` for every process using this database file, waiting
+   * up to `timeoutMs` (0 tries once). False when another holder still has it
+   * then. An in-memory database is open in this process only, so its lock is
+   * always granted.
+   */
+  async acquireFileLock(lockId: string, timeoutMs: number): Promise<boolean> {
+    if (this.database === undefined || isInMemoryDatabase(this.database)) return true;
+    return this.fileLocks.acquire(lockFilePath(this.database, lockId), lockId, timeoutMs);
+  }
+
+  /** Releases lock `lockId` taken with {@link acquireFileLock}. */
+  async releaseFileLock(lockId: string): Promise<void> {
+    this.fileLocks.release(lockId);
   }
 
   async setTransactionIsolationLevel(

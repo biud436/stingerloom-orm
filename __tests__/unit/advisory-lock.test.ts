@@ -200,32 +200,49 @@ describe("Advisory Lock", () => {
   });
 
   describe("Driver advisory lock methods", () => {
-    it("SQLite acquireAdvisoryLock should always return true (no-op)", async () => {
-      // SQLite is single-process, so this always returns true
+    it("SQLite takes the lock through the connector's file locks", async () => {
       const { SqliteDriver } = require("../../src/dialects/sqlite/SqliteDriver");
       const mockConnector = {
         query: jest.fn(),
-        getConnection: jest.fn(),
-        connect: jest.fn(),
+        acquireFileLock: jest.fn().mockResolvedValue(false),
+        releaseFileLock: jest.fn().mockResolvedValue(undefined),
       };
       const driver = new SqliteDriver(mockConnector);
 
-      const result = await driver.acquireAdvisoryLock("test_lock");
-      expect(result).toBe(true);
+      expect(await driver.acquireAdvisoryLock("test_lock", 250)).toBe(false);
+      expect(mockConnector.acquireFileLock).toHaveBeenCalledWith("test_lock", 250);
+      // An omitted timeout tries once, as on PostgreSQL.
+      await driver.acquireAdvisoryLock("test_lock");
+      expect(mockConnector.acquireFileLock).toHaveBeenLastCalledWith("test_lock", 0);
+
+      await driver.releaseAdvisoryLock("test_lock");
+      expect(mockConnector.releaseFileLock).toHaveBeenCalledWith("test_lock");
+      expect(mockConnector.query).not.toHaveBeenCalled();
     });
 
-    it("SQLite releaseAdvisoryLock should be a no-op", async () => {
+    it("SQLite grants the lock when the connector has no file locks", async () => {
       const { SqliteDriver } = require("../../src/dialects/sqlite/SqliteDriver");
-      const mockConnector = {
-        query: jest.fn(),
-        getConnection: jest.fn(),
-        connect: jest.fn(),
-      };
+      const mockConnector = { query: jest.fn() };
       const driver = new SqliteDriver(mockConnector);
 
-      // Should not throw
+      expect(await driver.acquireAdvisoryLock("test_lock")).toBe(true);
       await driver.releaseAdvisoryLock("test_lock");
       expect(mockConnector.query).not.toHaveBeenCalled();
+    });
+
+    it("SQLite names the lock file after the database and the lock", () => {
+      const { lockFilePath, isInMemoryDatabase } = require("../../src/dialects/sqlite/SqliteFileLock");
+      expect(lockFilePath("/data/app.db", "stingerloom_migration_lock")).toBe(
+        "/data/app.db-stingerloom_migration_lock",
+      );
+      expect(lockFilePath("app.db", "tenant/a b:1")).toBe("app.db-tenant_a_b_1");
+
+      for (const database of [":memory:", "", "file::memory:?cache=shared", "file:x?mode=memory&cache=shared"]) {
+        expect(isInMemoryDatabase(database)).toBe(true);
+      }
+      for (const database of ["app.db", "/data/memory.db", "file:app.db?mode=rw"]) {
+        expect(isInMemoryDatabase(database)).toBe(false);
+      }
     });
   });
 
