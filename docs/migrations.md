@@ -352,6 +352,8 @@ If the lock cannot be acquired within the timeout (default: 10 seconds), the run
 
 The lock belongs to a database session, so the runner keeps one pooled connection for the whole run and releases the lock on that connection; the migrations' statements use the rest of the pool. With a pool of one, the lock is taken on the single connection every statement shares, which still keeps other processes out but cannot keep a second runner in the same process out — run migrations from application code with a pool of at least two.
 
+SQLite has no advisory locks, and several processes can open one database file. The SQLite driver holds the lock in a file of its own beside the database instead: `app.db-stingerloom_migration_lock` for a database at `app.db`, and `app.db-stingerloom_seed_lock` for the lock a tracking [`SeederRunner`](./seeding.md) takes. It opens that file as a database and holds an exclusive transaction on it, which SQLite grants to one connection at a time in any process. The operating system releases the lock when the process exits, so a deploy that crashed leaves no lock behind. The file stays after the lock is released. Leave it in place: deleting it while another process waits on it lets two processes hold the lock at once. The database's directory must be writable for the file to be created, as it already must be for SQLite's `-wal` and `-journal` files. An in-memory database (`:memory:`) is open in one process only, so it takes no lock.
+
 ### Using MigrationCli (Programmatic)
 
 For more control, create a custom migration script. This is useful when your config comes from environment variables or you need custom logic before/after migrations.

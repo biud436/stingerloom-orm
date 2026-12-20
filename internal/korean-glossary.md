@@ -106,6 +106,7 @@
 | replication | 복제 | 레플리케이션 | 복제된 서버는 레플리카입니다. |
 | replication router | 복제 라우터 | 레플리케이션 라우터 | |
 | exclusive lock, shared lock | 배타 잠금, 공유 잠금 | 배타 락, 공유 락 | |
+| exclusive transaction | 배타 트랜잭션 | 배타적 트랜잭션 | SQLite에서 `BEGIN EXCLUSIVE`로 시작한 트랜잭션입니다. |
 | type narrowing | 타입 좁히기 | 타입 내로잉 | |
 | canonical type | 정규 타입 | 표준 타입 | |
 | seed data | 시드 데이터 | | |
