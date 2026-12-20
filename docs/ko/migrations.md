@@ -303,6 +303,9 @@ npx stingerloom migrate:status
 
 # Auto-generate a migration from schema diff (see below)
 npx stingerloom migrate:generate
+
+# Apply every migration to an empty database, compare it with the entities, then revert
+npx stingerloom migrate:check --shadow-database mydb_check
 ```
 
 #### 설정 파일
@@ -352,6 +355,7 @@ npx stingerloom migrate:generate --output ./src/migrations --name AddEmailIndex
 | `--config <path>` | 설정 파일 경로 (기본값: 자동 탐지) |
 | `--output <dir>` | 생성된 마이그레이션을 쓸 디렉터리 (기본값: `./migrations`) |
 | `--name <suffix>` | 생성되는 파일의 마이그레이션 이름 접미사 |
+| `--shadow-database <name>` | `migrate:check`가 사용할 빈 데이터베이스 ([migrate:check](./cli.md#migrate-check) 참고) |
 | `--help` | 도움말 표시 |
 
 > CLI는 `ts-node`나 `tsx`로 TypeScript 설정 파일을 바로 읽습니다. 둘 다 설치되어 있지 않으면 `.js` 설정 파일을 쓰세요.

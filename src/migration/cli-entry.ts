@@ -41,6 +41,7 @@ const VALID_COMMANDS: CliCommand[] = [
   "migrate:rollback",
   "migrate:status",
   "migrate:generate",
+  "migrate:check",
   "introspect",
 ];
 
@@ -80,6 +81,7 @@ const VALUE_FLAGS: Record<string, string> = {
   "--exclude": "exclude",
   "--import-path": "importPath",
   "--style": "style",
+  "--shadow-database": "shadowDatabase",
 };
 
 /** Flags that are on/off by their presence alone. */
@@ -101,6 +103,7 @@ export interface ParsedArgs {
   importPath?: string;
   style?: string;
   dryRun?: boolean;
+  shadowDatabase?: string;
   help: boolean;
   version: boolean;
   /** Argument-level problems: unknown flags, missing values, extra operands. */
@@ -119,12 +122,18 @@ Commands:
   migrate:rollback    Rollback the last migration
   migrate:status      Show executed and pending migrations
   migrate:generate    Generate migration file from schema diff
+  migrate:check       Apply every migration to an empty database, compare it
+                      with the entities, then revert every migration
   introspect          Generate entity files from an existing database schema
 
 Options (migration commands):
   --config <path>     Path to config file (default: auto-detect)
   --output <dir>      Output directory for generated migrations (default: ./migrations)
   --name <suffix>     Migration name suffix for generated file
+  --shadow-database <name>
+                      Empty database for migrate:check, on the config's
+                      connection (required except on SQLite, which uses
+                      :memory: by default)
 
 Options (introspect):
   --config <path>     Path to config file (default: auto-detect)
@@ -394,6 +403,27 @@ async function runIntrospectCommand(
   }
 }
 
+/**
+ * The connection migrate:check runs on: the config's, with its database
+ * replaced by `shadowDatabase`. SQLite uses an in-memory database when none
+ * is given; PostgreSQL and MySQL need one, and it must not be the database
+ * the config names.
+ */
+export function shadowDatabaseOptions(dbOptions: any, shadowDatabase: string | undefined): any {
+  if (shadowDatabase === undefined) {
+    if (dbOptions.type === "sqlite") return { ...dbOptions, database: ":memory:" };
+    throw new CliError("migrate:check needs an empty database to apply the migrations to.", [
+      "Create one used for nothing else, and name it: --shadow-database <name>",
+    ]);
+  }
+  if (shadowDatabase === dbOptions.database) {
+    throw new CliError(
+      `--shadow-database "${shadowDatabase}" is the database in the config. migrate:check applies every migration to it, so it must be another, empty database.`,
+    );
+  }
+  return { ...dbOptions, database: shadowDatabase };
+}
+
 async function runMigrationCommand(
   command: MigrationCommand,
   config: any,
@@ -412,7 +442,13 @@ async function runMigrationCommand(
     );
   }
 
-  const cli = new MigrationCli(migrations, dbOptions);
+  if (parsed.shadowDatabase !== undefined && command !== "migrate:check") {
+    throw new CliError(`--shadow-database applies to migrate:check only, not ${command}.`);
+  }
+  const cli = new MigrationCli(
+    migrations,
+    command === "migrate:check" ? shadowDatabaseOptions(dbOptions, parsed.shadowDatabase) : dbOptions,
+  );
 
   if (parsed.output || parsed.name) {
     cli.setGenerateOptions({
@@ -424,6 +460,10 @@ async function runMigrationCommand(
   try {
     await cli.connect();
     const result = await cli.execute(command);
+
+    if (command === "migrate:check") {
+      return (result as { ok: boolean }).ok ? EXIT_OK : EXIT_FAILURE;
+    }
 
     const failures = migrationFailures(result);
     if (failures.length > 0) {

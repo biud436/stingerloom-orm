@@ -6,6 +6,7 @@ import { MySqlDriver } from "../dialects/mysql/MySqlDriver";
 import { PostgresDriver } from "../dialects/postgres/PostgresDriver";
 import { SqliteDriver } from "../dialects/sqlite/SqliteDriver";
 import { ISqlDriver } from "../dialects/SqlDriver";
+import type { CommonCapabilities } from "../dialects/DialectCapabilities";
 import { Logger, resolveEntityGlobs } from "../utils";
 import { OrmError } from "../errors/OrmError";
 import { OrmErrorCode } from "../errors/OrmErrorCode";
@@ -24,7 +25,12 @@ import { EntityManager } from "../core/EntityManager";
 import { RelationMetadataResolver } from "../core/RelationMetadataResolver";
 import { validateRelationGraph } from "../core/RelationGraphValidator";
 
-export type MigrationCommand = "migrate:run" | "migrate:rollback" | "migrate:status" | "migrate:generate";
+export type MigrationCommand =
+  | "migrate:run"
+  | "migrate:rollback"
+  | "migrate:status"
+  | "migrate:generate"
+  | "migrate:check";
 
 /**
  * Migration CLI entry point.
@@ -180,7 +186,18 @@ export class MigrationCli {
   /**
    * Executes a CLI command.
    */
-  async execute(command: MigrationCommand): Promise<MigrationResult[] | { executed: string[]; pending: string[] } | { filePath: string; sql: { up: string[]; down: string[] } }> {
+  async execute(command: MigrationCommand): Promise<
+    | MigrationResult[]
+    | { executed: string[]; pending: string[] }
+    | { filePath: string; sql: { up: string[]; down: string[] } }
+    | {
+        ok: boolean;
+        applied: MigrationResult[];
+        differences: string[];
+        reverted: MigrationResult[];
+        remainingTables: string[];
+      }
+  > {
     if (!this.runner) {
       throw new OrmError(OrmErrorCode.NOT_CONNECTED, "Not connected. Call connect() before execute().");
     }
@@ -194,10 +211,12 @@ export class MigrationCli {
         return this.migrateStatus();
       case "migrate:generate":
         return this.migrateGenerate();
+      case "migrate:check":
+        return this.migrateCheck();
       default:
         throw new OrmError(
           OrmErrorCode.INVALID_QUERY,
-          `Unknown command: ${command}. Valid commands: migrate:run, migrate:rollback, migrate:status, migrate:generate.`,
+          `Unknown command: ${command}. Valid commands: migrate:run, migrate:rollback, migrate:status, migrate:generate, migrate:check.`,
         );
     }
   }
@@ -290,6 +309,165 @@ export class MigrationCli {
       throw new OrmError(OrmErrorCode.NOT_CONNECTED, "Not connected. Call connect() before migrateGenerate().");
     }
 
+    const { entities, diff, dialect, capabilities, schema } = await this.diffAgainstEntities("migrate:generate");
+
+    // What the diff does not compare on a table that already existed.
+    const created = new Set<unknown>(
+      Object.values(diff.addTableEntityMap ?? {}),
+    );
+    const existing = entities.filter((entity) => !created.has(entity));
+    const reportGaps = () => {
+      if (existing.length > 0) {
+        this.logger.info(describeGenerateGaps(existing, dialect));
+      }
+    };
+
+    if (!this.hasChanges(diff)) {
+      this.logger.info("No schema changes detected. No migration generated.");
+      reportGaps();
+      return { filePath: "", sql: { up: [], down: [] } };
+    }
+
+    const generator = new SchemaDiffMigrationGenerator(
+      capabilities,
+      this.driver?.getVersion?.()?.raw,
+      this.options.namingStrategy,
+      schema,
+    );
+    const content = generator.generate(diff, dialect);
+    const sqlPreview = generator.dryRun(diff, dialect);
+
+    const outputDir = this.generateOptions.outputDir ?? "./migrations";
+    const filePath = await generator.save(content, outputDir, this.generateOptions.name);
+
+    this.logger.info(`Migration generated: ${filePath}`);
+    this.logger.info(`  Up statements: ${sqlPreview.up.length}`);
+    this.logger.info(`  Down statements: ${sqlPreview.down.length}`);
+    reportGaps();
+
+    return { filePath, sql: sqlPreview };
+  }
+
+  /**
+   * migrate:check — replays every migration on an empty database, compares
+   * the schema they build with the entity definitions, then reverts them all.
+   *
+   * Connect this CLI to a database kept for the check alone. One that holds
+   * a table is refused, so the check never applies migrations to a database
+   * in use. It passes (`ok`) when every migration applies, the schema needs
+   * no change to match the entities, every migration reverts, and no table
+   * is left. `differences` holds the statements migrate:generate would write
+   * to close the gap.
+   */
+  async migrateCheck(): Promise<{
+    ok: boolean;
+    applied: MigrationResult[];
+    differences: string[];
+    reverted: MigrationResult[];
+    remainingTables: string[];
+  }> {
+    if (!this.runner || !this.driver) {
+      throw new OrmError(OrmErrorCode.NOT_CONNECTED, "Not connected. Call connect() before migrateCheck().");
+    }
+
+    const existing = await this.listTables();
+    if (existing.length > 0) {
+      const shown = existing.slice(0, 10).join(", ") + (existing.length > 10 ? ", ..." : "");
+      throw new OrmError(
+        OrmErrorCode.INVALID_CONFIG,
+        `migrate:check needs an empty database, but "${this.options.database}" has ${existing.length} table(s): ${shown}.`,
+        "Point it at a database kept for the check alone (--shadow-database <name>), and empty that database first.",
+      );
+    }
+
+    this.logger.info(`Applying ${this.migrations.length} migration(s) to the empty database...`);
+    const applied = await this.runner.runAll();
+    const appliedOk = applied.every((result) => result.success);
+
+    let differences: string[] = [];
+    if (appliedOk) {
+      const { diff, dialect, capabilities, schema } = await this.diffAgainstEntities("migrate:check");
+      if (this.hasChanges(diff)) {
+        const generator = new SchemaDiffMigrationGenerator(
+          capabilities,
+          this.driver.getVersion?.()?.raw,
+          this.options.namingStrategy,
+          schema,
+        );
+        differences = generator.dryRun(diff, dialect).up;
+      }
+    }
+
+    const toRevert = applied.filter((result) => result.success).length;
+    this.logger.info(`Reverting ${toRevert} migration(s)...`);
+    const reverted = toRevert > 0 ? await this.runner.rollback(toRevert) : [];
+    const revertedOk = reverted.length === toRevert && reverted.every((result) => result.success);
+
+    const trackingTable = "__migrations";
+    const remainingTables = (await this.listTables()).filter((name) => name !== trackingTable);
+    if (remainingTables.length === 0) {
+      await this.dropTable(trackingTable);
+    }
+
+    const ok = appliedOk && differences.length === 0 && revertedOk && remainingTables.length === 0;
+    for (const result of [...applied, ...reverted].filter((r) => !r.success)) {
+      this.logger.error(`Migration failed: ${result.name} (${result.direction}): ${result.error ?? "no error reported"}`);
+    }
+    if (differences.length > 0) {
+      this.logger.error(
+        `The schema the migrations build differs from the entities. migrate:generate would add:\n` +
+          differences.map((statement) => `  ${statement}`).join("\n"),
+      );
+    }
+    if (remainingTables.length > 0) {
+      this.logger.error(
+        `Tables left after reverting every migration: ${remainingTables.join(", ")}. A down() does not undo what its up() created.`,
+      );
+    }
+    if (ok) {
+      this.logger.info(`migrate:check passed: ${applied.length} migration(s) applied, matched the entities, and reverted.`);
+    } else {
+      this.logger.error("migrate:check failed.");
+    }
+
+    return { ok, applied, differences, reverted, remainingTables };
+  }
+
+  /** The base tables of the connected database (its current schema on PostgreSQL). */
+  private async listTables(): Promise<string[]> {
+    const query =
+      this.dialect() === "postgres"
+        ? `SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'`
+        : this.dialect() === "mysql"
+          ? `SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'`
+          : `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`;
+    const connection = await DatabaseClient.getInstance().getConnection();
+    const result: any = await connection.query(query);
+    const rows: any[] = Array.isArray(result) ? result : (result?.results ?? result?.rows ?? []);
+    return rows.map((row) => String(row.name ?? row.NAME ?? row.TABLE_NAME)).sort();
+  }
+
+  private async dropTable(name: string): Promise<void> {
+    const connection = await DatabaseClient.getInstance().getConnection();
+    await connection.query(`DROP TABLE IF EXISTS ${this.driver!.escapeIdentifier(name)}`);
+  }
+
+  private dialect(): SchemaDialect {
+    const dbType = this.options.type;
+    return dbType === "mysql" || dbType === "mariadb" ? "mysql" : dbType === "sqlite" ? "sqlite" : "postgres";
+  }
+
+  /**
+   * Compares the entity definitions with the schema of the connected
+   * database, as migrate:generate writes it into a migration.
+   */
+  private async diffAgainstEntities(command: MigrationCommand): Promise<{
+    entities: Array<new (...args: any[]) => any>;
+    diff: SchemaDiffResult;
+    dialect: SchemaDialect;
+    capabilities: CommonCapabilities | undefined;
+    schema: string | undefined;
+  }> {
     // `entities` may hold glob pattern strings — the same shape the runtime
     // EntityManager accepts. They used to be cast straight to constructors, so
     // the diff walked a string as if it were an entity class and the command
@@ -297,7 +475,7 @@ export class MigrationCli {
     const configured = (this.options.entities ?? []) as (Function | string)[];
     if (configured.length === 0) {
       this.logger.warn(
-        "No entities configured: migrate:generate diffs the `entities` list against the database, so an empty list can only report \"no changes\".",
+        `No entities configured: ${command} diffs the \`entities\` list against the database, so an empty list can only report "no changes".`,
       );
     }
     const entities = (await resolveEntityGlobs(
@@ -317,11 +495,7 @@ export class MigrationCli {
         createsForeignKeys: true,
       });
     }
-    const dbType = this.options.type;
-    const dialect: SchemaDialect =
-      dbType === "mysql" || dbType === "mariadb" ? "mysql"
-        : dbType === "sqlite" ? "sqlite"
-        : "postgres";
+    const dialect = this.dialect();
 
     this.logger.info("Comparing entity definitions against database schema...");
 
@@ -360,41 +534,7 @@ export class MigrationCli {
       namingStrategy: this.options.namingStrategy,
     });
 
-    // What the diff does not compare on a table that already existed.
-    const created = new Set<unknown>(
-      Object.values(diff.addTableEntityMap ?? {}),
-    );
-    const existing = entities.filter((entity) => !created.has(entity));
-    const reportGaps = () => {
-      if (existing.length > 0) {
-        this.logger.info(describeGenerateGaps(existing, dialect));
-      }
-    };
-
-    if (!this.hasChanges(diff)) {
-      this.logger.info("No schema changes detected. No migration generated.");
-      reportGaps();
-      return { filePath: "", sql: { up: [], down: [] } };
-    }
-
-    const generator = new SchemaDiffMigrationGenerator(
-      capabilities,
-      this.driver?.getVersion?.()?.raw,
-      this.options.namingStrategy,
-      schema,
-    );
-    const content = generator.generate(diff, dialect);
-    const sqlPreview = generator.dryRun(diff, dialect);
-
-    const outputDir = this.generateOptions.outputDir ?? "./migrations";
-    const filePath = await generator.save(content, outputDir, this.generateOptions.name);
-
-    this.logger.info(`Migration generated: ${filePath}`);
-    this.logger.info(`  Up statements: ${sqlPreview.up.length}`);
-    this.logger.info(`  Down statements: ${sqlPreview.down.length}`);
-    reportGaps();
-
-    return { filePath, sql: sqlPreview };
+    return { entities, diff, dialect, capabilities, schema };
   }
 
   /**

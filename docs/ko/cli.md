@@ -142,6 +142,29 @@ npx stingerloom migrate:generate --output ./migrations --name add_posts
 
 이 명령은 `SchemaDiff`를 실행해서 변경 사항을 감지합니다. 그리고 `up()`과 `down()` 메서드가 모두 들어 있고 이름에 타임스탬프가 붙은 마이그레이션 파일을 생성합니다.
 
+### migrate:check
+
+마이그레이션이 엔티티 정의와 같은 스키마를 만드는지 검사합니다. 이 명령은 빈 데이터베이스에 모든 마이그레이션을 적용합니다. 그리고 만들어진 스키마를 엔티티와 비교한 뒤 모든 마이그레이션을 되돌립니다.
+
+```bash
+npx stingerloom migrate:check --shadow-database myapp_check   # PostgreSQL, MySQL
+npx stingerloom migrate:check                                 # SQLite: 인메모리 데이터베이스
+```
+
+검사는 설정 파일의 연결 정보를 그대로 씁니다. 다만 데이터베이스는 `--shadow-database`에 지정한 이름으로 교체합니다. 이 데이터베이스는 미리 생성해 두고 이 명령에만 쓰세요. 테이블이 하나라도 있는 데이터베이스는 거부합니다. 그래서 사용 중인 데이터베이스에 마이그레이션이 적용되는 일은 없습니다.
+
+`--shadow-database`는 PostgreSQL과 MySQL에서 필수입니다. 설정 파일에 적힌 데이터베이스를 지정하면 에러를 출력하고 중단합니다. SQLite에서 플래그를 생략하면 `:memory:`를 씁니다.
+
+다음 중 하나라도 해당하면 종료 코드 1로 끝납니다.
+
+- 마이그레이션의 `up()`이 실패한 경우: 이때도 그 앞에 적용한 마이그레이션은 모두 되돌립니다.
+- 마이그레이션으로 만든 스키마가 엔티티와 다른 경우: 출력에는 `migrate:generate`가 이 차이를 메우려고 작성할 SQL 문이 나옵니다.
+- `down()`이 실패했거나 모든 마이그레이션을 되돌린 뒤에도 테이블이 남은 경우
+
+남은 테이블이 없으면 추적 테이블도 삭제합니다. 그래서 다음에 실행할 때도 데이터베이스는 비어 있습니다. 테이블이 남으면 추적 테이블도 그대로 둡니다. 어떤 마이그레이션이 적용됐는지는 추적 테이블에서 확인합니다.
+
+비교 방식은 `migrate:generate`와 같습니다. 그래서 `migrate:generate`가 놓치는 변경은 이 검사도 놓칩니다. 자세한 내용은 [Schema Diff가 비교하지 않는 항목](./migrations.md#schema-diff가-비교하지-않는-항목)을 참고하세요.
+
 ## CLI 옵션
 
 | Flag | 설명 | 기본값 |
@@ -149,6 +172,7 @@ npx stingerloom migrate:generate --output ./migrations --name add_posts
 | `--config <path>` | 설정 파일 경로 | 자동 감지 |
 | `--output <dir>` | 생성된 마이그레이션 출력 디렉토리 | `./migrations` |
 | `--name <suffix>` | 생성된 마이그레이션 파일의 이름 접미사 | `auto_migration` |
+| `--shadow-database <name>` | `migrate:check`가 사용할 빈 데이터베이스 | SQLite는 `:memory:`, 그 밖에는 필수 |
 | `--version` | 설치된 `@stingerloom/orm` 버전 출력 | 없음 |
 | `--help`, `-h` | 도움말 표시 | 없음 |
 
@@ -166,6 +190,8 @@ npx stingerloom migrate:generate --output ./migrations --name add_posts
 ```bash
 npx stingerloom migrate:run && ./deploy.sh   # 모든 마이그레이션이 적용됐을 때만 배포
 ```
+
+`migrate:check`는 검사에서 문제를 찾으면 종료 코드 1로 끝납니다. 자세한 내용은 [migrate:check](#migrate-check)를 참고하세요.
 
 다음 경우에도 종료 코드는 1입니다.
 
@@ -207,7 +233,7 @@ export default {
     username: "postgres",
     password: "password",
     database: "mydb",
-    entities: [User, Post],     // Required for migrate:generate
+    entities: [User, Post],     // Required for migrate:generate and migrate:check
   },
   migrations: [
     new CreateUsersTable(),
@@ -216,7 +242,7 @@ export default {
 };
 ```
 
-`entities` 배열은 `migrate:generate`에서만 필요합니다. CLI는 이 배열을 보고 스키마가 어떤 모습이어야 하는지 파악합니다. 이 배열은 클래스뿐 아니라 `entities: ["./src/**/*.entity.ts"]` 같은 glob 패턴 문자열도 받습니다. 패턴은 CLI를 실행한 디렉터리를 기준으로 해석됩니다. 패턴에 매칭된 파일을 로드하지 못하면 명령은 `OrmError(ENTITY_GLOB_LOAD_FAILED)`로 멈춥니다. 에러 메시지에는 실패한 파일과 각 파일의 에러가 모두 나옵니다. `register()`에서도 똑같이 동작합니다. `migrations` 배열에는 마이그레이션 클래스를 실행 순서대로 나열합니다.
+`entities` 배열은 `migrate:generate`와 `migrate:check`에서만 필요합니다. CLI는 이 배열을 보고 스키마가 어떤 모습이어야 하는지 파악합니다. 이 배열은 클래스뿐 아니라 `entities: ["./src/**/*.entity.ts"]` 같은 glob 패턴 문자열도 받습니다. 패턴은 CLI를 실행한 디렉터리를 기준으로 해석됩니다. 패턴에 매칭된 파일을 로드하지 못하면 명령은 `OrmError(ENTITY_GLOB_LOAD_FAILED)`로 멈춥니다. 에러 메시지에는 실패한 파일과 각 파일의 에러가 모두 나옵니다. `register()`에서도 똑같이 동작합니다. `migrations` 배열에는 마이그레이션 클래스를 실행 순서대로 나열합니다.
 
 `connection` 래퍼가 없는 평면 `DatabaseClientOptions` 객체도 그대로 받습니다. 예를 들면 `export default { type: "sqlite", database: "./app.sqlite", migrations: [] }`입니다.
 
@@ -343,6 +369,7 @@ await cli.close();
 | `migrateRollback()` | `Promise<MigrationResult[]>` | 마지막 마이그레이션 롤백 |
 | `migrateStatus()` | `Promise<{executed, pending}>` | 마이그레이션 상태 조회 |
 | `migrateGenerate()` | `Promise<{filePath, sql}>` | 마이그레이션 자동 생성 |
+| `migrateCheck()` | `Promise<{ok, applied, differences, reverted, remainingTables}>` | 연결한 빈 데이터베이스에 모든 마이그레이션을 적용하고 엔티티와 비교한 뒤 되돌림 |
 | `setGenerateOptions(opts)` | `this` | 출력 디렉토리와 이름 설정 |
 
 ## Schema Diff 자동 생성: 동작 과정
