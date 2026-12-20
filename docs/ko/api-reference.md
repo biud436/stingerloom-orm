@@ -336,7 +336,7 @@ interface TransactionOptions {
 }
 ```
 
-### SelectQueryBuilder\<T, TResult\>
+### SelectQueryBuilder\<T, TResult, TRaw\>
 
 [사용법 ->](./query-builder.md) ·
 [패턴 ->](./query-builder-patterns.md) ·
@@ -345,13 +345,24 @@ interface TransactionOptions {
 
 ```typescript
 // em.createQueryBuilder(Entity, "alias")로 생성
-class SelectQueryBuilder<T, TResult = T> {
+// TResult: getMany() / getPartialMany()의 행 타입. TRaw: getRawMany()의 행 타입.
+class SelectQueryBuilder<T, TResult = T, TRaw = Record<string, unknown>> {
   // ── SELECT ─────────────────────────────────────────────
-  select(columns: (keyof T & string)[] | "*"): this;
-  addSelect(expr: Sql | string, alias?: string): this;
+  select<K extends keyof T & string>(columns: K[]): SelectQueryBuilder<T, Pick<T, K>>;
+  select(columns: "*"): SelectQueryBuilder<T, T>;
+  // 집계와 `.as("alias")` 표현식: TResult와 TRaw가 별칭마다 키가 하나씩 있는 Row가 됩니다.
+  // 자세한 내용은 QueryDSL 문서의 "결과 타입" 절을 참고하세요.
+  select(projections: Projection | Projection[]): SelectQueryBuilder<T, Row, Row>;
+  // 아래 메서드는 SELECT에 넣은 컬럼의 키를 TResult와 TRaw에 추가합니다.
+  // 별칭 없는 addSelect(expr)는 제외입니다.
+  addSelect(projection: Projection): SelectQueryBuilder<T, TResult & Row, TRaw & Row>;
+  addSelect(builder: (e: SelectExpressionContext) => Expression, alias?: string): ...;
+  addSelect(expr: Sql | string, alias: string): ...;  // { [alias]: unknown }
+  addSelect(expr: Sql | string): this;
+  addSelectSubquery(sub: SubqueryInput, alias: string): ...;  // { [alias]: unknown }
   setDistinct(value?: boolean): this;
-  withCount(relation: string, alias?: string,
-            fn?: (sub: SelectQueryBuilder<any>) => void): this;
+  withCount(relation: string, alias?: string,           // { [alias ?? `${relation}_count`]: number | string }
+            fn?: (sub: SelectQueryBuilder<any>) => void): ...;
 
   // ── WHERE ──────────────────────────────────────────────
   where(condition: Sql): this;
@@ -415,8 +426,8 @@ class SelectQueryBuilder<T, TResult = T> {
   when(condition: boolean | (() => boolean),
        fn: (qb: this) => void,
        elseFn?: (qb: this) => void): this;
-  // 재사용하는 변환 적용: fn은 변형한 qb를 반환합니다.
-  pipe(fn: (qb: this) => this): this;
+  // 재사용하는 변환 적용: fn이 반환한 값을 반환합니다. 보통은 qb입니다.
+  pipe<R = this>(fn: (qb: this) => R): R;
   // 엔티티 클래스의 `static scopes`에 선언된 명명 스코프 적용.
   applyScope(name: string): this;
 
@@ -462,12 +473,12 @@ class SelectQueryBuilder<T, TResult = T> {
   paginatePartial(opts?: { page?: number; pageSize?: number }):
     Promise<PagePaginationResult<TResult>>;
 
-  // ── 실행: untyped 또는 coerce된 plain 객체 ────────────
-  // `T`로 행 모양을 선언합니다.
+  // ── 실행: 드라이버가 반환한 그대로의 plain 객체 ─────────
+  // `T`로 행 모양을 선언합니다. 기본값은 TRaw입니다.
   // 선택 옵션인 `coerce` 맵은 드라이버가 문자열로 반환한 값을 숫자나 Date로 매핑합니다.
   // mysql2 BIGINT/DECIMAL, pg NUMERIC, 날짜 컬럼이 그 예입니다.
-  getRawMany<T = Record<string, unknown>>(options?: RawResultOptions<T>): Promise<T[]>;
-  getRawOne<T = Record<string, unknown>>(options?: RawResultOptions<T>): Promise<T | null>;
+  getRawMany<T = TRaw>(options?: RawResultOptions<T>): Promise<T[]>;
+  getRawOne<T = TRaw>(options?: RawResultOptions<T>): Promise<T | null>;
 }
 
 // RawResultOptions<T>: 키별 coercion 맵.

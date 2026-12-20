@@ -7,6 +7,7 @@ import {
   registerLogicalComposer,
   aggregateOver,
   type AggregateFunc,
+  type AggregateValue,
 } from "./AggregateExpression";
 import { registerScalarLogicalComposer } from "./ScalarExpression";
 import { coalesce, nullif } from "./NullishExpression";
@@ -414,27 +415,27 @@ export const Expressions = {
    * qb.select([Expressions.avg(cycleHours).as("avgHours")]);
    * ```
    */
-  avg(arg: unknown): AggregateExpression {
+  avg(arg: unknown): AggregateExpression<number | string | null, undefined> {
     return aggregateOver("AVG", arg, { defaultAlias: "avg_expr" });
   },
 
   /** `SUM(arg)` over an arbitrary expression. See {@link avg}. */
-  sum(arg: unknown): AggregateExpression {
+  sum(arg: unknown): AggregateExpression<number | string | null, undefined> {
     return aggregateOver("SUM", arg, { defaultAlias: "sum_expr" });
   },
 
   /** `MIN(arg)` over an arbitrary expression. See {@link avg}. */
-  min(arg: unknown): AggregateExpression {
+  min(arg: unknown): AggregateExpression<unknown, undefined> {
     return aggregateOver("MIN", arg, { defaultAlias: "min_expr" });
   },
 
   /** `MAX(arg)` over an arbitrary expression. See {@link avg}. */
-  max(arg: unknown): AggregateExpression {
+  max(arg: unknown): AggregateExpression<unknown, undefined> {
     return aggregateOver("MAX", arg, { defaultAlias: "max_expr" });
   },
 
   /** `COUNT(arg)` over an arbitrary expression — pass `"*"` for `COUNT(*)`. */
-  count(arg: unknown = "*"): AggregateExpression {
+  count(arg: unknown = "*"): AggregateExpression<number | string, undefined> {
     return aggregateOver("COUNT", arg, { defaultAlias: "count_expr" });
   },
 
@@ -446,11 +447,11 @@ export const Expressions = {
    * Expressions.aggregate("COUNT", u.email, { distinct: true })
    * ```
    */
-  aggregate(
-    func: AggregateFunc,
+  aggregate<F extends AggregateFunc>(
+    func: F,
     arg: unknown,
     options?: { distinct?: boolean; defaultAlias?: string },
-  ): AggregateExpression {
+  ): AggregateExpression<AggregateValue<F>, undefined> {
     return aggregateOver(func, arg, options);
   },
 

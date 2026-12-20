@@ -533,7 +533,7 @@ No deserialization, no required-column validation. When `select(["id", "name"])`
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `getRawMany<T>(options?)` | `T[]` | Plain objects (`Record<string, unknown>` when no type parameter) |
+| `getRawMany<T>(options?)` | `T[]` | Plain objects. Without a type parameter, one key per alias the query names, or `Record<string, unknown>` when it names none ([Result types](./query-builder-querydsl.md#result-types)) |
 | `getRawOne<T>(options?)` | `T \| null` | Single plain object or null |
 
 Use when the result includes computed columns not in the entity (e.g. `addSelect(sql`COUNT(*)`, "cnt")`). No deserialization.
@@ -640,7 +640,7 @@ A column is considered **required** if all of these are true:
 | Data you'll pass to `em.save()` | `getMany()` | Class instances with full lifecycle support |
 | EntitySubscriber / lifecycle hooks | `getMany()` | Only class instances are matched by `listenTo()` |
 | Read-only API response | `getPartialMany()` | Typed DTO, compile-time safety, lightweight |
-| Aggregates / computed columns | `getRawMany()` | `addSelect(sql`COUNT(*)`, "cnt")` can't be typed as `Pick` |
+| Aggregates / computed columns | `getRawMany()` | Keyed by the aliases: `cnt` from `addSelect(sql`COUNT(*)`, "cnt")` is `unknown`, `.as("total")` on a `count()` is `number \| string` |
 | Quick existence check | `exists()` | Boolean — no data fetched |
 
 `em.find()` with a `select` option narrows its return type the same way ([What about unselected columns?](./entity-manager-querying.md#what-about-unselected-columns)), so a typed projection does not need the query builder.

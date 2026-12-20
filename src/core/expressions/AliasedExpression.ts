@@ -36,12 +36,19 @@ export type AliasedRenderer = (
  * qb.select([u.metadata.profile.email.as("contact_email")]);
  * ```
  */
-export class AliasedExpression {
+export class AliasedExpression<V = unknown, A extends string = string> {
   readonly __isAliasedExpression = true as const;
+
+  /**
+   * Type only, never set: the value this expression carries into the result
+   * type of `select()` / `addSelect()`. Column and JSON-path expressions
+   * carry `unknown`, the raw value the driver returns.
+   */
+  declare readonly __value?: V;
 
   constructor(
     /** User-provided alias from `.as("name")`. */
-    readonly alias: string,
+    readonly alias: A,
     /** Renderer that produces the inner SQL fragment (no AS clause). */
     readonly renderer: AliasedRenderer,
   ) {}

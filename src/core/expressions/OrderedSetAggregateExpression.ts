@@ -104,8 +104,8 @@ export class OrderedSetAggregateExpression {
   }
 
   /** Assign a result alias — produces `FUNC(p) WITHIN GROUP (...) AS alias`. */
-  as(alias: string): AliasedExpression {
-    return new AliasedExpression(alias, (resolveColumn, dialect) =>
+  as<N extends string>(alias: N): AliasedExpression<unknown, N> {
+    return new AliasedExpression<unknown, N>(alias, (resolveColumn, dialect) =>
       this.render(resolveColumn, dialect),
     );
   }

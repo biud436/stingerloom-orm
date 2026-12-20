@@ -50,7 +50,7 @@ export class ScalarExpression {
   constructor(readonly renderer: ScalarRenderer) {}
 
   /** Tag this expression for SELECT with a result alias. */
-  as(alias: string): AliasedExpression {
+  as<N extends string>(alias: N): AliasedExpression<unknown, N> {
     const renderer = this.renderer;
     return new AliasedExpression(alias, (resolveColumn, dialect) =>
       renderer(resolveColumn, dialect),

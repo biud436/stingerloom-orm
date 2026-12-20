@@ -70,7 +70,7 @@ users[0].name;  // ✓ string: 포함
 users[0].email; // ✗ 컴파일 에러: 'email' 속성 없음
 ```
 
-**`getRawMany()`**: 타입이 없는 plain object(`Record<string, unknown>`)를 반환합니다. `addSelect(sql`COUNT(*)`, "cnt")`처럼 엔티티에 없는 계산 컬럼이 섞인 쿼리에 씁니다.
+**`getRawMany()`**: 드라이버의 결과를 그대로 담은 plain object를 반환합니다. `addSelect(sql`COUNT(*)`, "cnt")`처럼 엔티티에 없는 계산 컬럼이 섞인 쿼리에 씁니다. 행 타입에는 쿼리에서 지정한 별칭마다 키가 하나씩 있습니다. `cnt`의 값 타입은 `unknown`입니다. 반면 `u.id.count().as("total")`의 `total`은 `number | string`입니다. 별칭을 하나도 지정하지 않았으면 `Record<string, unknown>`입니다. 자세한 내용은 [결과 타입](./query-builder-querydsl.md#결과-타입)을 참고하세요.
 
 `where()`와 `orderBy()`는 항상 엔티티의 모든 컬럼을 받습니다. SELECT하지 않은 컬럼으로도 거르고 정렬할 수 있어야 하기 때문입니다. 타입 시스템은 반환하는 행의 모양(projection)과 쿼리 대상 엔티티(entity)를 따로 추적합니다.
 

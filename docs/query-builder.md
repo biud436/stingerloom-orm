@@ -68,7 +68,7 @@ users[0].name;  // ✓ string — exists
 users[0].email; // ✗ Compile error! Property 'email' does not exist
 ```
 
-**`getRawMany()`** — returns **untyped plain objects** (`Record<string, unknown>`). Use for queries with computed columns like `addSelect(sql`COUNT(*)`, "cnt")`.
+**`getRawMany()`** — returns **plain objects as the driver returns them**. Use for queries with computed columns like `addSelect(sql`COUNT(*)`, "cnt")`. The row type has one key per alias the query names (`cnt: unknown` here, `total: number | string` for `u.id.count().as("total")`), or is `Record<string, unknown>` when it names none ([Result types](./query-builder-querydsl.md#result-types)).
 
 `where()` and `orderBy()` always accept any column from the full entity — because you can filter and sort by columns you don't SELECT. The type system tracks the **projection** (what you get back) separately from the **entity** (what you can query on).
 

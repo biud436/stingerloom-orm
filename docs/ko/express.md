@@ -543,7 +543,7 @@ const rows = await em
 |---|---|---|
 | `getMany()` / `getOne()` | 엔티티 인스턴스 | 일반 조회. NOT NULL 컬럼을 빠뜨린 부분 선택은 거부합니다 |
 | `getPartialMany()` | 평범한 객체 | 프로젝션. 몇 개 컬럼만 뽑는 목록 화면 |
-| `getRawMany()` | 타입 없는 행 | 집계와 직접 작성한 표현식 |
+| `getRawMany()` | 쿼리의 별칭을 키로 쓰는 행 | 집계와 직접 작성한 표현식 |
 | `paginate()` / `getCursor()` | 페이지 / 커서 결과 | 페이지네이션 엔드포인트 |
 | `getCount()` / `getSum()` / `exists()` | 스칼라 | 카운터와 존재 확인 |
 

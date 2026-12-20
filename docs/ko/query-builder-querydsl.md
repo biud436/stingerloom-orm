@@ -243,6 +243,40 @@ JSON 경로 별칭은 다이얼렉트의 텍스트 추출 연산자로 컴파일
 
 `addSelect(u.age.as("years"))`로 기존 SELECT 목록 뒤에 덧붙여도 됩니다. 한 번의 `select([...])`에 별칭 컬럼과 집계를 섞어 넣어도 됩니다.
 
+### 결과 타입
+
+리터럴로 적은 별칭은 결과 행 타입의 키가 됩니다. `getMany()`, `getPartialMany()`, `getRawMany()`는 모두 이 타입의 행을 반환합니다. 그래서 키 이름을 잘못 적으면 컴파일 에러가 납니다.
+
+```typescript
+const o = qAlias(Order, "o");
+
+const rows = await em.createQueryBuilder(Order, "o")
+  .select([
+    o.id.count().as("total"),
+    o.amount.sumIf(o.status.eq("refunded")).as("refunds"),
+    o.status.as("status"),
+  ])
+  .groupBy(["o.status"])
+  .getRawMany();
+// rows: { total: number | string; refunds: number | string | null; status: unknown }[]
+
+rows[0].totl; // error: Property 'totl' does not exist
+```
+
+값 타입은 드라이버가 반환하는 값을 그대로 나타냅니다. ORM은 값을 변환하지 않습니다.
+
+| 표현식 | 값 타입 | 이유 |
+|---|---|---|
+| `count()`, `countDistinct()`, `countIf()` | `number \| string` | `pg`는 `BIGINT`인 개수를 문자열로 반환합니다. |
+| `sum()`, `avg()`, `sumIf()` | `number \| string \| null` | `DECIMAL`과 `NUMERIC`은 문자열로 반환됩니다. 집계할 행이 없으면 결과는 `NULL`입니다. |
+| `min()`, `max()`, 컬럼, JSON 경로, 그 밖의 표현식 | `unknown` | 드라이버가 반환한 값을 변환 없이 담습니다. |
+
+숫자로 받으려면 `coerce` 맵을 넘기세요. 이때는 직접 선언한 행 타입이 추론한 타입을 대신합니다. `getRawMany<{ total: number }>({ coerce: { total: "number" } })`처럼 씁니다.
+
+`addSelect()`는 현재 행 타입에 키를 추가합니다. `addSelect(sql, "alias")`와 `addSelectSubquery()`도 키를 추가합니다. 이렇게 추가한 키의 값 타입은 `unknown`입니다. `withCount()`가 추가한 키의 값 타입은 `number | string`입니다. 엔티티를 조회하는 쿼리에서는 엔티티 타입에 키가 추가됩니다.
+
+키 이름을 타입으로 표현할 수 없을 때도 있습니다. 이때 행 타입은 그 밖의 키도 모두 허용합니다. 그 키의 값 타입은 `unknown`입니다. `.as()` 없이 쓴 집계가 이런 경우입니다. 이 집계의 키는 `agg_<func>_<col>` 모양입니다. 별칭을 리터럴로 적지 않고 `string` 변수로 넘긴 경우도 마찬가지입니다.
+
 ## `CASE WHEN …`: 조건 분기 표현식
 
 ::: tip `Expressions`는 이름이 긴 편

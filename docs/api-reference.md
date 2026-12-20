@@ -336,7 +336,7 @@ interface TransactionOptions {
 }
 ```
 
-### SelectQueryBuilder\<T, TResult\>
+### SelectQueryBuilder\<T, TResult, TRaw\>
 
 [Usage ->](./query-builder.md) ·
 [Patterns ->](./query-builder-patterns.md) ·
@@ -345,13 +345,24 @@ interface TransactionOptions {
 
 ```typescript
 // Created via em.createQueryBuilder(Entity, "alias")
-class SelectQueryBuilder<T, TResult = T> {
+// TResult: the rows of getMany() / getPartialMany(). TRaw: the rows of getRawMany().
+class SelectQueryBuilder<T, TResult = T, TRaw = Record<string, unknown>> {
   // ── SELECT ─────────────────────────────────────────────
-  select(columns: (keyof T & string)[] | "*"): this;
-  addSelect(expr: Sql | string, alias?: string): this;
+  select<K extends keyof T & string>(columns: K[]): SelectQueryBuilder<T, Pick<T, K>>;
+  select(columns: "*"): SelectQueryBuilder<T, T>;
+  // Aggregates and `.as("alias")` expressions: TResult and TRaw become
+  // Row, one key per alias (see QueryDSL -> Result types).
+  select(projections: Projection | Projection[]): SelectQueryBuilder<T, Row, Row>;
+  // The ones below add their column's key to TResult and TRaw,
+  // except addSelect(expr) without an alias.
+  addSelect(projection: Projection): SelectQueryBuilder<T, TResult & Row, TRaw & Row>;
+  addSelect(builder: (e: SelectExpressionContext) => Expression, alias?: string): ...;
+  addSelect(expr: Sql | string, alias: string): ...;  // { [alias]: unknown }
+  addSelect(expr: Sql | string): this;
+  addSelectSubquery(sub: SubqueryInput, alias: string): ...;  // { [alias]: unknown }
   setDistinct(value?: boolean): this;
-  withCount(relation: string, alias?: string,
-            fn?: (sub: SelectQueryBuilder<any>) => void): this;
+  withCount(relation: string, alias?: string,           // { [alias ?? `${relation}_count`]: number | string }
+            fn?: (sub: SelectQueryBuilder<any>) => void): ...;
 
   // ── WHERE ──────────────────────────────────────────────
   where(condition: Sql): this;
@@ -415,8 +426,8 @@ class SelectQueryBuilder<T, TResult = T> {
   when(condition: boolean | (() => boolean),
        fn: (qb: this) => void,
        elseFn?: (qb: this) => void): this;
-  // Apply a reusable transform — fn returns the (possibly mutated) qb.
-  pipe(fn: (qb: this) => this): this;
+  // Apply a reusable transform: returns what fn returns, usually the qb.
+  pipe<R = this>(fn: (qb: this) => R): R;
   // Apply a named scope declared as `static scopes` on the entity class.
   applyScope(name: string): this;
 
@@ -462,12 +473,12 @@ class SelectQueryBuilder<T, TResult = T> {
   paginatePartial(opts?: { page?: number; pageSize?: number }):
     Promise<PagePaginationResult<TResult>>;
 
-  // ── EXECUTION: untyped or coerced plain objects ────────
-  // `T` declares the row shape. Optional `coerce` map normalizes
-  // driver-native string values (mysql2 BIGINT/DECIMAL, pg NUMERIC,
-  // date columns) to numbers / Dates without hand-written wrappers.
-  getRawMany<T = Record<string, unknown>>(options?: RawResultOptions<T>): Promise<T[]>;
-  getRawOne<T = Record<string, unknown>>(options?: RawResultOptions<T>): Promise<T | null>;
+  // ── EXECUTION: plain objects as the driver returns them ─
+  // `T` declares the row shape, TRaw by default. Optional `coerce` map
+  // normalizes driver-native string values (mysql2 BIGINT/DECIMAL,
+  // pg NUMERIC, date columns) to numbers / Dates without hand-written wrappers.
+  getRawMany<T = TRaw>(options?: RawResultOptions<T>): Promise<T[]>;
+  getRawOne<T = TRaw>(options?: RawResultOptions<T>): Promise<T | null>;
 }
 
 // RawResultOptions<T> — per-key coercion map.

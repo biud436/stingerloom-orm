@@ -26,6 +26,21 @@ export type AggregateArgRenderer = (
 export type AggregateFunc = "COUNT" | "SUM" | "AVG" | "MIN" | "MAX";
 
 /**
+ * The value a driver returns for an aggregate function, as the result type
+ * of `select()` carries it. Types only: nothing is converted at run time.
+ *
+ * - `COUNT`: `number | string`. `pg` returns a `BIGINT` count as a string.
+ * - `SUM`, `AVG`: `number | string | null`. `DECIMAL` / `NUMERIC` results
+ *   arrive as strings, and both are `NULL` over no rows.
+ * - `MIN`, `MAX`: `unknown`, the raw value of the column.
+ */
+export type AggregateValue<F extends AggregateFunc> = F extends "COUNT"
+  ? number | string
+  : F extends "SUM" | "AVG"
+    ? number | string | null
+    : unknown;
+
+/**
  * A deferred aggregate expression — e.g. `COUNT(u.id)`, `SUM(u.price)`.
  *
  * Plays two roles:
@@ -47,8 +62,19 @@ export type AggregateFunc = "COUNT" | "SUM" | "AVG" | "MIN" | "MAX";
  *   .having(total.gt(10));              // HAVING COUNT(u.id) > 10
  * ```
  */
-export class AggregateExpression {
+export class AggregateExpression<
+  V = unknown,
+  A extends string | undefined = string | undefined,
+> {
   readonly __isAggregateExpression = true as const;
+
+  /**
+   * Type only, never set: the value a driver returns for this aggregate,
+   * which types its key in the result of `select()` / `addSelect()`.
+   * `COUNT` is `number | string` (a `BIGINT` can arrive as a string),
+   * `SUM` / `AVG` add `null` (no rows), and other aggregates are `unknown`.
+   */
+  declare readonly __value?: V;
 
   constructor(
     /** Deferred column reference (e.g. `"u.id"`). Resolved at build time. */
@@ -56,7 +82,7 @@ export class AggregateExpression {
     readonly func: AggregateFunc,
     readonly distinct: boolean,
     /** User-provided alias via `.as("name")`. Undefined until set. */
-    readonly alias: string | undefined,
+    readonly alias: A,
     /**
      * Optional renderer for the aggregate's argument. When set, the
      * aggregate wraps the rendered fragment instead of resolving `ref`
@@ -76,10 +102,11 @@ export class AggregateExpression {
 
   /**
    * Assign a result alias — produces `FUNC(col) AS alias` in SELECT.
-   * Required for `getRawMany()` callers that expect predictable keys.
+   * Required for `getRawMany()` callers that expect predictable keys. A
+   * literal alias becomes a key of the result type of `select()`.
    */
-  as(alias: string): AggregateExpression {
-    return new AggregateExpression(
+  as<N extends string>(alias: N): AggregateExpression<V, N> {
+    return new AggregateExpression<V, N>(
       this.ref,
       this.func,
       this.distinct,
@@ -109,8 +136,8 @@ export class AggregateExpression {
    * // MySQL:     COUNT(CASE WHEN `u`.`status` = ? THEN `u`.`id` END) AS `active`, …
    * ```
    */
-  filter(condition: ConditionLike): AggregateExpression {
-    return new AggregateExpression(
+  filter(condition: ConditionLike): AggregateExpression<V, A> {
+    return new AggregateExpression<V, A>(
       this.ref,
       this.func,
       this.distinct,
@@ -304,14 +331,14 @@ import { WindowBuilder } from "./WindowExpression";
  * qb.select([Expressions.aggregate("AVG", cycleHours).as("avgHours")]);
  * ```
  */
-export function aggregateOver(
-  func: AggregateFunc,
+export function aggregateOver<F extends AggregateFunc>(
+  func: F,
   arg: unknown,
   options: { distinct?: boolean; defaultAlias?: string } = {},
-): AggregateExpression {
+): AggregateExpression<AggregateValue<F>, undefined> {
   const distinct = options.distinct === true;
   const defaultAlias = options.defaultAlias ?? `expr`;
-  return new AggregateExpression(
+  return new AggregateExpression<AggregateValue<F>, undefined>(
     defaultAlias,
     func,
     distinct,
