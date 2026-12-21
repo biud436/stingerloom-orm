@@ -12,7 +12,7 @@ import {
 } from "../../decorators/RelationColumn";
 import type { CreateTableForeignKey } from "../../dialects/SqlDriver";
 import { InheritanceResolver } from "../InheritanceResolver";
-import { RelationMetadataResolver, joinColumnPairsIn } from "../RelationMetadataResolver";
+import { RelationMetadataResolver, joinColumnPairsIn, pairsInKeyOrder } from "../RelationMetadataResolver";
 import type { NamingStrategy } from "./NamingStrategy";
 
 /** A relation whose join column a table holds, and the class declaring it. */
@@ -236,8 +236,9 @@ export function collectTableForeignKeys(
       pushJoinColumnIfMissing(pair.joinColumn, referencedEntity, owned, pair.referenced);
     }
     if (option?.createForeignKeyConstraints === false) return;
-    const columnNames = pairs.map((pair) => pair.joinColumn);
-    const referencedColumns = pairs.map((pair) => pair.referenced.name);
+    const keyPairs = pairsInKeyOrder(pairs, referencedMeta.columns);
+    const columnNames = keyPairs.map((pair) => pair.joinColumn);
+    const referencedColumns = keyPairs.map((pair) => pair.referenced.name);
     const referencedTable = referencedMeta.name || tableNameOf(referencedEntity);
     foreignKeys.push({
       columnName: columnNames[0],

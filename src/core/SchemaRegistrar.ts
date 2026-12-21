@@ -52,6 +52,7 @@ import {
   RelationMetadataResolver,
   isCompositeJoin,
   joinColumnPairsIn,
+  pairsInKeyOrder,
 } from "./RelationMetadataResolver";
 import { buildKeyColumnMap } from "./PropertyColumnMap";
 import { EntityManagerInternals } from "./EntityManagerInternals";
@@ -2274,8 +2275,9 @@ export class SchemaRegistrar {
     if (!canAlterFk) return;
 
     const relatedTableName = relatedMetadata.name || this.ctx.getNameStrategy(RelatedEntity);
-    const columnNames = pairs.map((pair) => pair.joinColumn);
-    const referencedColumns = pairs.map((pair) => pair.referenced.name);
+    const keyPairs = pairsInKeyOrder(pairs, relatedMetadata.columns);
+    const columnNames = keyPairs.map((pair) => pair.joinColumn);
+    const referencedColumns = keyPairs.map((pair) => pair.referenced.name);
     // The naming strategy names a key by one column; a key over several
     // passes their names joined, as the DDL generators do.
     const constraintName = this.namingStrategy.foreignKeyName(

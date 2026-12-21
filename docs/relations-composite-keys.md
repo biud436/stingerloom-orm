@@ -49,7 +49,7 @@ When `synchronize` builds the schema, a relation that keeps one column against a
 
 ## The Generated DDL
 
-The constraint spans every column, in the order the list gives them.
+The constraint spans every column, in the order of the target's primary key. A list that names the columns in another order gets the same constraint, because MySQL and MariaDB accept a foreign key only in the order of the key it references.
 
 ```sql
 CREATE TABLE "line" (
