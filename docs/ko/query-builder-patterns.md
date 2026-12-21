@@ -379,7 +379,7 @@ async function claimNext(): Promise<Job | null> {
 const base = em
   .createQueryBuilder(Order, "o")
   .where("isArchived", false)
-  .leftJoinAndSelect("customer", "c");
+  .leftJoinRelationAndSelect("customer", "c");
 
 const recent = await base.clone().where("createdAt", ">=", thirtyDaysAgo).getMany();
 const flagged = await base.clone().where("flagged", true).getMany();

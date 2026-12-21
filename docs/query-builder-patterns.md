@@ -356,7 +356,7 @@ When several variants share a base query, build it once and `clone()` per branch
 const base = em
   .createQueryBuilder(Order, "o")
   .where("isArchived", false)
-  .leftJoinAndSelect("customer", "c");
+  .leftJoinRelationAndSelect("customer", "c");
 
 const recent = await base.clone().where("createdAt", ">=", thirtyDaysAgo).getMany();
 const flagged = await base.clone().where("flagged", true).getMany();
