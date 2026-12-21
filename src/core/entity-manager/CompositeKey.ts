@@ -88,3 +88,48 @@ export function compositeKeyOf(values: readonly unknown[]): string | undefined {
   }
   return JSON.stringify(parts);
 }
+
+/**
+ * Whether two non-null values of one key column are the same key. The
+ * caller's number and the string a driver reads for the same bigint are, so
+ * the values are compared as rendered rather than by type: a Date by its
+ * instant, a Buffer by its bytes, anything else by its string.
+ */
+export function sameKeyValue(a: unknown, b: unknown): boolean {
+  const render = (value: unknown): string => {
+    if (value instanceof Date) return `d${value.getTime()}`;
+    if (typeof Buffer !== "undefined" && Buffer.isBuffer(value)) return `b${value.toString("hex")}`;
+    return `s${String(value)}`;
+  };
+  return render(a) === render(b);
+}
+
+/**
+ * The error for a relation whose related entity gives a join column of the
+ * row's primary key another value than the primary key property does.
+ */
+export function sharedPrimaryKeyConflict(
+  relation: string,
+  column: string,
+  property: string,
+): InvalidQueryError {
+  return new InvalidQueryError(
+    `Relation "${relation}" gives the column "${column}" a value other than the primary key property "${property}" gives it.`,
+    "The column is part of the primary key, and a relation cannot move a row to another key. Give the relation an entity whose key agrees.",
+  );
+}
+
+/**
+ * The error for two relations whose keys hold the same column and whose
+ * related entities give it different values.
+ */
+export function sharedColumnConflict(
+  relation: string,
+  other: string,
+  column: string,
+): InvalidQueryError {
+  return new InvalidQueryError(
+    `Relations "${relation}" and "${other}" both hold the column "${column}", but their related entities give it different values.`,
+    "A row holds one value per column, so the entities both relations point at must agree on it.",
+  );
+}

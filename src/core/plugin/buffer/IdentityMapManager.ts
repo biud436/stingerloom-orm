@@ -16,7 +16,17 @@ import { OrmErrorCode } from "../../../errors/OrmErrorCode";
 import { MetadataContext } from "../../../metadata/MetadataContext";
 import { SchemaQualifiedStrategy, SearchPathStrategy } from "../../TenantQueryStrategy";
 import { InheritanceResolver } from "../../InheritanceResolver";
-import { RelationMetadataResolver, isCompositeJoin, referencedColumnIn } from "../../RelationMetadataResolver";
+import {
+  RelationMetadataResolver,
+  isCompositeJoin,
+  referencedColumnIn,
+  type SharedJoinColumn,
+} from "../../RelationMetadataResolver";
+import {
+  sameKeyValue,
+  sharedColumnConflict,
+  sharedPrimaryKeyConflict,
+} from "../../entity-manager/CompositeKey";
 import { InvalidQueryError } from "../../../errors/InvalidQueryError";
 import { readLoadedRelationValue } from "./CollectionTracker";
 import { PluginContext } from "../PluginContext";
@@ -62,6 +72,12 @@ export interface ForeignKeyField {
   references?: string;
   /** For a key over several columns: every join column of the relation, in order. */
   keyColumns?: readonly string[];
+  /**
+   * For a key over several columns: set when the entity's primary key or
+   * another relation's key also holds the column. Clearing the relation
+   * leaves such a column alone.
+   */
+  shared?: SharedJoinColumn;
 }
 
 /** A foreign key whose target had no key yet when the flush reached the row. */
@@ -326,6 +342,7 @@ export class IdentityMapManager {
             getTarget: rel.getRelatedEntity,
             references: pair.referenced.name,
             keyColumns,
+            shared: rel.sharedColumns?.get(pair.joinColumn),
           });
         }
         continue;
@@ -389,12 +406,15 @@ export class IdentityMapManager {
     const values = new Map<string, unknown>();
     const pending: PendingForeignKey[] = [];
     if (instance === null || typeof instance !== "object") return { values, pending };
+    const stated = new Map<string, { field: ForeignKeyField; key: unknown }>();
     for (const field of this.foreignKeyFields(entityClass)) {
       if (field.relation === exceptRelation) continue;
       const own = Object.getOwnPropertyDescriptor(instance, field.relation);
       if (!own || !("value" in own) || own.value === undefined) continue;
       if (own.value === null) {
-        values.set(field.property, null);
+        // A column the primary key or another relation's key also holds
+        // keeps its value, as save() leaves it.
+        if (!field.shared) values.set(field.property, null);
         continue;
       }
       if (typeof own.value !== "object") {
@@ -405,6 +425,7 @@ export class IdentityMapManager {
             `Pass the related ${target.name} (an object with its key properties is enough), or null to clear the key.`,
           );
         }
+        this.assertSharedKeyAgrees(instance, field, own.value, stated);
         values.set(field.property, own.value);
         continue;
       }
@@ -414,10 +435,86 @@ export class IdentityMapManager {
       if (key === undefined || key === null) {
         pending.push({ field, target });
       } else {
+        this.assertSharedKeyAgrees(instance, field, key, stated);
         values.set(field.property, key);
       }
     }
     return { values, pending };
+  }
+
+  /**
+   * Refuses a cascade that writes the key of a parent (`key`, by child
+   * property, see {@link oneToManyKeyParts}) into a child whose primary key,
+   * or another loaded relation, gives a shared column of relation
+   * `mappedBy` another value. Writing it would move the child to another
+   * primary key, or point that relation at another row.
+   */
+  assertCascadeKeyAgrees(
+    child: EntityInstance,
+    ChildEntity: ClazzType<any>,
+    mappedBy: string,
+    key: Record<string, unknown>,
+  ): void {
+    const fields = this.foreignKeyFields(ChildEntity);
+    for (const field of fields) {
+      if (field.relation !== mappedBy || !field.shared || !(field.property in key)) continue;
+      const value = key[field.property];
+      this.assertSharedKeyAgrees(child, field, value);
+      for (const other of field.shared.relations) {
+        const otherField = fields.find(
+          (f) => f.relation === other.rel.propertyKey && f.column === field.column,
+        );
+        if (!otherField) continue;
+        const stated = this.loadedKeyOf(child, otherField);
+        if (stated !== undefined && stated !== null && !sameKeyValue(stated, value)) {
+          throw sharedColumnConflict(mappedBy, other.rel.propertyKey, field.column);
+        }
+      }
+    }
+  }
+
+  /**
+   * The key a loaded relation of `instance` gives `field`'s column: the
+   * related instance's referenced value, or a bare key. Undefined for a
+   * relation that is not loaded or not set, so no lazy relation is read.
+   */
+  private loadedKeyOf(instance: EntityInstance, field: ForeignKeyField): unknown {
+    const own = Object.getOwnPropertyDescriptor(instance, field.relation);
+    if (!own || !("value" in own) || own.value === undefined || own.value === null) return undefined;
+    if (typeof own.value !== "object") return field.keyColumns ? undefined : own.value;
+    const target = readLoadedRelationValue(instance, field.relation);
+    if (!target || Array.isArray(target)) return undefined;
+    return this.referencedKeyOf(target, field);
+  }
+
+  /**
+   * Refuses a key that gives a shared join column (see
+   * {@link ForeignKeyField.shared}) a value other than the row's primary key
+   * property, or another relation `stated` already read, gives it. save()
+   * refuses the same keys.
+   */
+  assertSharedKeyAgrees(
+    instance: EntityInstance,
+    field: ForeignKeyField,
+    key: unknown,
+    stated?: Map<string, { field: ForeignKeyField; key: unknown }>,
+  ): void {
+    const prior = stated?.get(field.column);
+    if (prior && prior.field.relation !== field.relation) {
+      if ((field.shared || prior.field.shared) && !sameKeyValue(prior.key, key)) {
+        throw sharedColumnConflict(field.relation, prior.field.relation, field.column);
+      }
+    } else {
+      stated?.set(field.column, { field, key });
+    }
+    const primaryKey = field.shared?.primaryKey;
+    if (primaryKey) {
+      const property = primaryKey.propertyKey ?? primaryKey.name;
+      const current = instance[property];
+      if (current !== undefined && current !== null && !sameKeyValue(current, key)) {
+        throw sharedPrimaryKeyConflict(field.relation, field.column, property);
+      }
+    }
   }
 
   /**
@@ -469,7 +566,9 @@ export class IdentityMapManager {
       column: c.name ?? c.propertyKey!,
     }));
     for (const field of this.foreignKeyFields(entityClass)) {
-      if (!field.declared) bindings.push({ prop: field.property, column: field.column });
+      // A column several relations hold is bound once.
+      if (field.declared || bindings.some((b) => b.column === field.column)) continue;
+      bindings.push({ prop: field.property, column: field.column });
     }
     return bindings;
   }

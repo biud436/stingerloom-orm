@@ -153,6 +153,7 @@
 | lazy proxy | 지연 로딩 프록시 | lazy proxy | 처음 나올 때 원어를 붙입니다. 문맥이 분명하면 "프록시"로 줄입니다. |
 | join table | 조인 테이블 | 중간 테이블, 피벗 테이블, 정션 테이블 | ManyToMany 관계를 잇는 테이블입니다. |
 | join column | 조인 컬럼 | 조인 열, FK 컬럼, 외래 키 컬럼 | 관계의 외래 키 값을 담는 컬럼입니다. 코드의 `joinColumn` / `joinColumns`가 이 컬럼을 가리킵니다. 이름과 옵션은 `@RelationColumn`으로 지정합니다. 기존 문서의 "외래 키 컬럼"도 같은 대상입니다. "외래 키 컬럼"이 든 문장을 고칠 때는 조인 컬럼으로 바꿉니다. |
+| shared column | 공유 컬럼 | 공유 열 | 엔티티의 기본 키나 다른 관계의 키에도 속한 조인 컬럼입니다. 관계를 `null`로 지워도 값을 유지합니다. |
 | escape (identifier) | 이스케이프 | escape 처리 | 식별자를 큰따옴표나 백틱으로 감싸는 일입니다. |
 | escape hatch | 탈출구 | 비상구 | raw SQL로 내려가는 API를 말합니다. |
 | canonical store | 기준 저장소 | canonical store | 데코레이터가 메타데이터를 처음 기록하는 저장소입니다. |

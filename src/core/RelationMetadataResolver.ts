@@ -36,6 +36,11 @@ import {
   type RelationColumnPart,
 } from "../decorators/RelationColumn";
 import { MetadataContext } from "../metadata/MetadataContext";
+import {
+  sameKeyValue,
+  sharedColumnConflict,
+  sharedPrimaryKeyConflict,
+} from "./entity-manager/CompositeKey";
 
 /** The relation kinds {@link RelationMetadataResolver} caches lookups for. */
 type RelationKind = "ManyToOne" | "OneToMany" | "ManyToMany" | "OneToOne";
@@ -62,6 +67,54 @@ export interface ForeignKeyRelation {
   joinColumns: readonly JoinColumnRef[];
   /** An explicit FK property (`option.fkProperty`), besides `${propertyKey}Id`. */
   fkProperty?: string;
+  /**
+   * For a key over several columns: its join columns that the entity's
+   * primary key or another relation's key also holds, such as a `tenant_id`
+   * in both the primary key and the key of a parent. Clearing the relation
+   * leaves these columns alone, and a related instance must give them the
+   * value the other mappings give.
+   */
+  sharedColumns?: ReadonlyMap<string, SharedJoinColumn>;
+}
+
+/** A join column another mapping of the entity also holds (see {@link ForeignKeyRelation.sharedColumns}). */
+export interface SharedJoinColumn {
+  /** The primary key column, when the join column is part of the entity's primary key. */
+  primaryKey?: ColumnMetadata;
+  /** The other relations whose key holds the column, each with the column's position in it. */
+  relations: ReadonlyArray<{ rel: ForeignKeyRelation; part: number }>;
+}
+
+/**
+ * Sets {@link ForeignKeyRelation.sharedColumns} on each relation of
+ * `relations` whose key spans several columns. `columns` are the columns of
+ * the entity that holds every relation.
+ */
+function markSharedColumns(
+  relations: ForeignKeyRelation[],
+  columns: readonly ColumnMetadata[],
+): void {
+  const primary = new Map(
+    columns.filter((col) => col.options?.primary).map((col) => [col.name, col]),
+  );
+  for (const rel of relations) {
+    if (!isCompositeJoin(rel)) continue;
+    const shared = new Map<string, SharedJoinColumn>();
+    for (const ref of rel.joinColumns) {
+      const others = relations.flatMap((other) =>
+        other === rel
+          ? []
+          : other.joinColumns.flatMap((col, part) =>
+              col.name === ref.name ? [{ rel: other, part }] : [],
+            ),
+      );
+      const primaryKey = primary.get(ref.name);
+      if (primaryKey || others.length > 0) {
+        shared.set(ref.name, { primaryKey, relations: others });
+      }
+    }
+    if (shared.size > 0) rel.sharedColumns = shared;
+  }
 }
 
 /** A FK column paired with the related column whose value it holds. */
@@ -666,6 +719,64 @@ export class RelationMetadataResolver {
   }
 
   /**
+   * Refuses `value` for column `part` of `rel`'s key when the column is
+   * shared (see {@link ForeignKeyRelation.sharedColumns}) and `row` gives it
+   * another value: through its primary key property, or through the related
+   * entity of another relation. Writing it would move the row to another
+   * primary key, or leave the other relation pointing at a row `row` did not
+   * name. A declared `@Column` that is neither is a copy of the key, which
+   * the relation overrides, so it is not compared.
+   *
+   * `save()` and the write buffer check the key a related instance gives;
+   * the cascades check the key of the parent they write into a child.
+   */
+  assertSharedKeyAgrees(
+    rel: ForeignKeyRelation,
+    part: number,
+    value: unknown,
+    row: Record<string, unknown>,
+  ): void {
+    const column = rel.joinColumns[part]?.name;
+    const shared = column === undefined ? undefined : rel.sharedColumns?.get(column);
+    if (!shared || value === undefined || value === null) return;
+    if (shared.primaryKey) {
+      const property = shared.primaryKey.propertyKey ?? shared.primaryKey.name;
+      const own = row[property];
+      if (own !== undefined && own !== null && !sameKeyValue(own, value)) {
+        throw sharedPrimaryKeyConflict(rel.propertyKey, column!, property);
+      }
+    }
+    for (const other of shared.relations) {
+      const stated = this.statedKeyPart(other.rel, row, other.part);
+      if (stated !== undefined && stated !== null && !sameKeyValue(stated, value)) {
+        throw sharedColumnConflict(rel.propertyKey, other.rel.propertyKey, column!);
+      }
+    }
+  }
+
+  /**
+   * The value the related instance (or bare key) `row` states for `rel`
+   * gives column `part` of its key. Undefined when `row` states no related
+   * entity, or one without that key property.
+   */
+  statedKeyPart(
+    rel: ForeignKeyRelation,
+    row: Record<string, unknown>,
+    part: number,
+  ): unknown {
+    const related = row[rel.propertyKey];
+    if (related === undefined || related === null) return undefined;
+    const composite = isCompositeJoin(rel);
+    if (typeof related !== "object") return composite ? undefined : related;
+    const Related = rel.getRelatedEntity() as ClazzType<any>;
+    const referenced = composite
+      ? this.resolveJoinColumnPairs(rel, Related)?.[part]?.referenced
+      : this.resolveReferencedColumn(rel.references, Related);
+    if (!referenced) return undefined;
+    return (related as Record<string, unknown>)[referenced.propertyKey ?? referenced.name];
+  }
+
+  /**
    * The property a row of `entity` carries a column of a key over several
    * columns under: the one a `@Column` declares for it, else the column name
    * (see {@link collectFkPropertyMappings}). Reads find the key there, and
@@ -735,6 +846,9 @@ export class RelationMetadataResolver {
         fkProperty: rel.option?.fkProperty,
         joinColumns: relationJoinColumns(rel),
       });
+    }
+    if (relations.some(isCompositeJoin)) {
+      markSharedColumns(relations, this.resolveEntityMetadata(entity)?.columns ?? []);
     }
     return relations;
   }

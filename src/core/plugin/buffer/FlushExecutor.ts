@@ -103,6 +103,7 @@ export class FlushExecutor {
         );
       }
       if (instance[field.property] === key) continue;
+      this.idMap.assertSharedKeyAgrees(instance, field, key);
       instance[field.property] = key;
       rows.set(instance, entity);
     }

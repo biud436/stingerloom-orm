@@ -154,6 +154,37 @@ interface FkColumnBinding {
    * relation states. Absent for a join column named after the declared ones.
    */
   declaredAt?: number;
+  /**
+   * The other relations whose key holds the same undeclared join column. The
+   * statement names the column once, and its value comes from whichever
+   * relation states one (see {@link WriteExecutor.fkBindingValue}).
+   */
+  alsoHeldBy?: Array<{ relMeta: ForeignKeyRelation; part: number }>;
+}
+
+/**
+ * `bindings` with each undeclared join column bound once: a column that
+ * several relations hold (a `tenant_id` in two keys) joins the first
+ * relation's binding as {@link FkColumnBinding.alsoHeldBy}. A declared
+ * column is named once by the declared columns already, so its bindings stay.
+ */
+function mergeSharedFkBindings(bindings: FkColumnBinding[]): FkColumnBinding[] {
+  const byColumn = new Map<string, FkColumnBinding>();
+  const merged: FkColumnBinding[] = [];
+  for (const binding of bindings) {
+    if (binding.declaredAt !== undefined) {
+      merged.push(binding);
+      continue;
+    }
+    const first = byColumn.get(binding.joinColumn);
+    if (first) {
+      (first.alsoHeldBy ??= []).push({ relMeta: binding.relMeta, part: binding.part });
+      continue;
+    }
+    byColumn.set(binding.joinColumn, binding);
+    merged.push(binding);
+  }
+  return merged;
 }
 
 /**
@@ -1018,8 +1049,12 @@ export class WriteExecutor {
         const fkValue = this.resolveFkValue(rel, itemFields, part);
         if (fkValue === undefined) continue;
 
+        // A column another relation's key also holds is appended once.
+        const appendedAt = plan.appended.indexOf(joinColumn);
         if (existingIdx >= 0) {
           values[existingIdx] = bindParam(fkValue);
+        } else if (appendedAt >= 0) {
+          values[insertableColumns.length + appendedAt] = bindParam(fkValue);
         } else {
           columns.push(raw(this.ctx.wrap(joinColumn)));
           values.push(bindParam(fkValue));
@@ -1342,27 +1377,25 @@ export class WriteExecutor {
       }
     }
 
-    const updatedColumnNames = new Set(
-      updatableColumns.map((col: ColumnMetadata) => col.name),
-    );
-
     // The FK of each @ManyToOne / owning @OneToOne the item states. A
     // relation the item leaves out keeps its stored key; `null` clears it.
     for (const rel of this.resolver.resolveForeignKeyRelations(entity)) {
       for (const { joinColumn, part } of fkParts(rel)) {
         const fkValue = this.resolveFkValue(rel, itemFields, part);
         if (fkValue === undefined) continue;
+        // A key over several columns can hold columns of the row's own
+        // primary key, which the WHERE pins. resolveFkValue has refused a
+        // value that disagrees with them, so there is nothing to set.
+        if (isCompositeJoin(rel) && pkColumnNames.has(joinColumn)) continue;
 
+        // A column another relation's key also holds is set once.
         const assignment = { column: joinColumn, value: fkValue };
-        if (updatedColumnNames.has(joinColumn)) {
-          const existingIdx = updatableColumns.findIndex(
-            (col: ColumnMetadata) => col.name === joinColumn,
-          );
+        const existingIdx = assignments.findIndex((a) => a.column === joinColumn);
+        if (existingIdx >= 0) {
           assignments[existingIdx] = assignment;
         } else {
           assignments.push(assignment);
           appended.push(joinColumn);
-          updatedColumnNames.add(joinColumn);
         }
       }
     }
@@ -2157,11 +2190,14 @@ export class WriteExecutor {
           fkColumns.push({ joinColumn, relMeta: rel, part, declaredAt });
           continue;
         }
-        columns.push(raw(this.ctx.wrap(joinColumn)));
         fkColumns.push({ joinColumn, relMeta: rel, part });
       }
     }
-    return fkColumns;
+    const merged = mergeSharedFkBindings(fkColumns);
+    for (const fk of merged) {
+      if (fk.declaredAt === undefined) columns.push(raw(this.ctx.wrap(fk.joinColumn)));
+    }
+    return merged;
   }
 
   /**
@@ -2236,7 +2272,12 @@ export class WriteExecutor {
   ): unknown {
     const relatedValue = itemFields[rel.propertyKey];
 
-    if (relatedValue === null) return null;
+    if (relatedValue === null) {
+      // A column the primary key or another relation's key also holds keeps
+      // its value: NULL there would break that key, and a NULL in the
+      // relation's other columns already leaves its foreign key unchecked.
+      return rel.sharedColumns?.has(rel.joinColumns[part]?.name) ? undefined : null;
+    }
     if (isCompositeJoin(rel)) {
       return this.compositeFkValue(rel, itemFields, relatedValue, part);
     }
@@ -2306,7 +2347,23 @@ export class WriteExecutor {
         "A foreign key with a NULL column is not checked, so a partial key would be stored as it is. Set every key property of the related entity, or pass null to clear the key.",
       );
     }
+    // Every shared column is checked, whichever part is read: a path that
+    // takes a declared column's own value never reads that part.
+    keys.forEach((key, at) => this.resolver.assertSharedKeyAgrees(rel, at, key, itemFields));
     return keys[part];
+  }
+
+  /**
+   * The value an INSERT binds for an undeclared join column: from the
+   * binding's relation, or from another relation whose key holds the same
+   * column ({@link FkColumnBinding.alsoHeldBy}). Every relation is resolved,
+   * so each one's check of a shared column runs.
+   */
+  private fkBindingValue(fk: FkColumnBinding, itemFields: EntityFields): unknown {
+    const values = [fk, ...(fk.alsoHeldBy ?? [])].map((source) =>
+      this.resolveFkValue(source.relMeta, itemFields, source.part),
+    );
+    return values.find((value) => value !== undefined);
   }
 
   /** The `${property}Id` (or configured `fkProperty`) value of a relation. */
@@ -2362,7 +2419,7 @@ export class WriteExecutor {
     );
     for (const fk of fkColumns) {
       if (fk.declaredAt === undefined) {
-        const fkValue = this.resolveFkValue(fk.relMeta, itemFields, fk.part);
+        const fkValue = this.fkBindingValue(fk, itemFields);
         rowValues.push(fkValue === undefined ? null : bindParam(fkValue));
         continue;
       }
@@ -5206,15 +5263,17 @@ export class WriteExecutor {
     const insertableNames = new Set(
       insertableColumns.map((col: ColumnMetadata) => col.name),
     );
-    const fkColumns: FkColumnBinding[] = this.resolver
-      .resolveForeignKeyRelations(entity)
-      .flatMap((rel) =>
-        fkParts(rel).flatMap(({ joinColumn, part }) =>
-          !insertableNames.has(joinColumn) && statesFk(rel, part)
-            ? [{ joinColumn, relMeta: rel, part }]
-            : [],
+    const fkColumns: FkColumnBinding[] = mergeSharedFkBindings(
+      this.resolver
+        .resolveForeignKeyRelations(entity)
+        .flatMap((rel) =>
+          fkParts(rel).flatMap(({ joinColumn, part }) =>
+            !insertableNames.has(joinColumn) && statesFk(rel, part)
+              ? [{ joinColumn, relMeta: rel, part }]
+              : [],
+          ),
         ),
-      );
+    );
     if (insertableColumns.length === 0 && fkColumns.length === 0) {
       return null;
     }
@@ -5409,7 +5468,7 @@ export class WriteExecutor {
       )
       .concat(
         plan.fkColumns.map(
-          (fk) => this.resolveFkValue(fk.relMeta, rowFields, fk.part) ?? null,
+          (fk) => this.fkBindingValue(fk, rowFields) ?? null,
         ),
       );
     const { discriminator } = plan;
@@ -5446,7 +5505,7 @@ export class WriteExecutor {
         );
         if (column) return (fields) => fields[this.ctx.propKey(column)];
         const fk = plan.fkColumns.find((binding) => binding.joinColumn === name);
-        if (fk) return (fields) => this.resolveFkValue(fk.relMeta, fields, fk.part);
+        if (fk) return (fields) => this.fkBindingValue(fk, fields);
         return undefined;
       },
     );
