@@ -211,12 +211,15 @@ export class CascadeProcessor {
     const parts = this.idMap.oneToManyKeyParts(entityClass, ChildEntity, mappedBy);
     if (parts) {
       const key = this.idMap.requireOneToManyCompositeKey(instance, entityClass, parts, relation);
-      return (child) => ({
-        changed: this.assignKeyDetectingChange(child, key),
-        assign: (target) => Object.assign(target, key),
-        diff: key,
-        relation: mappedBy,
-      });
+      return (child) => {
+        this.idMap.assertCascadeKeyAgrees(child, ChildEntity, mappedBy, key);
+        return {
+          changed: this.assignKeyDetectingChange(child, key),
+          assign: (target) => Object.assign(target, key),
+          diff: key,
+          relation: mappedBy,
+        };
+      };
     }
     const keys = resolveFkWriteKeys(mappedBy, ChildEntity);
     const parentPk = this.idMap.requireOneToManyParentKey(instance, entityClass, ChildEntity, mappedBy, relation);

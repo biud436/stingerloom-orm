@@ -91,7 +91,7 @@ orderNo!: number | null;
 order!: Order | null;
 ```
 
-관계 속성으로 조인 컬럼 값을 지정하려면 `order`에 관련 엔티티를 넘깁니다. 키 속성만 담은 객체를 넘겨도 됩니다. `null`을 넘기면 모든 조인 컬럼을 NULL로 저장합니다.
+관계 속성으로 조인 컬럼 값을 지정하려면 `order`에 관련 엔티티를 넘깁니다. 키 속성만 담은 객체를 넘겨도 됩니다. `null`을 넘기면 조인 컬럼을 모두 NULL로 저장합니다. 다만 [공유 컬럼](#공유-컬럼)은 NULL로 바꾸지 않습니다.
 
 ```typescript
 await em.save(Line, { order: { region: "kr", orderNo: 2 } });
@@ -137,7 +137,41 @@ export class OrderItem {
 }
 ```
 
-ORM은 이 테이블에 `store_id`, `order_no`, `line_no`를 묶은 기본 키 하나를 생성합니다. 그리고 `store_id`와 `order_no`를 묶은 외래 키 하나를 생성합니다. 매장 1과 매장 2에 모두 42번 주문이 있어도 됩니다. 반면 자기 매장에 없는 주문을 가리키는 `OrderItem`은 데이터베이스가 거부합니다. 키 속성과 관계는 앞에서 설명한 대로 같은 컬럼에 값을 저장합니다. cascade로 새 `OrderItem`을 삽입하면 그 `store_id`와 `order_no`는 주문에서 채웁니다.
+ORM은 이 테이블에 `store_id`, `order_no`, `line_no`를 묶은 기본 키 하나를 생성합니다. 그리고 `store_id`와 `order_no`를 묶은 외래 키 하나를 생성합니다. 매장 1과 매장 2에 모두 42번 주문이 있어도 됩니다. 반면 자기 매장에 없는 주문을 가리키는 `OrderItem`은 데이터베이스가 거부합니다. 키 속성과 관계는 같은 컬럼에 값을 저장합니다. 그래서 키 속성의 값과 관계의 값은 일치해야 합니다. 자세한 규칙은 [공유 컬럼](#공유-컬럼)에 있습니다. cascade로 새 `OrderItem`을 삽입하면 그 `store_id`와 `order_no`는 주문에서 채웁니다.
+
+## 공유 컬럼
+
+**공유 컬럼**은 엔티티의 기본 키나 다른 관계의 키에도 속한 조인 컬럼입니다. ORM은 공유 컬럼에 값을 한 번만 씁니다. 관계 하나를 `null`로 지워도 공유 컬럼은 비우지 않습니다. 그리고 공유 컬럼에 다른 값을 주는 관련 엔티티를 지정하면 쓰기를 거부합니다.
+
+여러 테넌트의 행을 한 테이블에 두면 모든 키를 테넌트로 시작하는 경우가 많습니다. 아래 `Category`는 테넌트와 id로 식별합니다. 부모 카테고리도 같은 테넌트에 속합니다.
+
+```typescript
+@Entity()
+export class Category {
+  @PrimaryColumn({ type: "int", name: "tenant_id" })
+  tenantId!: number;
+
+  @PrimaryColumn({ type: "int" })
+  id!: number;
+
+  @ManyToOne(() => Category, (category) => category.children)
+  @RelationColumn([
+    { name: "tenant_id", referencedColumn: "tenantId" },
+    { name: "parent_id", referencedColumn: "id" },
+  ])
+  parent!: Category | null;
+
+  @OneToMany(() => Category, { mappedBy: "parent", cascade: true })
+  children!: Category[];
+}
+```
+
+- **지우기:** `parent: null`은 `parent_id`만 NULL로 저장합니다. `tenant_id`는 행을 식별하는 값이므로 그대로 둡니다. 데이터베이스는 NULL이 든 외래 키를 검사하지 않습니다. 이 관계는 `null`로 읽힙니다. 앞의 `OrderItem`처럼 관계의 조인 컬럼이 모두 공유 컬럼이면 `null`은 아무 값도 바꾸지 않습니다.
+- **다른 값:** 관련 엔티티가 공유 컬럼에 주는 값은 기본 키 속성의 값과 같아야 합니다. 다른 관계의 관련 엔티티가 주는 값과도 같아야 합니다. 값이 다르면 쓰기는 `InvalidQueryError`로 실패합니다. 예를 들어 `(1, 11)` 카테고리를 `parent: { tenantId: 2, id: 20 }`로 저장하면 행이 `(2, 11)`로 옮겨집니다. 그래서 ORM은 이 저장을 거부합니다. 이 카테고리를 `(2, 20)` 카테고리의 `children`에 넣어 저장하는 경우도 거부합니다. `save()`, `saveMany()`, `insertMany()`, `upsert()`, `batchUpsert()`, cascade, 쓰기 버퍼는 모두 이 규칙을 검사합니다.
+- **새 행:** 공유 컬럼에 해당하는 기본 키 속성이 비어 있으면 ORM은 관련 엔티티의 값으로 채웁니다. cascade로 자식을 삽입하면 각 자식은 부모의 테넌트를 받습니다.
+- **관계 두 개:** `Line`이 주문 관계와 상품 관계를 모두 가진다고 가정합니다. 주문과 상품은 모두 `Line`과 같은 테넌트에 속합니다. 그러면 주문 관계의 키와 상품 관계의 키에 모두 `tenant_id`가 들어갑니다. `order: null`을 저장해도 `tenant_id`는 상품 관계에 남습니다. 그리고 테넌트가 서로 다른 주문과 상품을 주면 저장을 거부합니다.
+
+앞의 `orderRegion`처럼 조인 컬럼을 되풀이할 뿐인 `@Column`은 공유 컬럼이 아닙니다. 이런 속성의 값은 관련 엔티티의 값으로 덮어씁니다.
 
 ## 데코레이터 없는 선언
 
@@ -166,3 +200,4 @@ const Line = defineEntity("line", {
 
 - 대상의 기본 키 전체를 참조하지 않는 복합 외래 키는 선언하지 못합니다. `stingerloom introspect`는 이런 외래 키의 조인 컬럼을 일반 컬럼으로 남깁니다. 그리고 선언하지 못한 제약 조건을 알립니다.
 - `@UniqueIndex`, `@Index`, upsert의 충돌 컬럼에는 관계 이름 대신 컬럼 이름을 적습니다. 예를 들면 `@UniqueIndex(["order_region", "order_no"])`입니다.
+- `onDelete: "SET NULL"`은 외래 키의 조인 컬럼을 공유 컬럼까지 모두 NULL로 바꿉니다. 그래서 기본 키와 컬럼을 공유하는 관계에서는 이 삭제가 NOT NULL 오류로 실패합니다.

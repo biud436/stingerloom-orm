@@ -91,7 +91,7 @@ orderNo!: number | null;
 order!: Order | null;
 ```
 
-To set the key through the relation, give it the related entity, or an object with its key properties. `null` clears every column.
+To set the key through the relation, give it the related entity, or an object with its key properties. `null` clears every column, apart from the [shared columns](#shared-columns).
 
 ```typescript
 await em.save(Line, { order: { region: "kr", orderNo: 2 } });
@@ -137,7 +137,41 @@ export class OrderItem {
 }
 ```
 
-The table gets one primary key over `store_id`, `order_no` and `line_no`, and one foreign key over `store_id` and `order_no`. Store 1 and store 2 can both have an order 42, and the database rejects an item whose order does not exist in its store. The key properties and the relation write the same columns, as described above. A cascade that inserts new items fills their `store_id` and `order_no` from the order.
+The table gets one primary key over `store_id`, `order_no` and `line_no`, and one foreign key over `store_id` and `order_no`. Store 1 and store 2 can both have an order 42, and the database rejects an item whose order does not exist in its store. The key properties and the relation write the same columns, so they must agree, as [Shared Columns](#shared-columns) describes. A cascade that inserts new items fills their `store_id` and `order_no` from the order.
+
+## Shared Columns
+
+A join column is shared when the entity's primary key, or the key of another relation, holds it too. A shared column is written once. Clearing one relation does not clear it, and a related entity that gives it another value is rejected.
+
+Tables that keep the rows of several tenants often start every key with the tenant. Each category below is identified by its tenant and its id, and its parent belongs to the same tenant:
+
+```typescript
+@Entity()
+export class Category {
+  @PrimaryColumn({ type: "int", name: "tenant_id" })
+  tenantId!: number;
+
+  @PrimaryColumn({ type: "int" })
+  id!: number;
+
+  @ManyToOne(() => Category, (category) => category.children)
+  @RelationColumn([
+    { name: "tenant_id", referencedColumn: "tenantId" },
+    { name: "parent_id", referencedColumn: "id" },
+  ])
+  parent!: Category | null;
+
+  @OneToMany(() => Category, { mappedBy: "parent", cascade: true })
+  children!: Category[];
+}
+```
+
+- **Clearing:** `parent: null` writes NULL to `parent_id` only. `tenant_id` keeps its value, because it identifies the row. The databases do not check a foreign key with a NULL column, and the relation reads as `null`. When every column of a relation is shared, like the order of an order item above, `null` changes nothing.
+- **A value that disagrees:** a related entity must give a shared column the value the primary key property gives it, and the value the related entity of the other relation gives it. Otherwise the write fails with an `InvalidQueryError`. Saving category `(1, 11)` with `parent: { tenantId: 2, id: 20 }` would move it to `(2, 11)`, so it is rejected. So is adding it to the `children` of category `(2, 20)`. `save()`, `saveMany()`, `insertMany()`, `upsert()`, `batchUpsert()`, the cascades and the write buffer all check this.
+- **A new row:** a row that leaves a shared primary key property unset takes the value from the related entity. A cascade that inserts children gives each child the tenant of its parent.
+- **Two relations:** a line whose order and product both belong to its tenant holds `tenant_id` in both keys. `order: null` leaves `tenant_id` to the product, and an order and a product of different tenants are rejected.
+
+A `@Column` that only repeats a join column, like `orderRegion` above, is not shared. The related entity's value overrides it.
 
 ## Without Decorators
 
@@ -166,3 +200,4 @@ const Line = defineEntity("line", {
 
 - A composite foreign key that does not reference the target's whole primary key cannot be declared. `stingerloom introspect` keeps its columns as plain columns and reports the constraint it left out.
 - `@UniqueIndex`, `@Index` and the conflict columns of an upsert name the columns, not the relation: `@UniqueIndex(["order_region", "order_no"])`.
+- `onDelete: "SET NULL"` sets every column of the foreign key to NULL, shared columns included. A relation that shares a column with the primary key fails such a delete with a NOT NULL error.

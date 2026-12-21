@@ -352,12 +352,27 @@ export class CascadeHandler {
    * column under the property the row carries it by (see
    * `joinColumnProperty`). The write paths read such a key there when the
    * row's relation property holds no related instance with its key.
+   *
+   * `relation` is the row's relation that holds the key. A column it shares
+   * with the row's primary key or another relation must already agree with
+   * the key, or the cascade would move the row (see
+   * `RelationMetadataResolver.assertSharedKeyAgrees`).
    */
   private assignCompositeKey(
     target: Record<string, unknown>,
     Entity: ClazzType<any>,
     key: readonly CompositeKeyPart[],
+    relation: string,
   ): void {
+    const rel = this.resolver
+      .resolveForeignKeyRelations(Entity)
+      .find((candidate) => candidate.propertyKey === relation);
+    if (rel?.sharedColumns) {
+      for (const { joinColumn, value } of key) {
+        const part = rel.joinColumns.findIndex((col) => col.name === joinColumn);
+        this.resolver.assertSharedKeyAgrees(rel, part, value, target);
+      }
+    }
     for (const { joinColumn, value } of key) {
       target[this.resolver.joinColumnProperty(Entity, joinColumn)] = value;
     }
@@ -403,7 +418,7 @@ export class CascadeHandler {
         const pairs = this.resolver.resolveJoinColumnPairs(matchingRelation, entity);
         if (!pairs) continue;
         const key = this.compositeParentKey(entity, item, rel.propertyKey, pairs, savedParentId);
-        assignKey = (child) => this.assignCompositeKey(child, RelatedEntity, key);
+        assignKey = (child) => this.assignCompositeKey(child, RelatedEntity, key, rel.mappedBy);
       } else {
         const fkKeys = fkWriteKeysFromManyToOne(matchingRelation, rel.mappedBy);
         const parentKey = this.referencedParentValue(entity, item, rel, matchingRelation?.references, savedParentId);
@@ -447,7 +462,7 @@ export class CascadeHandler {
         const pairs = this.resolver.resolveJoinColumnPairs(owner, entity);
         if (!pairs) continue;
         const key = this.compositeParentKey(entity, item, rel.propertyKey, pairs, savedParentId);
-        assignKey = () => this.assignCompositeKey(counterpart, RelatedEntity, key);
+        assignKey = () => this.assignCompositeKey(counterpart, RelatedEntity, key, owner.propertyKey);
       } else {
         const fkKeys = {
           fkColumn: owner.joinColumn,
@@ -588,7 +603,7 @@ export class CascadeHandler {
             value: (saved as any)[referenced.propertyKey ?? referenced.name],
           }))
           .filter(({ value }) => value !== undefined && value !== null);
-        this.assignCompositeKey(item as Record<string, unknown>, entity, key);
+        this.assignCompositeKey(item as Record<string, unknown>, entity, key, rel.columnName);
         continue;
       }
       const relatedPk = this.resolver.resolveReferencedColumn(rel.references, RelatedEntity);
