@@ -3,9 +3,10 @@
  * `synchronize` creates a foreign key over several columns (MySQL/MariaDB +
  * PostgreSQL): the FK columns typed after the target's key columns, one
  * constraint over all of them in declaration order with its actions, and
- * one unique index over an owning `@OneToOne`'s columns. A second boot
- * finds the constraint by name and leaves it alone, and a table that lacks
- * the columns gets them and the constraint.
+ * one unique index over an owning `@OneToOne`'s columns. A list that names
+ * the key columns out of order is declared in the key's order, which MySQL
+ * and MariaDB require. A second boot finds the constraint by name and leaves
+ * it alone, and a table that lacks the columns gets them and the constraint.
  *
  * SQLite: __tests__/integration/sqlite/composite-foreign-key-sync.test.ts
  */
@@ -31,7 +32,7 @@ const INTEGRATION = process.env.INTEGRATION_TEST === "true";
 const drivers = INTEGRATION ? getTestDrivers() : [];
 
 /** Children before the parent, so DROP never trips a constraint. */
-const TABLES = ["cfks_line", "cfks_receipt", "cfks_late", "cfks_order"];
+const TABLES = ["cfks_line", "cfks_receipt", "cfks_swapped", "cfks_late", "cfks_order"];
 
 describe.each(drivers)(
   "[Integration][$label] synchronize creates a foreign key over several columns",
@@ -68,7 +69,19 @@ describe.each(drivers)(
         order!: Order | null;
       }
 
-      return [Order, Line, Receipt];
+      // The list names the key columns in the reverse of the key's order.
+      @Entity({ name: "cfks_swapped" })
+      class Swapped {
+        @PrimaryGeneratedColumn() id!: number;
+        @ManyToOne(() => Order, () => undefined)
+        @RelationColumn([
+          { name: "sw_no", referencedColumn: "orderNo" },
+          { name: "sw_region", referencedColumn: "region" },
+        ])
+        order!: Order | null;
+      }
+
+      return [Order, Line, Receipt, Swapped];
     }
 
     /** Each foreign key on `table`: its columns and referenced columns in order. */
@@ -144,6 +157,13 @@ describe.each(drivers)(
       expect(fk.onDelete).toBe("CASCADE");
     });
 
+    it("declares a list that names the key columns out of order in the key's order", async () => {
+      const [fk, ...rest] = await foreignKeys("cfks_swapped");
+      expect(rest).toEqual([]);
+      expect(fk.from).toEqual(["sw_region", "sw_no"]);
+      expect(fk.to).toEqual(["region", "order_no"]);
+    });
+
     it("refuses a row whose key matches no target, and cascades a delete", async () => {
       await rawQuery(`INSERT INTO ${q("cfks_order")} (${q("region")}, ${q("order_no")}) VALUES ('kr', 1), ('us', 1)`);
       await rawQuery(`INSERT INTO ${q("cfks_line")} (${q("order_region")}, ${q("order_no")}) VALUES ('kr', 1), ('us', 1)`);
@@ -172,22 +192,23 @@ describe.each(drivers)(
       const again = await createTestConnection(
         { ...options, synchronize: { mode: true, continueOnError: false }, logging: false } as any,
         () => {
-          const [Order, Line, Receipt] = defineEntities();
+          const [Order, Line, Receipt, Swapped] = defineEntities();
           @Entity({ name: "cfks_late" })
           class Late {
             @PrimaryColumn({ type: "int" }) id!: number;
             @ManyToOne(() => Order, () => undefined)
             @RelationColumn([
-              { name: "late_region", referencedColumn: "region" },
               { name: "late_no", referencedColumn: "order_no" },
+              { name: "late_region", referencedColumn: "region" },
             ])
             order!: any;
           }
-          return { entities: [Order, Line, Receipt, Late] };
+          return { entities: [Order, Line, Receipt, Swapped, Late] };
         },
       );
       try {
         expect(await foreignKeys("cfks_line")).toHaveLength(1);
+        expect(await foreignKeys("cfks_swapped")).toHaveLength(1);
         const [late] = await foreignKeys("cfks_late");
         expect(late.from).toEqual(["late_region", "late_no"]);
         expect(late.to).toEqual(["region", "order_no"]);

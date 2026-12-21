@@ -2,8 +2,9 @@
 /**
  * SQLite: `synchronize` declares a foreign key over several columns inline
  * in CREATE TABLE, its columns typed after the target's key columns, gives
- * an owning `@OneToOne` one unique index over its columns, and boots again
- * against the existing tables.
+ * an owning `@OneToOne` one unique index over its columns, declares a list
+ * that names the key columns out of order in the key's order, and boots
+ * again against the existing tables.
  *
  * MySQL/MariaDB + PostgreSQL: __tests__/integration/composite-foreign-key-sync.test.ts
  */
@@ -56,7 +57,19 @@ function makeEntities(): { entities: any[] } {
     order!: Order | null;
   }
 
-  return { entities: [Order, Line, Receipt] };
+  // The list names the key columns in the reverse of the key's order.
+  @Entity({ name: "cfks_swapped" })
+  class Swapped {
+    @PrimaryGeneratedColumn() id!: number;
+    @ManyToOne(() => Order, () => undefined)
+    @RelationColumn([
+      { name: "sw_no", referencedColumn: "orderNo" },
+      { name: "sw_region", referencedColumn: "region" },
+    ])
+    order!: Order | null;
+  }
+
+  return { entities: [Order, Line, Receipt, Swapped] };
 }
 
 describe("[Integration] SQLite: synchronize declares a foreign key over several columns", () => {
@@ -115,6 +128,14 @@ describe("[Integration] SQLite: synchronize declares a foreign key over several 
     ]);
   });
 
+  it("declares a list that names the key columns out of order in the key's order", async () => {
+    const rows = (await conn.em.query(`PRAGMA foreign_key_list("cfks_swapped")`)) as any[];
+    expect(rows.sort((a, b) => a.seq - b.seq).map((row) => [row.from, row.to])).toEqual([
+      ["sw_region", "region"],
+      ["sw_no", "order_no"],
+    ]);
+  });
+
   it("boots again against the existing tables", async () => {
     const again = await createTestConnection(
       { type: "sqlite", database: dbFile, synchronize: { mode: true, continueOnError: false }, logging: false } as any,
@@ -123,6 +144,8 @@ describe("[Integration] SQLite: synchronize declares a foreign key over several 
     try {
       const rows = (await again.em.query(`PRAGMA foreign_key_list("cfks_line")`)) as any[];
       expect(rows).toHaveLength(2);
+      const swapped = (await again.em.query(`PRAGMA foreign_key_list("cfks_swapped")`)) as any[];
+      expect(swapped).toHaveLength(2);
     } finally {
       await again.cleanup();
     }

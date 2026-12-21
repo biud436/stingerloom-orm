@@ -95,6 +95,26 @@ export function joinColumnPairsIn(
   return pairs;
 }
 
+/**
+ * `pairs` in the order of the related entity's primary key (`columns`), for
+ * the constraint of a key over several columns. MySQL and MariaDB accept a
+ * foreign key only when its referenced columns lead an index of the target
+ * in the same order, so a list that names the key columns in another order
+ * failed there. Each join column stays with the column it holds, so the key
+ * is the same on every dialect.
+ */
+export function pairsInKeyOrder(
+  pairs: readonly JoinColumnPair[],
+  columns: readonly ColumnMetadata[],
+): JoinColumnPair[] {
+  const keyOrder = columns.filter((col) => col.options?.primary).map((col) => col.name);
+  const position = (pair: JoinColumnPair) => {
+    const at = keyOrder.indexOf(pair.referenced.name);
+    return at < 0 ? keyOrder.length : at;
+  };
+  return [...pairs].sort((a, b) => position(a) - position(b));
+}
+
 /** Whether a relation's foreign key spans two or more columns. */
 export function isCompositeJoin(rel: { joinColumns?: readonly JoinColumnRef[] }): boolean {
   return (rel.joinColumns?.length ?? 0) > 1;
