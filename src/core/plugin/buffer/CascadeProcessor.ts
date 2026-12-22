@@ -17,7 +17,7 @@ import {
   ResolvedBufferOptions,
   buildSavePreviewEntry,
 } from "./BufferPreview";
-import { CollectionDiff, CounterpartRelation } from "./CollectionTracker";
+import { CollectionDiff, CollectionSnapshot, CounterpartRelation } from "./CollectionTracker";
 import {
   resolveFkColumn,
   resolveFkWriteKeys,
@@ -33,7 +33,7 @@ import {
 } from "./IdentityMapManager";
 import type { EntityManager } from "../../EntityManager";
 import type { FlushEventType } from "./BufferPreview";
-import { compositeKeyOf } from "../../entity-manager/CompositeKey";
+import { compositeKeyOf, renderKeyValue } from "../../entity-manager/CompositeKey";
 
 /**
  * Flush-time collaborators supplied by WriteBuffer after construction —
@@ -114,6 +114,43 @@ interface CascadeChildKey {
 }
 
 /**
+ * Which join-table rows a flush writes for the `@ManyToMany` collections of
+ * a row it saved: none for a tracked row, whose collections are compared
+ * with their baselines instead; all for a row it inserted; the missing ones
+ * for a row that was already there, as `save()` does.
+ */
+type LinkMode = "none" | "all" | "missing";
+
+type JoinTableNames = NonNullable<CollectionSnapshot["joinTable"]>;
+
+/** The rows to link to `instance` once every row of the flush is inserted. */
+interface PendingLinks {
+  entity: ClazzType<any>;
+  instance: EntityInstance;
+  relatedEntity: ClazzType<any>;
+  /** The rows, or their bare keys. */
+  rows: any[];
+  /** Whether some of the links may be there already. */
+  ignoreExisting: boolean;
+}
+
+/** What one `preview()` has listed so far. */
+export interface PreviewRun {
+  visited: Set<EntityInstance>;
+  /** The instances `persist()` queued. */
+  queued: ReadonlySet<EntityInstance>;
+  entries: BufferPreviewEntry[];
+  /** The join-table INSERTs, which a flush writes after every other insert. */
+  links: BufferPreviewEntry[];
+}
+
+/** The link mode for a row a cascade has just saved. */
+function linksAfter(tracked: boolean, outcome: "skipped" | "updated" | "inserted"): LinkMode {
+  if (tracked) return "none";
+  return outcome === "inserted" ? "all" : "missing";
+}
+
+/**
  * Handles cascade insert/update/delete propagation for WriteBuffer.
  *
  * Walks @OneToMany, @OneToOne, and @ManyToMany relation metadata
@@ -149,10 +186,18 @@ export class CascadeProcessor {
   /** The instances whose referenced rows are being saved, ahead of their own write. */
   private saving = new Set<EntityInstance>();
 
+  /** The links the running flush owes, by parent and relation. */
+  private pendingLinks = new Map<EntityInstance, Map<string, PendingLinks>>();
+
+  /** Untracked rows of a `@ManyToMany` the running flush found in the database. */
+  private existingRows = new Set<EntityInstance>();
+
   /** Starts a flush of the `queued` instances, with no cascade insert recorded. */
   beginFlush(queued: Iterable<EntityInstance>): void {
     this.insertedThisFlush = new Set();
     this.saving = new Set();
+    this.pendingLinks = new Map();
+    this.existingRows = new Set();
     this.queued = new Set(queued);
   }
 
@@ -380,9 +425,9 @@ export class CascadeProcessor {
       const tracked = this.idMap.getTrackedEntry(related) !== undefined;
       this.saving.add(instance);
       try {
-        await this.saveCascadeChild(txEm, RelatedEntity, related, visited, result);
+        const outcome = await this.saveCascadeChild(txEm, RelatedEntity, related, visited, result);
         await this.processCascadeInsertUpdate(
-          txEm, RelatedEntity, related, visited, result, !tracked,
+          txEm, RelatedEntity, related, visited, result, linksAfter(tracked, outcome),
         );
       } finally {
         this.saving.delete(instance);
@@ -450,9 +495,11 @@ export class CascadeProcessor {
       }
       childKey = this.giveKey(related, RelatedEntity, relation, instance, key);
     }
-    await this.saveCascadeChild(txEm, RelatedEntity, related, visited, result, childKey);
+    const outcome = await this.saveCascadeChild(txEm, RelatedEntity, related, visited, result, childKey);
     if (seen) return;
-    await this.processCascadeInsertUpdate(txEm, RelatedEntity, related, visited, result, !tracked);
+    await this.processCascadeInsertUpdate(
+      txEm, RelatedEntity, related, visited, result, linksAfter(tracked, outcome),
+    );
   }
 
   /** Writes the row a tracked entity was given on the inverse side of a `@OneToOne`. */
@@ -572,11 +619,9 @@ export class CascadeProcessor {
   /**
    * Process cascade insert/update for @OneToMany, @OneToOne, and @ManyToMany relations.
    *
-   * @param isNewParent — true when `instance` was just INSERTed (persist path).
-   *   A new parent's collections have no snapshot baseline (it was never
-   *   tracked), so the collection-diff flush step never writes its M2M pivot
-   *   rows. When set, this method links every M2M child here instead. Cascade
-   *   recursion always sets it (cascaded children are freshly saved).
+   * @param links — which join-table rows the M2M collections of `instance`
+   *   are owed. An untracked instance has no baseline to compare them with,
+   *   so the collection-diff step never links its children.
    */
   async processCascadeInsertUpdate(
     txEm: EntityManager,
@@ -584,8 +629,16 @@ export class CascadeProcessor {
     instance: EntityInstance,
     visited: Set<EntityInstance>,
     result: BufferFlushResult,
-    isNewParent = false,
+    links: LinkMode = "none",
   ): Promise<void> {
+    if (links !== "none") {
+      for (const rel of this.linkedCollections(entityClass)) {
+        const rows = readLoadedRelationValue(instance, rel.propertyKey);
+        if (Array.isArray(rows)) {
+          this.deferLinks(entityClass, instance, rel.propertyKey, rel.getRelatedEntity(), rows, links === "missing");
+        }
+      }
+    }
     if (!this.options.cascade.persist) return;
 
     // @OneToMany cascade
@@ -614,16 +667,14 @@ export class CascadeProcessor {
         if (seen && !childTracked) continue;
         visited.add(child);
 
-        await this.saveCascadeChild(txEm, ChildEntity, child, visited, result, childKey(child));
+        const outcome = await this.saveCascadeChild(
+          txEm, ChildEntity, child, visited, result, childKey(child),
+        );
         // Its own relations were cascaded on the first visit.
         if (seen) continue;
 
-        // A tracked child's M2M pivot rows are managed by the collection-diff
-        // step — recursing with isNewParent=true re-INSERTed them on every
-        // parent flush (a PK conflict on a keyed pivot). Untracked children
-        // keep the legacy new-parent backfill.
         await this.processCascadeInsertUpdate(
-          txEm, ChildEntity, child, visited, result, !childTracked,
+          txEm, ChildEntity, child, visited, result, linksAfter(childTracked, outcome),
         );
       }
     }
@@ -636,84 +687,151 @@ export class CascadeProcessor {
       await this.saveCounterpart(txEm, instance, rel, related, visited, result);
     }
 
-    // @ManyToMany cascade persist (owning side - has joinTable, no mappedBy)
-    const manyToManyMeta: any[] =
-      Reflect.getMetadata(MANY_TO_MANY_TOKEN, entityClass) ?? [];
-
-    for (const rel of manyToManyMeta) {
-      if (rel.mappedBy || !rel.joinTable) continue; // skip inverse side
-
-      const children = readLoadedRelationValue(instance, rel.propertyKey);
-      if (!Array.isArray(children) || children.length === 0) continue;
-
-      const RelatedEntity = rel.getRelatedEntity();
-      const relatedPkColumns = this.idMap.getColumnInfo(RelatedEntity).pkColumns;
-
-      for (const child of children) {
-        // Only cascade-persist NEW children (no PK)
-        const hasPk = relatedPkColumns.every((pk: string) => {
-          const v = child[pk];
-          return v !== undefined && v !== null;
-        });
-
-        if (!hasPk && !visited.has(child) && !this.saving.has(child)) {
-          visited.add(child);
-          const childInfo = this.idMap.getColumnInfo(RelatedEntity);
-          const childData: ColumnValueMap = {};
-          for (const col of childInfo.columnNames) {
-            if (child[col] !== undefined) childData[col] = child[col];
-          }
-
-          const saved = await txEm.save(RelatedEntity, childData);
-          if (saved) {
-            for (const col of childInfo.columnNames) {
-              const v = (saved as any)[col];
-              if (v !== undefined) child[col] = v;
-            }
-          }
-          result.inserts++;
-          this.recordCascadeInsert(RelatedEntity, child);
-        }
+    // @ManyToMany cascade, owning side
+    for (const rel of this.linkedCollections(entityClass)) {
+      const rows = readLoadedRelationValue(instance, rel.propertyKey);
+      if (Array.isArray(rows)) {
+        await this.insertNewRows(txEm, rel.getRelatedEntity(), rows, visited, result);
       }
+    }
+  }
 
-      // A NEW parent's collection has no snapshot baseline (it was never
-      // tracked), so the collection-diff flush step never writes its pivot
-      // rows. Link every child here — all of them are "added" relative to an
-      // empty original set. Existing (tracked) parents are handled by
-      // processManyToManyCollectionDiff instead, so skip them to avoid
-      // double-inserting.
-      if (isNewParent && this.options.manyToManySync && rel.joinTable) {
-        const parentPk = this.idMap.getParentPkValue(instance, entityClass);
-        if (parentPk != null && relatedPkColumns.length === 1) {
-          for (const child of children) {
-            const childPk = child[relatedPkColumns[0]];
-            if (childPk == null) continue;
-            await this.linkRows(txEm, entityClass, rel.propertyKey, parentPk, childPk);
-            result.inserts++;
-          }
+  /** The `@ManyToMany` relations of `entityClass` a flush writes the links of: its owning sides. */
+  private linkedCollections(
+    entityClass: ClazzType<any>,
+  ): Array<{ propertyKey: string; joinTable: JoinTableNames; getRelatedEntity: () => ClazzType<any> }> {
+    const relations: any[] = Reflect.getMetadata(MANY_TO_MANY_TOKEN, entityClass) ?? [];
+    return relations.filter((rel) => rel.joinTable && !rel.mappedBy);
+  }
+
+  /**
+   * Inserts the new rows a `@ManyToMany` collection holds, and cascades
+   * their own relations. A row that exists is only linked, and one that
+   * `persist()` queued is left to the persist step.
+   */
+  private async insertNewRows(
+    txEm: EntityManager,
+    RelatedEntity: ClazzType<any>,
+    rows: readonly any[],
+    visited: Set<EntityInstance>,
+    result: BufferFlushResult,
+  ): Promise<void> {
+    for (const row of rows) {
+      if (row === null || typeof row !== "object") continue; // a bare key
+      if (visited.has(row) || this.queued.has(row) || this.saving.has(row)) continue;
+      if (this.existingRows.has(row) || this.idMap.getTrackedEntry(row)) continue;
+      if (await this.rowExists(txEm, RelatedEntity, row)) {
+        this.existingRows.add(row);
+        continue;
+      }
+      visited.add(row);
+      await this.saveCascadeChild(txEm, RelatedEntity, row, visited, result);
+      await this.processCascadeInsertUpdate(txEm, RelatedEntity, row, visited, result, "all");
+    }
+  }
+
+  /**
+   * Whether the row of an untracked instance is there. A key the database
+   * generates says so by itself; one the application chooses is looked up.
+   */
+  private async rowExists(
+    txEm: EntityManager,
+    entityClass: ClazzType<any>,
+    row: EntityInstance,
+  ): Promise<boolean> {
+    const { pkColumns } = this.idMap.getColumnInfo(entityClass);
+    if (!pkColumns.every((pk) => row[pk] !== undefined && row[pk] !== null)) return false;
+    return (
+      this.idMap.hasDatabaseGeneratedPk(entityClass) ||
+      this.idMap.rowExistsForChosenKey(txEm, entityClass, row, pkColumns)
+    );
+  }
+
+  /**
+   * Notes the links `instance` is owed. A row of the collection may still be
+   * waiting for its INSERT, so they are written by {@link writePendingLinks}.
+   */
+  private deferLinks(
+    entity: ClazzType<any>,
+    instance: EntityInstance,
+    relation: string,
+    relatedEntity: ClazzType<any>,
+    rows: readonly any[],
+    ignoreExisting: boolean,
+  ): void {
+    if (!this.options.manyToManySync || rows.length === 0) return;
+    const owed = this.pendingLinks.get(instance) ?? new Map<string, PendingLinks>();
+    this.pendingLinks.set(instance, owed);
+    if (owed.has(relation)) return;
+    owed.set(relation, { entity, instance, relatedEntity, rows: [...rows], ignoreExisting });
+  }
+
+  /**
+   * Writes the links the flush owes, each once, except those of a row that
+   * `isGone`. Every insert has run.
+   */
+  async writePendingLinks(
+    txEm: EntityManager,
+    result: BufferFlushResult,
+    isGone: (instance: EntityInstance) => boolean,
+  ): Promise<void> {
+    for (const [parent, owed] of this.pendingLinks) {
+      if (isGone(parent)) continue;
+      for (const [relation, { entity, instance, relatedEntity, rows, ignoreExisting }] of owed) {
+        const parentPk = this.idMap.getParentPkValue(instance, entity);
+        if (parentPk == null) continue;
+        for (const key of this.linkKeys(rows, relatedEntity).values()) {
+          // Under a tenant attachRelation() refuses a row the active tenant
+          // cannot see, as it does for a direct call. The refusal names
+          // flush(), the call the application made.
+          const linked = await runAtCallSite("flush()", () =>
+            txEm.attachRelation(entity, parentPk, relation as never, key, { ignoreExisting }),
+          );
+          result.inserts += ignoreExisting ? linked.affected : 1;
         }
       }
     }
   }
 
   /**
-   * Inserts the join-table row that links a parent to a child of a
-   * `@ManyToMany`, through `attachRelation()`: under a tenant it refuses a
-   * row the active tenant cannot see, as it does for a direct call. The
-   * refusal names `flush()`, the call the application made.
+   * The keys that link `rows` in a join table, each once, by their rendered
+   * value. A row without its key, or with a key of several columns, has none.
    */
-  private async linkRows(
-    txEm: EntityManager,
-    entity: ClazzType<any>,
-    propertyKey: string,
-    parentPk: any,
-    childPk: any,
-  ): Promise<void> {
-    await runAtCallSite("flush()", () =>
-      txEm.attachRelation(entity, parentPk, propertyKey as never, childPk, {
-        ignoreExisting: false,
+  private linkKeys(rows: Iterable<any>, relatedEntity: ClazzType<any>): Map<string, unknown> {
+    const keys = new Map<string, unknown>();
+    for (const row of rows) {
+      const key = this.linkKey(row, relatedEntity);
+      if (key !== undefined && key !== null) keys.set(renderKeyValue(key), key);
+    }
+    return keys;
+  }
+
+  private linkKey(row: any, relatedEntity: ClazzType<any>): unknown {
+    if (row === null || typeof row !== "object") return row;
+    const { pkColumns } = this.idMap.getColumnInfo(relatedEntity);
+    return pkColumns.length === 1 ? row[pkColumns[0]] : undefined;
+  }
+
+  /**
+   * The rows of a `@ManyToMany` diff to link, and the keys to unlink. Rows
+   * are told apart by key: another instance of a linked row, or its bare
+   * key, neither links it again nor leaves it unlinked.
+   */
+  private linkChanges(diff: CollectionDiff): { added: any[]; removed: unknown[] } {
+    const { originalItems, relatedEntity } = diff.snapshot;
+    const before = this.linkKeys(originalItems, relatedEntity);
+    const removed = new Set(diff.removed);
+    const kept = [...originalItems].filter((row) => !removed.has(row));
+    const after = this.linkKeys([...kept, ...diff.added], relatedEntity);
+    return {
+      added: diff.added.filter((row) => {
+        const key = this.linkKey(row, relatedEntity);
+        return key === undefined || key === null || !before.has(renderKeyValue(key));
       }),
-    );
+      removed: [...this.linkKeys(diff.removed, relatedEntity)]
+        .filter(([rendered]) => !after.has(rendered))
+        .map(([, key]) => key),
+    };
   }
 
   /**
@@ -761,7 +879,7 @@ export class CascadeProcessor {
         // entry. An untracked one has none, so they are cascaded here.
         if (!tracked) {
           await this.processCascadeInsertUpdate(
-            txEm, ChildEntity, child, visited, result, outcome === "inserted",
+            txEm, ChildEntity, child, visited, result, linksAfter(false, outcome),
           );
         }
       }
@@ -803,42 +921,89 @@ export class CascadeProcessor {
   }
 
   /**
-   * Process M2M collection diffs: insert/delete pivot table rows.
+   * Process M2M collection diffs: insert the new rows, delete the pivot rows
+   * of the removed ones, and note the links of the added ones.
    */
   async processManyToManyCollectionDiff(
     txEm: EntityManager,
     parentEntry: TrackedEntry,
     diff: CollectionDiff,
+    visited: Set<EntityInstance>,
     result: BufferFlushResult,
   ): Promise<void> {
-    if (!this.options.manyToManySync) return;
-
-    const { snapshot } = diff;
-    if (!snapshot.joinTable) return;
-
-    const parentPk = this.idMap.getParentPkValue(parentEntry.instance, parentEntry.entity);
-    const childPkColumns = this.idMap.getColumnInfo(snapshot.relatedEntity).pkColumns;
-
-    // Added items -> INSERT into pivot table
-    for (const child of diff.added) {
-      const childPk = childPkColumns.length === 1 ? child[childPkColumns[0]] : null;
-      if (childPk == null) continue;
-      await this.linkRows(txEm, parentEntry.entity, snapshot.propertyKey, parentPk, childPk);
-      result.inserts++;
+    const { entity, instance } = parentEntry;
+    const { propertyKey, relatedEntity, joinTable } = diff.snapshot;
+    if (this.options.cascade.persist) {
+      await this.insertNewRows(txEm, relatedEntity, diff.added, visited, result);
     }
+    if (!this.options.manyToManySync || !joinTable) return;
 
-    // Removed items -> DELETE from pivot table
-    for (const child of diff.removed) {
-      const childPk = childPkColumns.length === 1 ? child[childPkColumns[0]] : null;
-      if (childPk == null) continue;
+    const { added, removed } = this.linkChanges(diff);
+    this.deferLinks(entity, instance, propertyKey, relatedEntity, added, false);
+    const parentPk = this.idMap.getParentPkValue(instance, entity);
+    for (const key of removed) {
       // A row the active tenant cannot see is left alone, as detachRelation() does.
-      const { affected } = await txEm.detachRelation(
-        parentEntry.entity,
-        parentPk,
-        snapshot.propertyKey as never,
-        childPk,
-      );
+      const { affected } = await txEm.detachRelation(entity, parentPk, propertyKey as never, key);
       result.deletes += affected;
+    }
+  }
+
+  /** Lists what {@link processManyToManyCollectionDiff} writes, for `preview()`. */
+  previewManyToManyDiff(parentEntry: TrackedEntry, diff: CollectionDiff, run: PreviewRun): void {
+    const { entity, instance } = parentEntry;
+    const { relatedEntity, joinTable } = diff.snapshot;
+    this.previewNewRows(relatedEntity, diff.added, run);
+    if (!this.options.manyToManySync || !joinTable) return;
+
+    const { added, removed } = this.linkChanges(diff);
+    this.previewLinks(entity, instance, relatedEntity, joinTable, added, run);
+    const parentPk = this.idMap.getParentPkValue(instance, entity);
+    for (const key of removed) {
+      run.entries.push({
+        action: "delete",
+        entity: joinTable.name,
+        criteria: { [joinTable.joinColumn]: parentPk, [joinTable.inverseJoinColumn]: key },
+      });
+    }
+  }
+
+  /**
+   * Lists the rows {@link insertNewRows} inserts. Whether a row with a key
+   * the application chose exists takes a query, so it is not listed.
+   */
+  private previewNewRows(RelatedEntity: ClazzType<any>, rows: readonly any[], run: PreviewRun): void {
+    if (!this.options.cascade.persist) return;
+    const { pkColumns } = this.idMap.getColumnInfo(RelatedEntity);
+    for (const row of rows) {
+      if (row === null || typeof row !== "object") continue;
+      if (run.visited.has(row) || run.queued.has(row) || this.idMap.getTrackedEntry(row)) continue;
+      if (pkColumns.every((pk) => row[pk] !== undefined && row[pk] !== null)) continue;
+      this.previewSave(RelatedEntity, row, {}, run);
+    }
+  }
+
+  /** Lists one join-table INSERT for each of `rows`, with the keys already known. */
+  private previewLinks(
+    entity: ClazzType<any>,
+    instance: EntityInstance,
+    relatedEntity: ClazzType<any>,
+    joinTable: JoinTableNames,
+    rows: readonly any[],
+    run: PreviewRun,
+  ): void {
+    if (this.idMap.getColumnInfo(relatedEntity).pkColumns.length !== 1) return;
+    const parentPk = this.idMap.getParentPkValue(instance, entity);
+    const listed = new Set<unknown>();
+    for (const row of rows) {
+      const key = this.linkKey(row, relatedEntity);
+      const known = key !== undefined && key !== null;
+      const identity = known ? renderKeyValue(key) : row;
+      if (identity === null || identity === undefined || listed.has(identity)) continue;
+      listed.add(identity);
+      const data: ColumnValueMap = {};
+      if (parentPk != null) data[joinTable.joinColumn] = parentPk;
+      if (known) data[joinTable.inverseJoinColumn] = key;
+      run.links.push({ action: "insert", entity: joinTable.name, data });
     }
   }
 
@@ -872,16 +1037,14 @@ export class CascadeProcessor {
   previewReferencedRows(
     entityClass: ClazzType<any>,
     instance: EntityInstance,
-    visited: Set<EntityInstance>,
-    entries: BufferPreviewEntry[],
-    queued: ReadonlySet<EntityInstance>,
+    run: PreviewRun,
   ): void {
     if (!this.options.cascade.persist) return;
     for (const rel of this.cascadingTargets(entityClass)) {
       const related = readLoadedRelationValue(instance, rel.propertyKey);
       if (!related || Array.isArray(related)) continue;
-      if (visited.has(related) || queued.has(related) || this.idMap.getTrackedEntry(related)) continue;
-      this.previewSave(rel.getRelatedEntity(), related, {}, visited, entries, queued);
+      if (run.visited.has(related) || run.queued.has(related) || this.idMap.getTrackedEntry(related)) continue;
+      this.previewSave(rel.getRelatedEntity(), related, {}, run);
     }
   }
 
@@ -894,21 +1057,19 @@ export class CascadeProcessor {
     entityClass: ClazzType<any>,
     row: EntityInstance,
     key: ColumnValueMap,
-    visited: Set<EntityInstance>,
-    entries: BufferPreviewEntry[],
-    queued: ReadonlySet<EntityInstance>,
+    run: PreviewRun,
   ): void {
-    visited.add(row);
-    this.previewReferencedRows(entityClass, row, visited, entries, queued);
+    run.visited.add(row);
+    this.previewReferencedRows(entityClass, row, run);
     const { columnNames, pkColumns } = this.idMap.getColumnInfo(entityClass);
     const data: ColumnValueMap = {};
     for (const col of columnNames) {
       if (row[col] !== undefined) data[col] = row[col];
     }
     Object.assign(data, key);
-    entries.push(buildSavePreviewEntry(entityClass.name, data, pkColumns));
+    run.entries.push(buildSavePreviewEntry(entityClass.name, data, pkColumns));
     if (this.idMap.getTrackedEntry(row)) return;
-    this.collectCascadePreviewInserts(entityClass, row, visited, entries, queued);
+    this.collectCascadePreviewInserts(entityClass, row, run);
   }
 
   /** The key `preview()` states for the counterpart of `instance` through `rel`. */
@@ -926,7 +1087,7 @@ export class CascadeProcessor {
    * cascade-persist operations {@link processCascadeInsertUpdate} will execute
    * for a newly persisted instance: O2M children and the row on the inverse
    * side of an O2O (FK included when the parent PK is already known), new
-   * (PK-less) M2M children, and M2M pivot rows. Mirrors that method's
+   * M2M rows, and M2M pivot rows. Mirrors that method's
    * traversal and gating; used by `WriteBuffer.preview()`.
    *
    * DB-generated PKs are unknown before the flush, so FK / pivot values
@@ -936,10 +1097,16 @@ export class CascadeProcessor {
   collectCascadePreviewInserts(
     entityClass: ClazzType<any>,
     instance: EntityInstance,
-    visited: Set<EntityInstance>,
-    entries: BufferPreviewEntry[],
-    queued: ReadonlySet<EntityInstance>,
+    run: PreviewRun,
   ): void {
+    const collections = this.linkedCollections(entityClass)
+      .map((rel) => ({ rel, rows: readLoadedRelationValue(instance, rel.propertyKey) }))
+      .filter(({ rows }) => Array.isArray(rows));
+    if (this.options.manyToManySync) {
+      for (const { rel, rows } of collections) {
+        this.previewLinks(entityClass, instance, rel.getRelatedEntity(), rel.joinTable, rows, run);
+      }
+    }
     if (!this.options.cascade.persist) return;
 
     // @OneToMany cascade
@@ -955,60 +1122,21 @@ export class CascadeProcessor {
 
       for (const child of children) {
         // A queued child is listed where the persist step inserts it.
-        if (visited.has(child) || queued.has(child)) continue;
-        this.previewSave(ChildEntity, child, key, visited, entries, queued);
+        if (run.visited.has(child) || run.queued.has(child)) continue;
+        this.previewSave(ChildEntity, child, key, run);
       }
     }
 
     // @OneToOne cascade, inverse side
     for (const rel of this.savedCounterparts(entityClass)) {
       const related = readLoadedRelationValue(instance, rel.property);
-      if (!related || Array.isArray(related) || visited.has(related) || queued.has(related)) continue;
+      if (!related || Array.isArray(related)) continue;
+      if (run.visited.has(related) || run.queued.has(related)) continue;
       const key = this.previewCounterpartKey(instance, rel);
-      this.previewSave(rel.relatedEntity, related, key, visited, entries, queued);
+      this.previewSave(rel.relatedEntity, related, key, run);
     }
 
-    // @ManyToMany cascade persist + pivot rows (owning side)
-    const manyToManyMeta: any[] =
-      Reflect.getMetadata(MANY_TO_MANY_TOKEN, entityClass) ?? [];
-    for (const rel of manyToManyMeta) {
-      if (rel.mappedBy || !rel.joinTable) continue;
-      const children = readLoadedRelationValue(instance, rel.propertyKey);
-      if (!Array.isArray(children) || children.length === 0) continue;
-
-      const RelatedEntity = rel.getRelatedEntity();
-      const relatedInfo = this.idMap.getColumnInfo(RelatedEntity);
-      const relatedPkColumns = relatedInfo.pkColumns;
-      const parentPk = this.idMap.getParentPkValue(instance, entityClass);
-
-      for (const child of children) {
-        const hasPk = relatedPkColumns.every((pk: string) => {
-          const v = child[pk];
-          return v !== undefined && v !== null;
-        });
-        if (!hasPk && !visited.has(child)) {
-          visited.add(child);
-          const childData: ColumnValueMap = {};
-          for (const col of relatedInfo.columnNames) {
-            if (child[col] !== undefined) childData[col] = child[col];
-          }
-          entries.push({ action: "insert", entity: RelatedEntity.name, data: childData });
-        }
-      }
-
-      // Every child of a NEW parent gets a pivot row on flush (all have PKs
-      // by then — cascade persist just assigned them). List one pivot INSERT
-      // per child, carrying whichever PK values are already known.
-      if (this.options.manyToManySync && relatedPkColumns.length === 1) {
-        for (const child of children) {
-          const data: ColumnValueMap = {};
-          if (parentPk != null) data[rel.joinTable.joinColumn] = parentPk;
-          const childPk = child[relatedPkColumns[0]];
-          if (childPk != null) data[rel.joinTable.inverseJoinColumn] = childPk;
-          entries.push({ action: "insert", entity: rel.joinTable.name, data });
-        }
-      }
-    }
+    for (const { rel, rows } of collections) this.previewNewRows(rel.getRelatedEntity(), rows, run);
   }
 
   /**

@@ -463,11 +463,12 @@ const preview = buf.preview();
 
 `preview()`는 엔티티를 절대 변경하지 않습니다.
 
-`preview()`는 데이터베이스를 조회하지 않습니다. 그래서 flush 시점에만 알 수 있는 세 가지는 빠집니다.
+`preview()`는 데이터베이스를 조회하지 않습니다. 그래서 flush 시점에만 알 수 있는 네 가지는 빠집니다.
 
 - **Cascade DELETE 확장.** 큐에 쌓인 delete의 자식은 flush 시점에 데이터베이스 쿼리로 찾아냅니다. 그래서 큐에 있는 delete 항목만 나열됩니다.
-- **데이터베이스가 생성하는 기본 키 값.** 아직 생성되지 않은 기본 키에서 파생되는 외래 키 값과 피벗 값은 항목 데이터에 없습니다. 연산 자체는 나열됩니다. cascade가 먼저 삽입할 관련 행의 키만 기록하는 UPDATE는 `data`가 빈 객체인 항목으로 나열됩니다. 같은 버퍼에서 `persist()`한 관련 행의 키만 기록하는 UPDATE는 나열되지 않습니다.
+- **데이터베이스가 생성하는 기본 키 값.** 아직 생성되지 않은 기본 키에서 파생되는 외래 키 값과 조인 테이블의 키 값은 항목 데이터에 없습니다. 연산 자체는 나열됩니다. cascade가 먼저 삽입할 관련 행의 키만 기록하는 UPDATE는 `data`가 빈 객체인 항목으로 나열됩니다. 같은 버퍼에서 `persist()`한 관련 행의 키만 기록하는 UPDATE는 나열되지 않습니다.
 - **dirty로 추적된 부모의 자식 cascade 재저장.** 이 작업은 나열되지 않습니다.
+- **`@ManyToMany` 컬렉션에서 키를 직접 지정한 행.** 이 행을 삽입해야 하는지는 데이터베이스를 조회해야 알 수 있습니다. 그래서 연결만 나열됩니다.
 
 ### size: 대기열 상태
 
@@ -549,7 +550,7 @@ COMMIT;
 |----------|--------|--------|--------|----------------|
 | `@OneToMany` | 새 자식 자동 insert | dirty 자식 자동 update | 재귀 delete | 활성화 시 지원 |
 | `@OneToOne` | 새 관련 행 자동 insert(양쪽 모두) | dirty 관련 행 자동 update(양쪽 모두) | 관련 행 delete(양쪽 모두) | 해당 없음 |
-| `@ManyToMany` | 새 자식 + 피벗 행 | 해당 없음 | 해당 없음 | 피벗 행 제거 |
+| `@ManyToMany` | 새 행 자동 insert, 연결 추가(소유 측만) | 해당 없음 | 해당 없음 | 연결 제거 |
 
 orphan removal로 삭제한 자식과 cascade로 삭제한 행은 버퍼에서도 빠집니다. 더 이상 추적 대상이 아닙니다. 그 행을 PK로 `findOne`하면 `null`을 반환합니다.
 
@@ -584,6 +585,20 @@ await buf.flush();
 ```
 
 역방향 측 관계에 `null`이나 다른 행을 할당해도 이전 행의 조인 컬럼 값은 그대로 남습니다. 이 값을 비우려면 이전 행의 소유 측 관계에 `null`을 할당하세요(`avatar.owner = null`). 조인 컬럼에는 기본적으로 고유 인덱스가 있습니다. 그래서 이전 행의 값을 비우지 않고 다른 행을 할당하면 flush가 `ORM_UNIQUE_VIOLATION`으로 실패합니다.
+
+`@ManyToMany`는 `joinTable`을 선언한 소유 측의 컬렉션만 저장합니다. 관계에 `cascade`를 설정하지 않아도 저장합니다. flush는 컬렉션의 새 행을 삽입하고 그 행의 관계에도 cascade를 적용합니다. 그다음 조인 테이블에 연결을 기록합니다. 이미 있는 행은 연결만 하고 cascade로 갱신하지 않습니다. 추적 중인 행에서 바꾼 값은 평소처럼 저장됩니다. 행 대신 키 값만 넣어도 연결합니다. 조회한 엔티티의 다른 값을 바꾸지 않고 컬렉션에 행만 추가해도 저장됩니다.
+
+```typescript
+const post = await buf.findOne(Post, { where: { id: 42 }, relations: ["tags"] });
+
+post.tags.push(Object.assign(new Tag(), { label: "new" }), buf.getReference(Tag, 7));
+await buf.flush();
+// INSERT INTO "tag" ("label") VALUES ('new')
+// INSERT INTO "post_tags" ("post_id", "tag_id") VALUES (42, <새 id>)
+// INSERT INTO "post_tags" ("post_id", "tag_id") VALUES (42, 7)
+```
+
+연결은 키로 비교합니다. 그래서 컬렉션의 행을 키가 같은 다른 인스턴스로 교체해도 연결은 그대로입니다. 키를 직접 지정해 `persist()`한 엔티티의 행이 이미 있으면 flush는 그 행을 갱신합니다. 이때 `save()`처럼 아직 연결되지 않은 행만 연결하고 기존 연결은 그대로 둡니다.
 
 ### Cascade merge / detach / refresh
 

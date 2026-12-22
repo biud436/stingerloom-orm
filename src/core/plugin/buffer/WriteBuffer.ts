@@ -28,7 +28,7 @@ import { MANY_TO_MANY_TOKEN } from "../../../decorators/ManyToMany";
 import { createPersistentCollection } from "./PersistentCollection";
 import { IdentityMapManager } from "./IdentityMapManager";
 import { CascadeProcessor } from "./CascadeProcessor";
-import type { ReparentedChildren } from "./CascadeProcessor";
+import type { PreviewRun, ReparentedChildren } from "./CascadeProcessor";
 import { FlushExecutor } from "./FlushExecutor";
 import { EntityValidator } from "../../EntityValidator";
 import { EntityNotFoundError } from "../../../errors/EntityNotFoundError";
@@ -1088,8 +1088,9 @@ export class WriteBuffer {
    * - Cascade re-saves of children of dirty TRACKED parents are not listed.
    */
   preview(): BufferPreviewEntry[] {
-    const entries: BufferPreviewEntry[] = [];
-    const visited = new Set<any>();
+    const queued = new Set<any>(this.persistQueue.map((entry) => entry.instance));
+    const run: PreviewRun = { visited: new Set(), queued, entries: [], links: [] };
+    const { entries, visited } = run;
     const indexMap = buildTopologicalIndexMap(this.ctx.getEntities());
 
     // 1. Updates — same eligibility filter + topological order as flush
@@ -1099,7 +1100,6 @@ export class WriteBuffer {
       ),
       indexMap,
     );
-    const queued = new Set<any>(this.persistQueue.map((entry) => entry.instance));
     for (const entry of eligible) {
       const { view, pending } = this.idMap.foreignKeyState(entry.instance, entry.entity);
       const diff = this.strategy.diff(view, entry.snapshot, entry.columnNames, entry.pkColumns);
@@ -1110,7 +1110,7 @@ export class WriteBuffer {
           !queued.has(target) && this.cascade.savesTargetOf(entry.entity, field.relation),
       );
       if (diff || awaitsTarget) {
-        this.cascade.previewReferencedRows(entry.entity, entry.instance, visited, entries, queued);
+        this.cascade.previewReferencedRows(entry.entity, entry.instance, run);
         entries.push({
           action: "update",
           entity: entry.entity.name,
@@ -1125,7 +1125,7 @@ export class WriteBuffer {
     const sortedPersists = sortByIndex([...this.persistQueue], indexMap);
     const queuedKeys = this.cascade.previewQueuedKeys([...eligible, ...sortedPersists], queued);
     for (const entry of sortedPersists) {
-      this.cascade.previewReferencedRows(entry.entity, entry.instance, visited, entries, queued);
+      this.cascade.previewReferencedRows(entry.entity, entry.instance, run);
       const data: Record<string, any> = {};
       const view = this.idMap.foreignKeyView(entry.instance, entry.entity);
       for (const col of entry.columnNames) {
@@ -1138,7 +1138,7 @@ export class WriteBuffer {
         data,
       });
       visited.add(entry.instance);
-      this.cascade.collectCascadePreviewInserts(entry.entity, entry.instance, visited, entries, queued);
+      this.cascade.collectCascadePreviewInserts(entry.entity, entry.instance, run);
     }
 
     // 3. Legacy inserts (plain object)
@@ -1163,7 +1163,7 @@ export class WriteBuffer {
             : undefined;
           for (const child of diff.added) {
             if (visited.has(child)) continue;
-            this.cascade.previewSave(colSnap.relatedEntity, child, key ?? {}, visited, entries, queued);
+            this.cascade.previewSave(colSnap.relatedEntity, child, key ?? {}, run);
           }
         }
 
@@ -1199,33 +1199,13 @@ export class WriteBuffer {
         const key = this.cascade.previewCounterpartKey(entry.instance, rel);
         for (const related of diff.added) {
           if (visited.has(related) || queued.has(related)) continue;
-          this.cascade.previewSave(rel.relatedEntity, related, key, visited, entries, queued);
+          this.cascade.previewSave(rel.relatedEntity, related, key, run);
         }
       } else if (colSnap.relationType === "manyToMany") {
-        if (!this.options.manyToManySync || !colSnap.joinTable) continue;
-        const { name: pivotName, joinColumn, inverseJoinColumn } = colSnap.joinTable;
-        const parentPk = this.idMap.getParentPkValue(entry.instance, entry.entity);
-        const childPkColumns = this.idMap.getColumnInfo(colSnap.relatedEntity).pkColumns;
-        for (const child of diff.added) {
-          const childPk = childPkColumns.length === 1 ? child[childPkColumns[0]] : null;
-          if (childPk == null) continue;
-          entries.push({
-            action: "insert",
-            entity: pivotName,
-            data: { [joinColumn]: parentPk, [inverseJoinColumn]: childPk },
-          });
-        }
-        for (const child of diff.removed) {
-          const childPk = childPkColumns.length === 1 ? child[childPkColumns[0]] : null;
-          if (childPk == null) continue;
-          entries.push({
-            action: "delete",
-            entity: pivotName,
-            criteria: { [joinColumn]: parentPk, [inverseJoinColumn]: childPk },
-          });
-        }
+        this.cascade.previewManyToManyDiff(entry, diff, run);
       }
     }
+    entries.push(...run.links);
 
     // 5. Deletes (reverse topological order, matching flush)
     const sortedDeletes = sortByIndex([...this.deleteQueue], indexMap, true);
@@ -1540,7 +1520,7 @@ export class WriteBuffer {
             result.inserts++;
             visited.add(entry.instance);
             await this.flushExec.emitFlushEvent("postInsert", entry.entity, entry.instance);
-            await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result, true);
+            await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result, "all");
           }
         }
 
@@ -1557,7 +1537,13 @@ export class WriteBuffer {
         // Whether the flush named the children of the rows it deleted, by class.
         const deleted: Array<[ClazzType<any>, boolean]> = [];
         const { reparented, pendingDiffs } = this.collectCollectionDiffs(sortedTracked, persistsCopy);
+        // Orphan removal stops tracking the rows it deletes: what their own
+        // collections hold is not written then.
+        const holders = new Set<any>(pendingDiffs.map(({ entry }) => entry.instance));
+        const isGone = (instance: any): boolean =>
+          holders.has(instance) && !this.trackedEntries.has(instance);
         for (const { entry, colSnap, diff } of pendingDiffs) {
+          if (isGone(entry.instance)) continue;
           if (colSnap.relationType === "oneToMany") {
             await this.cascade.processOneToManyCollectionDiff(
               txEm, entry, diff, visited, result, reparented,
@@ -1569,9 +1555,17 @@ export class WriteBuffer {
           } else if (colSnap.relationType === "oneToOne") {
             await this.cascade.processCounterpartDiff(txEm, entry, diff, visited, result);
           } else if (colSnap.relationType === "manyToMany") {
-            await this.cascade.processManyToManyCollectionDiff(txEm, entry, diff, result);
+            await this.cascade.processManyToManyCollectionDiff(txEm, entry, diff, visited, result);
           }
         }
+
+        // delete() cascades to rows the flush did not name.
+        const evictGoneRows = (): Promise<void> =>
+          this.flushExec.evictGoneRows(
+            txEm, this.cascade.classesDeletedByCascade(deleted.splice(0)), this.trackedEntries,
+          );
+        await evictGoneRows();
+        await this.cascade.writePendingLinks(txEm, result, isGone);
 
         // Foreign keys whose target is a row this flush inserted after the
         // row holding them: every insert has run, so each target has its key.
@@ -1617,10 +1611,7 @@ export class WriteBuffer {
           deleted.push([bd.entity, false]);
         }
 
-        // delete() cascades to rows the steps above did not name.
-        await this.flushExec.evictGoneRows(
-          txEm, this.cascade.classesDeletedByCascade(deleted), this.trackedEntries,
-        );
+        await evictGoneRows();
       };
 
       // Both nested and top-level flush run inside em.transaction(). With an

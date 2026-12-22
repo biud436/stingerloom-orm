@@ -451,11 +451,12 @@ const preview = buf.preview();
 
 `preview()` mirrors `flush()`'s rules: entries appear in execution order, read-only entities and (under `DEFERRED_EXPLICIT` change tracking) entities never marked dirty are excluded, and it covers collection changes too — cascade INSERTs of children added to `@OneToMany` arrays, orphan-removal DELETEs (sparing reparented children), `@ManyToMany` pivot-table INSERT/DELETEs, and the cascade-persist children of `persist()`ed instances. It never mutates your entities.
 
-Because `preview()` does not touch the database, three things it cannot know are omitted:
+Because `preview()` does not touch the database, four things it cannot know are omitted:
 
 - **Cascade DELETE expansion.** Children of a queued delete are discovered via DB queries at flush time; only the queued delete itself is listed.
 - **DB-generated PK values.** FK and pivot values derived from not-yet-generated PKs are missing from the entry data (the operations are still listed). An UPDATE that only writes the key of a related row a cascade inserts first is listed with empty `data`; one that only writes the key of a related row you `persist()` in the same buffer is not listed.
 - **Cascade re-saves** of children of dirty tracked parents are not listed.
+- **Rows with a key you chose** in a `@ManyToMany` collection. Whether the flush has to insert one takes a query, so only its link is listed.
 
 ### size — Queue status
 
@@ -537,7 +538,7 @@ The buffer recursively collects all cascade targets (including grandchildren) be
 |----------|--------|--------|--------|----------------|
 | `@OneToMany` | New children auto-inserted | Dirty children auto-updated | Recursive delete | If enabled |
 | `@OneToOne` | New related row auto-inserted, from either side | Dirty related row auto-updated, from either side | Related row deleted, from either side | — |
-| `@ManyToMany` | New children + pivot rows | — | — | Pivot rows removed |
+| `@ManyToMany` | New rows auto-inserted, links added, from the owning side only | — | — | Links removed |
 
 A child that orphan removal deletes, or a row that a removal cascades to, leaves the buffer too. It is no longer tracked, and a PK `findOne` of its row returns `null`.
 
@@ -572,6 +573,20 @@ await buf.flush();
 ```
 
 Assigning `null` or another row to the inverse side leaves the join column of the previous row as it is. To clear it, set the relation on that row's own side: `avatar.owner = null`. The join column has a unique index by default, so assigning another row without clearing the previous one fails the flush with `ORM_UNIQUE_VIOLATION`.
+
+A `@ManyToMany` is written from its owning side only, the one that declares `joinTable`, whether or not the relation sets `cascade`. The flush inserts each new row in the collection, cascades that row's own relations, and then writes the links (the join-table rows). A row that already exists is linked, and the cascade does not update it; a change to a tracked row is written as usual. A bare key is linked too. Adding a row to the collection of a loaded entity is enough, even when the entity has no other change:
+
+```typescript
+const post = await buf.findOne(Post, { where: { id: 42 }, relations: ["tags"] });
+
+post.tags.push(Object.assign(new Tag(), { label: "new" }), buf.getReference(Tag, 7));
+await buf.flush();
+// INSERT INTO "tag" ("label") VALUES ('new')
+// INSERT INTO "post_tags" ("post_id", "tag_id") VALUES (42, <new id>)
+// INSERT INTO "post_tags" ("post_id", "tag_id") VALUES (42, 7)
+```
+
+Links are compared by key, so replacing a row with another instance of the same row changes nothing. When `persist()` updates a row that already exists, because you chose its key, the flush adds the links that are missing and removes none, as `save()` does.
 
 ### Cascade merge / detach / refresh
 
