@@ -15,10 +15,14 @@ import {
   ColumnValueMap,
   PendingForeignKey,
 } from "./IdentityMapManager";
+import { sameKeyValue } from "../../entity-manager/CompositeKey";
 import { InvalidQueryError } from "../../../errors/InvalidQueryError";
 import { CascadeProcessor } from "./CascadeProcessor";
 import { InheritanceResolver } from "../../InheritanceResolver";
 import type { EntityManager } from "../../EntityManager";
+
+/** How many tracked rows one eviction lookup asks for. */
+const EVICTION_LOOKUP_SIZE = 500;
 
 /**
  * Executes flush operations: batch INSERT/UPDATE, bulk DML, and flush events.
@@ -60,6 +64,15 @@ export class FlushExecutor {
   /** Starts a flush with no pending foreign keys. */
   resetPendingForeignKeys(): void {
     this.pendingForeignKeys = [];
+    this.awaitingKey = new Set();
+  }
+
+  /** The instances whose relations hold a row without its key yet. */
+  private awaitingKey = new Set<EntityInstance>();
+
+  /** Whether a relation of `instance` held a row without its key when last synced. */
+  awaitsForeignKey(instance: EntityInstance): boolean {
+    return this.awaitingKey.has(instance);
   }
 
   /**
@@ -77,9 +90,12 @@ export class FlushExecutor {
     instance: EntityInstance,
     exceptRelation?: string,
   ): void {
-    for (const pending of this.idMap.syncForeignKeys(instance, entityClass, exceptRelation)) {
+    const unresolved = this.idMap.syncForeignKeys(instance, entityClass, exceptRelation);
+    for (const pending of unresolved) {
       this.pendingForeignKeys.push({ ...pending, entity: entityClass, instance });
     }
+    if (unresolved.length > 0) this.awaitingKey.add(instance);
+    else this.awaitingKey.delete(instance);
   }
 
   /**
@@ -279,6 +295,7 @@ export class FlushExecutor {
       ) {
         for (const entry of entries) {
           await this.emitFlushEvent("preInsert", entry.entity, entry.instance);
+          await this.cascade.saveReferencedRows(txEm, entry.entity, entry.instance, visited, result);
           this.syncForeignKeys(entry.entity, entry.instance);
           const saveData = this.idMap.extractColumnData(entry.instance, entry.columnNames);
           const saved = await txEm.save(entry.entity, saveData);
@@ -301,6 +318,7 @@ export class FlushExecutor {
       // persists such mutations because it fires the event before save().
       for (const entry of entries) {
         await this.emitFlushEvent("preInsert", entry.entity, entry.instance);
+        await this.cascade.saveReferencedRows(txEm, entry.entity, entry.instance, visited, result);
         this.syncForeignKeys(entry.entity, entry.instance);
       }
 
@@ -364,6 +382,7 @@ export class FlushExecutor {
     result: BufferFlushResult,
   ): Promise<void> {
     if (visited.has(entry.instance)) return;
+    await this.cascade.saveReferencedRows(txEm, entry.entity, entry.instance, visited, result);
     this.syncForeignKeys(entry.entity, entry.instance);
     const changed = (): ColumnValueMap => {
       const data = this.idMap.extractColumnData(entry.instance, entry.columnNames);
@@ -393,6 +412,27 @@ export class FlushExecutor {
   }
 
   /**
+   * What a tracked row has to UPDATE. The rows it references are saved
+   * first when it has something to write, so the diff states their keys.
+   */
+  async diffAfterReferencedRows(
+    txEm: EntityManager,
+    entry: TrackedEntry,
+    visited: Set<EntityInstance>,
+    result: BufferFlushResult,
+  ): Promise<ColumnValueMap | null> {
+    const diff = (): ColumnValueMap | null =>
+      this.strategy.diff(entry.instance, entry.snapshot, entry.columnNames, entry.pkColumns);
+    const own = diff();
+    if (!own && !this.awaitsForeignKey(entry.instance)) return null;
+    if (!(await this.cascade.saveReferencedRows(txEm, entry.entity, entry.instance, visited, result))) {
+      return own;
+    }
+    this.syncForeignKeys(entry.entity, entry.instance);
+    return diff();
+  }
+
+  /**
    * Batch UPDATE for multiple dirty entities of the same type: one
    * `saveMany()` per entity class, which writes the rows in batched UPDATE
    * statements with save()'s semantics (validation, hooks, subscribers,
@@ -409,12 +449,8 @@ export class FlushExecutor {
     // Collect dirty entries
     const dirtyEntries: { entry: TrackedEntry; diff: ColumnValueMap }[] = [];
     for (const entry of sortedTracked) {
-      const diff = this.strategy.diff(
-        entry.instance,
-        entry.snapshot,
-        entry.columnNames,
-        entry.pkColumns,
-      );
+      if (visited.has(entry.instance)) continue;
+      const diff = await this.diffAfterReferencedRows(txEm, entry, visited, result);
       if (diff) {
         dirtyEntries.push({ entry, diff });
       }
@@ -462,6 +498,9 @@ export class FlushExecutor {
         // them back), as the per-row flush path does.
         this.ensureVersionIncrement(entry.entity, entry.instance, entry.snapshot);
         this.ensureTimestamps(entry.entity, entry.instance, false);
+        // As on the per-row path: a relation that reaches the row again in
+        // this flush must not write it a second time.
+        this.idMap.rebaselineSnapshot(entry);
       });
 
       result.updates += items.length;
@@ -619,6 +658,51 @@ export class FlushExecutor {
     }
     for (const instance of toEvict) {
       this.idMap.detachTracked(instance, trackedEntries);
+    }
+  }
+
+  /**
+   * Evicts the tracked instances of `classes` whose rows are gone. `delete()`
+   * cascades to rows the flush never names, so the table is asked which of
+   * the tracked ones are left.
+   */
+  async evictGoneRows(
+    txEm: EntityManager,
+    classes: Iterable<ClazzType<any>>,
+    trackedEntries: Map<EntityInstance, TrackedEntry>,
+  ): Promise<void> {
+    for (const entity of classes) {
+      const candidates = [...trackedEntries.values()].filter((entry) => {
+        if (entry.entity !== entity && !(entry.entity.prototype instanceof entity)) return false;
+        // Another tenant's schema is not visible from here.
+        const key = this.idMap.buildIdentityKey(entry.entity, entry.instance, entry.pkColumns);
+        return this.idMap.identityMap.get(key) === entry.instance;
+      });
+      for (let i = 0; i < candidates.length; i += EVICTION_LOOKUP_SIZE) {
+        const chunk = candidates.slice(i, i + EVICTION_LOOKUP_SIZE);
+        const { pkColumns } = chunk[0];
+        const lookups =
+          pkColumns.length === 1
+            ? [{ [pkColumns[0]]: chunk.map((entry) => entry.instance[pkColumns[0]]) }]
+            : chunk.map((entry) => this.idMap.buildPkWhere(entry.instance, pkColumns));
+        const left: EntityInstance[] = [];
+        for (const where of lookups) {
+          left.push(
+            ...(await txEm.find(entity, {
+              where,
+              select: pkColumns,
+              withDeleted: true,
+              withoutTenantScope: true,
+            } as any)),
+          );
+        }
+        for (const entry of chunk) {
+          const exists = left.some((row) =>
+            pkColumns.every((pk) => sameKeyValue(row[pk], entry.instance[pk])),
+          );
+          if (!exists) this.idMap.detachTracked(entry.instance, trackedEntries);
+        }
+      }
     }
   }
 

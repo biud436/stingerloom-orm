@@ -425,7 +425,7 @@ buf.persist(newAuthor);
 await buf.flush();         // author INSERT 후 UPDATE post SET author_id = <새 id>
 ```
 
-관련 인스턴스에 아직 키가 없으면 flush가 그 행을 INSERT한 뒤에 키를 기록합니다. 대상이 행보다 늦게 큐에 들어간 자기 참조도 마찬가지입니다. flush가 그 인스턴스를 끝내 기록하지 않으면 행을 키 없이 저장하지 않습니다. 대신 `flush()`가 `InvalidQueryError`를 던지고 롤백합니다. 관련 인스턴스를 `persist()`하거나 먼저 저장하세요.
+관련 인스턴스에 아직 키가 없으면 flush가 그 행을 INSERT한 뒤에 키를 기록합니다. 대상이 행보다 늦게 큐에 들어간 자기 참조도 마찬가지입니다. flush가 그 인스턴스를 끝내 기록하지 않으면 행을 키 없이 저장하지 않습니다. 대신 `flush()`가 `InvalidQueryError`를 던지고 롤백합니다. 다른 변경이 하나도 없을 때도 같습니다. 관련 인스턴스를 `persist()`하거나 먼저 저장하세요.
 
 ### 원자성: 전부 성공하거나 전부 실패하거나
 
@@ -466,7 +466,7 @@ const preview = buf.preview();
 `preview()`는 데이터베이스를 조회하지 않습니다. 그래서 flush 시점에만 알 수 있는 세 가지는 빠집니다.
 
 - **Cascade DELETE 확장.** 큐에 쌓인 delete의 자식은 flush 시점에 데이터베이스 쿼리로 찾아냅니다. 그래서 큐에 있는 delete 항목만 나열됩니다.
-- **데이터베이스가 생성하는 기본 키 값.** 아직 생성되지 않은 기본 키에서 파생되는 외래 키 값과 피벗 값은 항목 데이터에 없습니다. 연산 자체는 나열됩니다. 소유 측 `@OneToOne`의 외래 키 보정 UPDATE도 나열되지 않습니다.
+- **데이터베이스가 생성하는 기본 키 값.** 아직 생성되지 않은 기본 키에서 파생되는 외래 키 값과 피벗 값은 항목 데이터에 없습니다. 연산 자체는 나열됩니다. cascade가 먼저 삽입할 관련 행의 키만 기록하는 UPDATE는 `data`가 빈 객체인 항목으로 나열됩니다. 같은 버퍼에서 `persist()`한 관련 행의 키만 기록하는 UPDATE는 나열되지 않습니다.
 - **dirty로 추적된 부모의 자식 cascade 재저장.** 이 작업은 나열되지 않습니다.
 
 ### size: 대기열 상태
@@ -548,10 +548,10 @@ COMMIT;
 | Relation | Insert | Update | Delete | Orphan Removal |
 |----------|--------|--------|--------|----------------|
 | `@OneToMany` | 새 자식 자동 insert | dirty 자식 자동 update | 재귀 delete | 활성화 시 지원 |
-| `@OneToOne` | 소유 측 자동 insert | 소유 측 자동 update | 외래 키 컬럼이 해석되면 지원 | 해당 없음 |
+| `@OneToOne` | 새 관련 행 자동 insert(양쪽 모두) | dirty 관련 행 자동 update(양쪽 모두) | 관련 행 delete(양쪽 모두) | 해당 없음 |
 | `@ManyToMany` | 새 자식 + 피벗 행 | 해당 없음 | 해당 없음 | 피벗 행 제거 |
 
-orphan removal로 삭제한 자식은 버퍼에서도 빠집니다. 더 이상 추적 대상이 아닙니다. 그 행을 PK로 `findOne`하면 `null`을 반환합니다.
+orphan removal로 삭제한 자식과 cascade로 삭제한 행은 버퍼에서도 빠집니다. 더 이상 추적 대상이 아닙니다. 그 행을 PK로 `findOne`하면 `null`을 반환합니다.
 
 cascade로 삽입한 자식은 flush가 커밋되면 추적 대상이 됩니다. `persist()`한 엔티티와 같은 방식으로 추적합니다. 그래서 이후에 바꾼 값은 다음 flush에서 저장됩니다. 조회한 부모의 컬렉션에서 자식을 빼서 `persist()`한 새 부모의 컬렉션에 넣으면 자식은 새 부모에 속하게 됩니다. orphan removal은 이 자식을 삭제하지 않습니다.
 
@@ -569,6 +569,21 @@ comment.post === post; // true
 ```
 
 flush가 끝나면 자식의 관계 속성(`comment.post`)은 부모를 가리킵니다. flush가 채운 이 속성은 로드되지 않은 지연 로딩 속성처럼 non-enumerable입니다. 그래서 `JSON.stringify(post)`를 호출해도 순환 참조 에러가 발생하지 않습니다. 반면 관계를 직접 할당하면 이 속성은 평범한 enumerable 값이 됩니다.
+
+`cascade: ["insert"]`가 설정된 `@OneToOne`은 `save()`와 같은 순서로 저장합니다. 소유 측 관계이면 관련 행을 엔티티보다 먼저 저장합니다. 그래서 관련 행의 키가 엔티티의 INSERT나 UPDATE에 함께 들어갑니다. 역방향 측 관계이면 관련 행을 엔티티보다 나중에 저장합니다. 이때 엔티티의 키를 관련 행의 조인 컬럼에 기록합니다. 조회한 엔티티의 다른 값을 바꾸지 않고 관련 행만 할당해도 저장됩니다.
+
+```typescript
+const user = await buf.findOne(User, { where: { id: 1 } });
+
+user.profile = Object.assign(new Profile(), { bio: "hi" });     // 소유 측
+user.avatar = Object.assign(new Avatar(), { url: "a.png" });    // 역방향 측
+await buf.flush();
+// INSERT INTO "profile" ...
+// UPDATE "user" SET "profile_id" = <새 id> ...
+// INSERT INTO "avatar" ("url", "owner_id") VALUES ('a.png', 1)
+```
+
+역방향 측 관계에 `null`이나 다른 행을 할당해도 이전 행의 조인 컬럼 값은 그대로 남습니다. 이 값을 비우려면 이전 행의 소유 측 관계에 `null`을 할당하세요(`avatar.owner = null`). 조인 컬럼에는 기본적으로 고유 인덱스가 있습니다. 그래서 이전 행의 값을 비우지 않고 다른 행을 할당하면 flush가 `ORM_UNIQUE_VIOLATION`으로 실패합니다.
 
 ### Cascade merge / detach / refresh
 

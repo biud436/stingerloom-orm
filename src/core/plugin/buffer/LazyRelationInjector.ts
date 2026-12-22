@@ -27,6 +27,16 @@ export type ResolveIdentityFn = (entityClass: ClazzType<any>, instance: EntityIn
 export type CollectionMaterializedFn = (instance: EntityInstance, propertyKey: string) => void;
 
 /**
+ * Callback fired when a lazy inverse-side `@OneToOne` loads, with the row
+ * found (undefined when there is none).
+ */
+export type CounterpartLoadedFn = (
+  instance: EntityInstance,
+  propertyKey: string,
+  value: EntityInstance | undefined,
+) => void;
+
+/**
  * "Is this relation property already loaded or proxied?" — decided WITHOUT
  * reading the property. A raw `instance[key] !== undefined` check fires any
  * previously injected lazy getter (a hidden query on re-injection). An own
@@ -56,17 +66,20 @@ export class LazyRelationInjector {
   private readonly idMap: IdentityMapManager;
   private readonly resolveIdentity: ResolveIdentityFn;
   private readonly onCollectionMaterialized?: CollectionMaterializedFn;
+  private readonly onCounterpartLoaded?: CounterpartLoadedFn;
 
   constructor(
     ctx: PluginContext,
     idMap: IdentityMapManager,
     resolveIdentity: ResolveIdentityFn,
     onCollectionMaterialized?: CollectionMaterializedFn,
+    onCounterpartLoaded?: CounterpartLoadedFn,
   ) {
     this.ctx = ctx;
     this.idMap = idMap;
     this.resolveIdentity = resolveIdentity;
     this.onCollectionMaterialized = onCollectionMaterialized;
+    this.onCounterpartLoaded = onCounterpartLoaded;
   }
 
   /**
@@ -363,8 +376,9 @@ export class LazyRelationInjector {
     injectLazyProxy(instance, rel.propertyKey, async () =>
       MetadataContext.runCaptured(hydrationContext, async () => {
         const result = await this.ctx.em.findOne(RelatedEntity, { where } as any);
-        if (result) return this.resolveIdentity(RelatedEntity, result);
-        return undefined;
+        const related = result ? this.resolveIdentity(RelatedEntity, result) : undefined;
+        this.onCounterpartLoaded?.(instance, rel.propertyKey, related);
+        return related;
       }),
     );
   }
