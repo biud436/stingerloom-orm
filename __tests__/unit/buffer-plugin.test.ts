@@ -2770,20 +2770,15 @@ describe("Buffer Plugin", () => {
       }], UserWithProfile);
     });
 
-    it("should cascade persist O2O related entity", async () => {
+    it("should save the O2O target first, so its key goes into the parent's INSERT", async () => {
       const em = createExtendedEm(UserWithProfile, UserProfile);
       jest.spyOn(em, "transaction").mockImplementation(async (cb) => cb(em as any));
       let insertId = 100;
-      jest.spyOn(em, "save").mockImplementation(async (_e: any, data: any) => ({
+      const saveSpy = jest.spyOn(em, "save").mockImplementation(async (_e: any, data: any) => ({
         ...data,
         id: data.id ?? insertId++,
       }));
-      // The owning-side FK is persisted to the already-inserted parent row via
-      // a targeted UPDATE (the parent was INSERTed before the related entity
-      // had a PK).
-      const updateSpy = jest
-        .spyOn(em, "update")
-        .mockResolvedValue({ affected: 1 } as any);
+      const updateSpy = jest.spyOn(em, "update").mockResolvedValue({ affected: 1 } as any);
 
       const mut = em.buffer();
 
@@ -2800,13 +2795,12 @@ describe("Buffer Plugin", () => {
       // Parent + profile cascade insert
       expect(result.inserts).toBe(2);
       expect(profile.id).toBeDefined();
-      // FK resolved on the instance AND written back to the parent row.
       expect((user as any).profileId).toBe(profile.id);
-      expect(updateSpy).toHaveBeenCalledWith(
-        UserWithProfile,
-        { id: (user as any).id },
-        { profileId: profile.id },
-      );
+      expect(saveSpy.mock.calls.map(([entity, data]) => [entity, { ...(data as any) }])).toEqual([
+        [UserProfile, { bio: "hello" }],
+        [UserWithProfile, { name: "Alice", profileId: profile.id }],
+      ]);
+      expect(updateSpy).not.toHaveBeenCalled();
     });
   });
 

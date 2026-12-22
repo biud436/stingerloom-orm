@@ -28,7 +28,8 @@ import {
   sharedPrimaryKeyConflict,
 } from "../../entity-manager/CompositeKey";
 import { InvalidQueryError } from "../../../errors/InvalidQueryError";
-import { readLoadedRelationValue } from "./CollectionTracker";
+import { readLoadedRelationValue, type CounterpartRelation } from "./CollectionTracker";
+import { ONE_TO_ONE_TOKEN } from "../../../decorators/OneToOne";
 import { PluginContext } from "../PluginContext";
 import { EntityState } from "./EntityUnitState";
 import type { TrackedEntry } from "./BufferEntry";
@@ -103,6 +104,7 @@ export class IdentityMapManager {
   private readonly inheritance = new InheritanceResolver();
   private readonly relations = new RelationMetadataResolver();
   private readonly foreignKeyFieldCache = new Map<ClazzType<any>, ForeignKeyField[]>();
+  private readonly counterpartCache = new Map<ClazzType<any>, CounterpartRelation[]>();
   private _maxSize: number | undefined;
   /**
    * External reference to the WriteBuffer's trackedEntries map.
@@ -367,6 +369,32 @@ export class IdentityMapManager {
   }
 
   /**
+   * The `@OneToOne` relations of `entityClass` whose key the related row
+   * holds: the relation names its `inverseSide`, and that side has the join
+   * column.
+   */
+  counterpartRelations(entityClass: ClazzType<any>): CounterpartRelation[] {
+    const cached = this.counterpartCache.get(entityClass);
+    if (cached) return cached;
+    const counterparts: CounterpartRelation[] = [];
+    for (const rel of (Reflect.getMetadata(ONE_TO_ONE_TOKEN, entityClass) ?? []) as any[]) {
+      const relation: string | undefined = rel.inverseSide;
+      if (!relation) continue;
+      if (this.foreignKeyFields(entityClass).some((f) => f.relation === rel.propertyKey)) continue;
+      const relatedEntity = rel.getRelatedEntity();
+      if (!this.foreignKeyFields(relatedEntity).some((f) => f.relation === relation)) continue;
+      counterparts.push({
+        property: rel.propertyKey,
+        relation,
+        relatedEntity,
+        cascade: rel.option?.cascade,
+      });
+    }
+    this.counterpartCache.set(entityClass, counterparts);
+    return counterparts;
+  }
+
+  /**
    * The key a related instance contributes to a foreign key: its value of
    * the referenced column (the primary key unless `references` names
    * another). Undefined or null while the instance has none.
@@ -600,14 +628,22 @@ export class IdentityMapManager {
    * (`dirty()`, `preview()`, eviction checks).
    */
   foreignKeyView(instance: EntityInstance, entityClass: ClazzType<any>): EntityInstance {
-    const { values } = this.resolveForeignKeys(instance, entityClass);
+    return this.foreignKeyState(instance, entityClass).view;
+  }
+
+  /** {@link foreignKeyView}, with the keys whose target has none yet. */
+  foreignKeyState(
+    instance: EntityInstance,
+    entityClass: ClazzType<any>,
+  ): { view: EntityInstance; pending: PendingForeignKey[] } {
+    const { values, pending } = this.resolveForeignKeys(instance, entityClass);
     let view: EntityInstance | undefined;
     for (const [property, value] of values) {
       if (instance[property] === value) continue;
       view ??= Object.create(instance);
       Object.defineProperty(view, property, { value, enumerable: true, writable: true });
     }
-    return view ?? instance;
+    return { view: view ?? instance, pending };
   }
 
   /**

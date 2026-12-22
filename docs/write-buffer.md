@@ -419,7 +419,7 @@ buf.persist(newAuthor);
 await buf.flush();         // INSERT author, then UPDATE post SET author_id = <new id>
 ```
 
-When the related instance has no key yet, the key is written once the flush has inserted it — also for a self-reference whose target is queued after the row. If the flush never writes that instance, `flush()` throws an `InvalidQueryError` and rolls back, instead of storing the row without its key; `persist()` the related instance or save it first.
+When the related instance has no key yet, the key is written once the flush has inserted it — also for a self-reference whose target is queued after the row. If the flush never writes that instance, `flush()` throws an `InvalidQueryError` and rolls back, instead of storing the row without its key, even when nothing else changed; `persist()` the related instance or save it first.
 
 ### Atomicity — all or nothing
 
@@ -454,7 +454,7 @@ const preview = buf.preview();
 Because `preview()` does not touch the database, three things it cannot know are omitted:
 
 - **Cascade DELETE expansion.** Children of a queued delete are discovered via DB queries at flush time; only the queued delete itself is listed.
-- **DB-generated PK values.** FK and pivot values derived from not-yet-generated PKs are missing from the entry data (the operations are still listed), and the owning-side `@OneToOne` FK fix-up UPDATE is not listed.
+- **DB-generated PK values.** FK and pivot values derived from not-yet-generated PKs are missing from the entry data (the operations are still listed). An UPDATE that only writes the key of a related row a cascade inserts first is listed with empty `data`; one that only writes the key of a related row you `persist()` in the same buffer is not listed.
 - **Cascade re-saves** of children of dirty tracked parents are not listed.
 
 ### size — Queue status
@@ -536,10 +536,10 @@ The buffer recursively collects all cascade targets (including grandchildren) be
 | Relation | Insert | Update | Delete | Orphan Removal |
 |----------|--------|--------|--------|----------------|
 | `@OneToMany` | New children auto-inserted | Dirty children auto-updated | Recursive delete | If enabled |
-| `@OneToOne` | Owning side auto-inserted | Owning side auto-updated | If the FK column is resolved | — |
+| `@OneToOne` | New related row auto-inserted, from either side | Dirty related row auto-updated, from either side | Related row deleted, from either side | — |
 | `@ManyToMany` | New children + pivot rows | — | — | Pivot rows removed |
 
-A child that orphan removal deletes leaves the buffer too. It is no longer tracked, and a PK `findOne` of its row returns `null`.
+A child that orphan removal deletes, or a row that a removal cascades to, leaves the buffer too. It is no longer tracked, and a PK `findOne` of its row returns `null`.
 
 A child that a cascade inserts is tracked once the flush commits, like an entity you `persist()`, so a later change to it is written at the next flush. A child you move out of a loaded parent into a parent you `persist()` moves with it, and orphan removal does not delete it.
 
@@ -557,6 +557,21 @@ comment.post === post; // true
 ```
 
 After the flush, the child's own relation (`comment.post`) refers to the parent. Like an unloaded lazy relation, the property the flush sets is non-enumerable, so `JSON.stringify(post)` does not run into a cycle. Assigning the relation yourself makes it a plain enumerable value.
+
+A `@OneToOne` with `cascade: ["insert"]` is written in the order `save()` uses. On the owning side, the related row is saved before the entity, so its key is part of the entity's own INSERT or UPDATE. On the inverse side, the related row is saved after the entity, with the entity's key in its join column. Assigning a related row to a loaded entity is enough, even when the entity has no other change:
+
+```typescript
+const user = await buf.findOne(User, { where: { id: 1 } });
+
+user.profile = Object.assign(new Profile(), { bio: "hi" });     // owning side
+user.avatar = Object.assign(new Avatar(), { url: "a.png" });    // inverse side
+await buf.flush();
+// INSERT INTO "profile" ...
+// UPDATE "user" SET "profile_id" = <new id> ...
+// INSERT INTO "avatar" ("url", "owner_id") VALUES ('a.png', 1)
+```
+
+Assigning `null` or another row to the inverse side leaves the join column of the previous row as it is. To clear it, set the relation on that row's own side: `avatar.owner = null`. The join column has a unique index by default, so assigning another row without clearing the previous one fails the flush with `ORM_UNIQUE_VIOLATION`.
 
 ### Cascade merge / detach / refresh
 

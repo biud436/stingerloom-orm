@@ -310,6 +310,27 @@ describe("[Integration] SQLite: children queued in a write buffer", () => {
     ]);
   });
 
+  it.each(modes)("updates a child moved on both sides of the relation once (%s)", async (_name, options) => {
+    const buf = conn.em.buffer(options);
+    const from = make(Folder, { name: "from", files: [make(File, { name: "a" })] });
+    const to = make(Folder, { name: "to", files: [] });
+    buf.persist(from).persist(to);
+    await buf.flush();
+    const [file] = from.files;
+    const updates: unknown[] = [];
+    buf.onFlushEvent("postUpdate", (event) => {
+      updates.push(event.instance);
+    });
+
+    from.files = [];
+    to.files.push(file);
+    file.folder = to;
+
+    expect(await buf.flush()).toEqual({ inserts: 0, updates: 1, deletes: 0 });
+    expect(updates).toEqual([file]);
+    expect(await files()).toEqual([expect.objectContaining({ name: "a", folder_id: to.id })]);
+  });
+
   it("points a moved child's relation at the parent it moved to", async () => {
     const seed = conn.em.buffer();
     const from = make(Folder, { name: "from", files: [make(File, { name: "a" })] });

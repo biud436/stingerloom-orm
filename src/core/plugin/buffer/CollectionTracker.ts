@@ -8,20 +8,33 @@ import { COLUMN_TOKEN } from "../../../decorators/Column";
 import { isLazyProxy } from "../../LazyLoader";
 
 /**
- * Snapshot of a collection (O2M or M2M array) at track() time.
+ * Snapshot of a collection (O2M or M2M array) at track() time, or of the
+ * row on the inverse side of an O2O (a set of at most one).
  */
 export interface CollectionSnapshot {
   propertyKey: string;
-  relationType: "oneToMany" | "manyToMany";
+  relationType: "oneToMany" | "manyToMany" | "oneToOne";
   originalItems: Set<any>;
   relatedEntity: ClazzType<any>;
   /** M2M only — join table info */
   joinTable?: { name: string; joinColumn: string; inverseJoinColumn: string };
   /** O2M only — FK column on child entity */
   fkColumn?: string;
-  /** O2M mappedBy value */
+  /** O2M mappedBy value; for an O2O, the owning relation of the related entity */
   mappedBy?: string;
   /** O2M cascade options */
+  cascade?: any;
+}
+
+/**
+ * The inverse side of a `@OneToOne`: the related row holds the key.
+ */
+export interface CounterpartRelation {
+  /** The relation property on the inverse side (`user.avatar`). */
+  property: string;
+  /** The owning relation of the related entity (`avatar.user`). */
+  relation: string;
+  relatedEntity: ClazzType<any>;
   cascade?: any;
 }
 
@@ -59,10 +72,14 @@ export function readLoadedRelationValue(instance: any, propertyKey: string): any
  * Reads via {@link readLoadedRelationValue} — an unloaded lazy proxy must not
  * be fired here (e.g. re-tracking an instance whose proxies were injected by
  * an earlier track); only genuinely loaded arrays get a baseline.
+ *
+ * Each of `counterparts` always gets one, empty while the relation is not
+ * loaded: a row assigned to it then is a change.
  */
 export function snapshotCollections(
   instance: any,
   entityClass: ClazzType<any>,
+  counterparts: readonly CounterpartRelation[] = [],
 ): CollectionSnapshot[] {
   const snapshots: CollectionSnapshot[] = [];
 
@@ -105,7 +122,22 @@ export function snapshotCollections(
     });
   }
 
+  for (const rel of counterparts) {
+    snapshots.push(counterpartSnapshot(rel, readLoadedRelationValue(instance, rel.property)));
+  }
+
   return snapshots;
+}
+
+/** The baseline of an inverse-side relation that holds `value`. */
+export function counterpartSnapshot(rel: CounterpartRelation, value: any): CollectionSnapshot {
+  return {
+    propertyKey: rel.property,
+    relationType: "oneToOne",
+    originalItems: new Set(value && !Array.isArray(value) ? [value] : []),
+    relatedEntity: rel.relatedEntity,
+    mappedBy: rel.relation,
+  };
 }
 
 /**
@@ -115,6 +147,13 @@ export function diffCollection(
   instance: any,
   snapshot: CollectionSnapshot,
 ): CollectionDiff | null {
+  if (snapshot.relationType === "oneToOne") {
+    // Only a row given to the relation is written: the row it held before
+    // keeps its key, as a child taken out of a collection does.
+    const current = readLoadedRelationValue(instance, snapshot.propertyKey);
+    if (!current || Array.isArray(current) || snapshot.originalItems.has(current)) return null;
+    return { added: [current], removed: [...snapshot.originalItems], snapshot };
+  }
   const desc = Object.getOwnPropertyDescriptor(instance, snapshot.propertyKey);
   // An own accessor is an unloaded lazy proxy: it must not be fired, and its
   // "no loaded value" must NOT read as "collection removed" (that would

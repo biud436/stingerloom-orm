@@ -11,13 +11,12 @@ import {
   BulkUpdateEntry, BulkDeleteEntry,
   ResolvedBufferOptions,
   resolveCascadeOptions,
-  buildSavePreviewEntry,
 } from "./BufferPreview";
 import { BufferStrategy, SnapshotStrategy, deepEquals } from "./BufferStrategy";
 import { EntityState } from "./EntityUnitState";
 import { sortForInsert, sortForDelete, buildTopologicalIndexMap, sortByIndex } from "./DependencyGraph";
 import {
-  snapshotCollections, diffCollection, readLoadedRelationValue,
+  snapshotCollections, counterpartSnapshot, diffCollection, readLoadedRelationValue,
   fkWriteKeysFromManyToOne,
 } from "./CollectionTracker";
 import { hasCascade } from "../../../types/CascadeType";
@@ -173,7 +172,29 @@ export class WriteBuffer {
     this.lazyInjector = new LazyRelationInjector(
       ctx, this.idMap, this.resolveIdentity.bind(this),
       this.captureLoadedCollectionSnapshot.bind(this),
+      this.captureLoadedCounterpart.bind(this),
     );
+  }
+
+  /**
+   * Records the row a lazy load found on the inverse side of a `@OneToOne`
+   * as the baseline of that relation. A row assigned while the load ran is
+   * a change against it.
+   */
+  private captureLoadedCounterpart(instance: any, propertyKey: string, value: any): void {
+    const entry = this.trackedEntries.get(instance);
+    if (!entry) return;
+    const rel = this.cascade.savedCounterparts(entry.entity).find((r) => r.property === propertyKey);
+    if (!rel) return;
+    entry.collectionSnapshots = [
+      ...(entry.collectionSnapshots ?? []).filter((s) => s.propertyKey !== propertyKey),
+      counterpartSnapshot(rel, value),
+    ];
+  }
+
+  /** The baselines of the collections and cascading inverse `@OneToOne` relations of `instance`. */
+  private baselinesOf(instance: any, entityClass: ClazzType<any>): CollectionSnapshot[] {
+    return snapshotCollections(instance, entityClass, this.cascade.savedCounterparts(entityClass));
   }
 
   /**
@@ -192,7 +213,7 @@ export class WriteBuffer {
     if (!entry) return;
     // The property now holds the loaded array, so snapshotCollections captures
     // exactly the loaded items as the originalItems baseline.
-    const snaps = snapshotCollections(instance, entry.entity);
+    const snaps = this.baselinesOf(instance, entry.entity);
     const match = snaps.find((s) => s.propertyKey === propertyKey);
     if (!match) return;
     const existing = entry.collectionSnapshots ?? [];
@@ -243,7 +264,7 @@ export class WriteBuffer {
     }
 
     const snapshot = this.strategy.snapshot(instance, columnNames);
-    const collectionSnapshots = snapshotCollections(instance, entityClass);
+    const collectionSnapshots = this.baselinesOf(instance, entityClass);
 
     this.trackedEntries.set(instance, {
       entity: entityClass,
@@ -957,7 +978,7 @@ export class WriteBuffer {
     entry.snapshot = this.strategy.snapshot(instance, entry.columnNames);
 
     if (entry.collectionSnapshots) {
-      entry.collectionSnapshots = snapshotCollections(instance, entry.entity);
+      entry.collectionSnapshots = this.baselinesOf(instance, entry.entity);
     }
 
     // Cascade refresh to tracked related entities
@@ -1063,8 +1084,7 @@ export class WriteBuffer {
    * - Cascade DELETE expansion (children of a queued delete discovered via
    *   DB queries) is not listed — only the queued delete itself appears.
    * - DB-generated PKs do not exist yet, so FK / pivot values derived from
-   *   them are omitted from entry data (the operations are still listed),
-   *   and the owning-side O2O FK fix-up UPDATE is not listed.
+   *   them are omitted from entry data (the operations are still listed).
    * - Cascade re-saves of children of dirty TRACKED parents are not listed.
    */
   preview(): BufferPreviewEntry[] {
@@ -1079,19 +1099,23 @@ export class WriteBuffer {
       ),
       indexMap,
     );
+    const queued = new Set<any>(this.persistQueue.map((entry) => entry.instance));
     for (const entry of eligible) {
-      const diff = this.strategy.diff(
-        this.idMap.foreignKeyView(entry.instance, entry.entity),
-        entry.snapshot,
-        entry.columnNames,
-        entry.pkColumns,
+      const { view, pending } = this.idMap.foreignKeyState(entry.instance, entry.entity);
+      const diff = this.strategy.diff(view, entry.snapshot, entry.columnNames, entry.pkColumns);
+      // The key of a target the flush inserts first is not known yet, but
+      // the UPDATE that writes it is.
+      const awaitsTarget = pending.some(
+        ({ field, target }) =>
+          !queued.has(target) && this.cascade.savesTargetOf(entry.entity, field.relation),
       );
-      if (diff) {
+      if (diff || awaitsTarget) {
+        this.cascade.previewReferencedRows(entry.entity, entry.instance, visited, entries, queued);
         entries.push({
           action: "update",
           entity: entry.entity.name,
           where: this.idMap.buildPkWhere(entry.instance, entry.pkColumns),
-          data: diff,
+          data: diff ?? {},
         });
         visited.add(entry.instance);
       }
@@ -1099,9 +1123,9 @@ export class WriteBuffer {
 
     // 2. Persists (instance-based inserts) + their cascade-persist children
     const sortedPersists = sortByIndex([...this.persistQueue], indexMap);
-    const queued = new Set<any>(sortedPersists.map((entry) => entry.instance));
     const queuedKeys = this.cascade.previewQueuedKeys([...eligible, ...sortedPersists], queued);
     for (const entry of sortedPersists) {
+      this.cascade.previewReferencedRows(entry.entity, entry.instance, visited, entries, queued);
       const data: Record<string, any> = {};
       const view = this.idMap.foreignKeyView(entry.instance, entry.entity);
       for (const col of entry.columnNames) {
@@ -1139,15 +1163,7 @@ export class WriteBuffer {
             : undefined;
           for (const child of diff.added) {
             if (visited.has(child)) continue;
-            visited.add(child);
-            const childData: Record<string, any> = {};
-            for (const col of childInfo.columnNames) {
-              if (child[col] !== undefined) childData[col] = child[col];
-            }
-            Object.assign(childData, key);
-            entries.push(
-              buildSavePreviewEntry(colSnap.relatedEntity.name, childData, childInfo.pkColumns),
-            );
+            this.cascade.previewSave(colSnap.relatedEntity, child, key ?? {}, visited, entries, queued);
           }
         }
 
@@ -1174,6 +1190,16 @@ export class WriteBuffer {
               criteria,
             });
           }
+        }
+      } else if (colSnap.relationType === "oneToOne") {
+        const rel = this.cascade
+          .savedCounterparts(entry.entity)
+          .find((r) => r.property === colSnap.propertyKey);
+        if (!rel) continue;
+        const key = this.cascade.previewCounterpartKey(entry.instance, rel);
+        for (const related of diff.added) {
+          if (visited.has(related) || queued.has(related)) continue;
+          this.cascade.previewSave(rel.relatedEntity, related, key, visited, entries, queued);
         }
       } else if (colSnap.relationType === "manyToMany") {
         if (!this.options.manyToManySync || !colSnap.joinTable) continue;
@@ -1337,7 +1363,8 @@ export class WriteBuffer {
    */
   async flush(): Promise<BufferFlushResult> {
     // No-op if nothing to do. Fast-check queues first to skip expensive diff when possible.
-    if (!this.hasQueuedWork() && !this.hasPendingWork()) {
+    // A relation set to a row nothing writes is work too: the flush refuses it.
+    if (!this.hasQueuedWork() && !this.hasPendingWork(true)) {
       if (this.options.logging) this.log("flush → no-op (no pending work)");
       return { updates: 0, inserts: 0, deletes: 0 };
     }
@@ -1439,12 +1466,7 @@ export class WriteBuffer {
             // (with a snapshot re-baseline); writing it again would double
             // the UPDATE and the flush-event pairs.
             if (visited.has(entry.instance)) continue;
-            const diff = this.strategy.diff(
-              entry.instance,
-              entry.snapshot,
-              entry.columnNames,
-              entry.pkColumns,
-            );
+            const diff = await this.flushExec.diffAfterReferencedRows(txEm, entry, visited, result);
             if (diff) {
               if (this.options.logging) {
                 const pk = this.idMap.buildPkWhere(entry.instance, entry.pkColumns);
@@ -1466,6 +1488,9 @@ export class WriteBuffer {
               this.flushExec.ensureVersionIncrement(entry.entity, entry.instance, entry.snapshot);
               // @UpdateTimestamp: ensure timestamp is set on the instance
               this.flushExec.ensureTimestamps(entry.entity, entry.instance, false);
+              // The row holds these values now: a relation that reaches it
+              // again in this flush must not write them a second time.
+              this.idMap.rebaselineSnapshot(entry);
               result.updates++;
               visited.add(entry.instance);
               await this.flushExec.emitFlushEvent("postUpdate", entry.entity, entry.instance, diff);
@@ -1500,6 +1525,7 @@ export class WriteBuffer {
             }
             if (this.options.logging) this.log("flush: INSERT", { entity: entry.entity.name });
             await this.flushExec.emitFlushEvent("preInsert", entry.entity, entry.instance);
+            await this.cascade.saveReferencedRows(txEm, entry.entity, entry.instance, visited, result);
             this.flushExec.syncForeignKeys(entry.entity, entry.instance);
             const saveData = this.idMap.extractColumnData(entry.instance, entry.columnNames);
             const saved = await txEm.save(entry.entity, saveData);
@@ -1528,13 +1554,20 @@ export class WriteBuffer {
         // First pass (shared with preview()): compute every diff and collect
         // the children ADDED to any parent's O2M collection, so orphan
         // removal below spares reparented children.
+        // Whether the flush named the children of the rows it deleted, by class.
+        const deleted: Array<[ClazzType<any>, boolean]> = [];
         const { reparented, pendingDiffs } = this.collectCollectionDiffs(sortedTracked, persistsCopy);
         for (const { entry, colSnap, diff } of pendingDiffs) {
           if (colSnap.relationType === "oneToMany") {
             await this.cascade.processOneToManyCollectionDiff(
               txEm, entry, diff, visited, result, reparented,
-              (entity, criteria) => this.flushExec.evictTrackedMatching(entity, criteria, this.trackedEntries),
+              (entity, criteria) => {
+                deleted.push([entity, false]);
+                this.flushExec.evictTrackedMatching(entity, criteria, this.trackedEntries);
+              },
             );
+          } else if (colSnap.relationType === "oneToOne") {
+            await this.cascade.processCounterpartDiff(txEm, entry, diff, visited, result);
           } else if (colSnap.relationType === "manyToMany") {
             await this.cascade.processManyToManyCollectionDiff(txEm, entry, diff, result);
           }
@@ -1561,6 +1594,7 @@ export class WriteBuffer {
           await this.flushExec.emitFlushEvent("preDelete", del.entity, undefined, undefined, del.criteria);
           await txEm.delete(del.entity, del.criteria);
           result.deletes++;
+          deleted.push([del.entity, this.options.cascade.remove]);
           // Keep the first-level cache honest: a criteria delete (or cascade
           // delete) must not leave a matching tracked instance behind, or a
           // later PK findOne would return the just-deleted row from cache.
@@ -1580,7 +1614,13 @@ export class WriteBuffer {
           await this.flushExec.executeBulkDelete(txEm, bd);
           result.deletes++;
           this.flushExec.evictTrackedAfterBulkDelete(bd, this.trackedEntries);
+          deleted.push([bd.entity, false]);
         }
+
+        // delete() cascades to rows the steps above did not name.
+        await this.flushExec.evictGoneRows(
+          txEm, this.cascade.classesDeletedByCascade(deleted), this.trackedEntries,
+        );
       };
 
       // Both nested and top-level flush run inside em.transaction(). With an
@@ -1663,7 +1703,7 @@ export class WriteBuffer {
           entry.snapshot = this.strategy.snapshot(entry.instance, entry.columnNames);
           entry.explicitDirty = false;
           if (entry.collectionSnapshots) {
-            entry.collectionSnapshots = snapshotCollections(entry.instance, entry.entity);
+            entry.collectionSnapshots = this.baselinesOf(entry.instance, entry.entity);
           }
         }
         // Persisted instances now have PKs — auto-track them
@@ -2078,6 +2118,7 @@ export class WriteBuffer {
     if (desc && "value" in desc && desc.value !== undefined) return;
     canonical[prop] = value;
     if (isCollection) this.captureLoadedCollectionSnapshot(canonical, prop);
+    else this.captureLoadedCounterpart(canonical, prop, value);
   }
 
   /**
@@ -2125,18 +2166,24 @@ export class WriteBuffer {
    * Check if there is any pending work. Merged loop for tracked entries
    * and collection snapshots with early exit on first dirty finding.
    */
-  private hasPendingWork(): boolean {
+  private hasPendingWork(anyUnkeyedTarget = false): boolean {
     if (this.hasQueuedWork()) return true;
     // Single loop: check both column diffs and collection diffs per entry
     for (const entry of this.trackedEntries.values()) {
       if (entry.readOnly) continue;
       if (this.shouldDirtyCheck(entry)) {
-        const diff = this.strategy.diff(
-          this.idMap.foreignKeyView(entry.instance, entry.entity),
-          entry.snapshot,
-          entry.columnNames,
-          entry.pkColumns,
-        );
+        const { view, pending } = this.idMap.foreignKeyState(entry.instance, entry.entity);
+        // A target without its key yet is a row to insert when the relation
+        // cascades. An auto-flush leaves any other one alone: the caller may
+        // still persist() it.
+        if (
+          pending.some(
+            ({ field }) => anyUnkeyedTarget || this.cascade.savesTargetOf(entry.entity, field.relation),
+          )
+        ) {
+          return true;
+        }
+        const diff = this.strategy.diff(view, entry.snapshot, entry.columnNames, entry.pkColumns);
         if (diff) return true;
       }
       if (entry.collectionSnapshots) {

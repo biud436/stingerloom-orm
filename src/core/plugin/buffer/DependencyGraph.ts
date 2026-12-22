@@ -3,8 +3,10 @@ import { ClazzType } from "../../../utils";
 import { Logger } from "../../../utils/Logger";
 import { MANY_TO_ONE_TOKEN } from "../../../decorators/ManyToOne";
 import { ONE_TO_ONE_TOKEN } from "../../../decorators/OneToOne";
+import { RelationMetadataResolver } from "../../RelationMetadataResolver";
 
 const logger = new Logger("DependencyGraph");
+const resolver = new RelationMetadataResolver();
 
 /**
  * Returns the Set stored under `key`, initializing an empty one on first
@@ -23,9 +25,37 @@ function edgeSet(
   return set;
 }
 
+/** Whether the rows of `cls` hold the key of its @OneToOne `relation`. */
+function holdsJoinColumn(cls: ClazzType<any>, relation: string): boolean {
+  return resolver
+    .resolveOneToOneMetadata(cls)
+    .some((rel) => rel.propertyKey === relation && !!rel.joinColumn);
+}
+
+/** Whether `from` depends on `to`, directly or through other entities. */
+function dependsOn(
+  deps: Map<ClazzType<any>, Set<ClazzType<any>>>,
+  from: ClazzType<any>,
+  to: ClazzType<any>,
+): boolean {
+  const seen = new Set<ClazzType<any>>();
+  const open = [from];
+  for (let cls = open.pop(); cls; cls = open.pop()) {
+    if (cls === to) return true;
+    if (seen.has(cls)) continue;
+    seen.add(cls);
+    open.push(...(deps.get(cls) ?? []));
+  }
+  return false;
+}
+
 /**
- * Build a dependency graph from @ManyToOne and @OneToOne(joinColumn) metadata.
+ * Build a dependency graph from @ManyToOne and owning @OneToOne metadata.
  * A child "depends on" its parent (the entity it references via FK).
+ *
+ * An owning @OneToOne declared with @RelationColumn (or a `${relation}Id`
+ * column) is left out when it would close a cycle: the other relations of
+ * that cycle still order the flush.
  *
  * Returns entities in topological order (parents first) using Kahn's algorithm.
  * On cycle detection, logs a warning naming the entities on the cycle and
@@ -39,6 +69,7 @@ export function topologicalSort(entityClasses: ClazzType<any>[]): ClazzType<any>
   const deps = new Map<ClazzType<any>, Set<ClazzType<any>>>();
   // reverse adjacency for in-degree tracking
   const dependents = new Map<ClazzType<any>, Set<ClazzType<any>>>();
+  const optional: Array<[ClazzType<any>, ClazzType<any>]> = [];
 
   for (const cls of classSet) {
     // @ManyToOne → cls depends on parent
@@ -54,14 +85,20 @@ export function topologicalSort(entityClasses: ClazzType<any>[]): ClazzType<any>
     // @OneToOne(joinColumn) → owning side depends on target
     const o2oMeta: any[] = Reflect.getMetadata(ONE_TO_ONE_TOKEN, cls) ?? [];
     for (const m of o2oMeta) {
+      const target = typeof m.getRelatedEntity === "function" ? m.getRelatedEntity() : null;
+      if (!target || !classSet.has(target) || target === cls) continue;
       if (m.joinColumn) {
-        const target = typeof m.getRelatedEntity === "function" ? m.getRelatedEntity() : null;
-        if (target && classSet.has(target) && target !== cls) {
-          edgeSet(deps, cls).add(target);
-          edgeSet(dependents, target).add(cls);
-        }
+        edgeSet(deps, cls).add(target);
+        edgeSet(dependents, target).add(cls);
+      } else if (holdsJoinColumn(cls, m.propertyKey)) {
+        optional.push([cls, target]);
       }
     }
+  }
+  for (const [cls, target] of optional) {
+    if (dependsOn(deps, target, cls)) continue;
+    edgeSet(deps, cls).add(target);
+    edgeSet(dependents, target).add(cls);
   }
 
   // Kahn's algorithm — every lookup tolerates an absent key (degree 0 / no
