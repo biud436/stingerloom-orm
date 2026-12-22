@@ -5,11 +5,13 @@
  * A folder holds files through `@OneToMany(..., { cascade: true })`. Seeded
  * random sequences load folders with their files, rename both, add, drop and
  * move files between folders (including a folder not flushed yet), persist
- * and remove folders, and flush. A reference model states what each flush
- * must write. After every flush the suite compares the model with the two
- * tables, every managed instance and its `files` array, and the set of
- * instances the buffer tracks; a PK `findOne` of a tracked file must return
- * that instance, and one of a deleted row must miss. Some flushes are made to
+ * and remove folders, persist files on their own (in a folder or in none),
+ * and flush. A reference model states what each flush must write. After every
+ * flush the suite compares the model with the two tables, every managed
+ * instance and its `files` array, and the set of instances the buffer tracks;
+ * a file's `@Version` must show it was inserted once and updated only when it
+ * changed. A PK `findOne` of a tracked file must return that instance, and
+ * one of a deleted row must miss. Some flushes are made to
  * fail at a random flush event: nothing may change then, and the next flush
  * must still do all the queued work.
  *
@@ -29,6 +31,7 @@ import {
   ManyToOne,
   OneToMany,
   RelationColumn,
+  Version,
 } from "../../../src";
 import { bufferPlugin } from "../../../src/core/plugin/buffer/bufferPlugin";
 import type { WriteBuffer } from "../../../src/core/plugin/buffer/WriteBuffer";
@@ -73,6 +76,8 @@ class Model {
   folderHandles: FolderHandle[] = [];
   /** Tracked files and the name the buffer compares each against. */
   trackedFiles = new Map<any, string>();
+  /** Files given to persist() on their own and not flushed yet. */
+  readonly queuedFiles = new Set<any>();
 
   save(): () => void {
     const folders = new Map([...this.folders].map(([id, r]) => [id, { ...r }]));
@@ -86,6 +91,7 @@ class Model {
       files: new Set(h.files),
     }));
     const trackedFiles = new Map(this.trackedFiles);
+    const queuedFiles = new Set(this.queuedFiles);
     return () => {
       const restore = <K, V>(target: Map<K, V> | Set<K>, from: Map<K, V> | Set<K>): void => {
         target.clear();
@@ -103,7 +109,14 @@ class Model {
         return h;
       });
       this.trackedFiles = trackedFiles;
+      restore(this.queuedFiles, queuedFiles);
     };
+  }
+
+  /** The files the buffer knows that no managed or new folder holds. */
+  looseFiles(): any[] {
+    const held = new Set(this.inState("managed", "new").flatMap((h) => h.obj.files));
+    return [...new Set([...this.queuedFiles, ...this.trackedFiles.keys()])].filter((f) => !held.has(f));
   }
 
   inState(...states: FolderState[]): FolderHandle[] {
@@ -169,6 +182,7 @@ class Model {
     }
     for (const [obj, h] of this.pendingMoves) this.files.get(obj.id)!.folderId = h.obj.id;
     this.pendingMoves = [];
+    const known = [...this.trackedFiles.keys(), ...this.queuedFiles];
     this.trackedFiles = new Map();
     for (const h of this.inState("managed")) {
       for (const obj of h.obj.files) {
@@ -180,6 +194,17 @@ class Model {
       }
       h.name = h.obj.name;
       h.files = new Set(h.obj.files);
+    }
+    // A file queued on its own is inserted without a folder. It stays
+    // tracked, as does any other file whose row the flush left alone.
+    for (const obj of this.queuedFiles) {
+      if (this.files.has(obj.id)) continue;
+      if (!fresh(obj.id, this.files)) fail(`persisted file got id ${obj.id}`);
+      this.files.set(obj.id, { name: obj.name, folderId: null });
+    }
+    this.queuedFiles.clear();
+    for (const obj of known) {
+      if (this.files.has(obj.id)) this.trackedFiles.set(obj, obj.name);
     }
   }
 }
@@ -274,8 +299,32 @@ async function runSequence(ctx: RunContext, seed: number): Promise<void> {
     if (actual !== expected) fail(`tables differ\n  expected ${expected}\n  actual   ${actual}`);
   };
 
+  /** What each file row held after the last flush, to judge its @Version. */
+  let written = new Map<number, { name: string; folder: number | null; version: number }>();
+  const checkVersions = async (): Promise<void> => {
+    const rows: any[] = await ctx.em.query(
+      `SELECT "id", "name", "folder_id", "version" FROM "${ctx.fileTable}"`,
+    );
+    const now = new Map(rows.map((r) => [r.id, { name: r.name, folder: r.folder_id, version: r.version }]));
+    for (const [id, row] of now) {
+      const before = written.get(id);
+      const changes = before ? Number(before.name !== row.name) + Number(before.folder !== row.folder) : 0;
+      const least = before ? before.version + Math.min(changes, 1) : 1;
+      const most = before ? before.version + changes : 1;
+      if (row.version < least || row.version > most) {
+        fail(`file#${id} is at version ${row.version}, expected ${least} to ${most}`);
+      }
+    }
+    for (const obj of model.trackedFiles.keys()) {
+      const version = now.get(obj.id)?.version;
+      if (obj.version !== version) fail(`${filename(obj)} holds version ${obj.version}, its row ${version}`);
+    }
+    written = now;
+  };
+
   const checkAfterFlush = async (): Promise<void> => {
     await checkTables();
+    await checkVersions();
     for (const h of model.inState("managed")) {
       if (h.obj.name !== model.folders.get(h.obj.id)!.name) fail(`${fname(h)} name is ${h.obj.name}`);
       const held = h.obj.files.map((f: any) => f.id).sort((a: number, b: number) => a - b);
@@ -314,7 +363,10 @@ async function runSequence(ctx: RunContext, seed: number): Promise<void> {
     );
   const withFiles = (...states: FolderState[]): FolderHandle[] =>
     model.inState(...states).filter((h) => h.obj.files.length > 0);
-  const allFiles = (): any[] => model.inState("managed", "new").flatMap((h) => h.obj.files);
+  const allFiles = (): any[] => [
+    ...model.inState("managed", "new").flatMap((h) => h.obj.files),
+    ...model.looseFiles(),
+  ];
 
   type Op = { name: string; when: () => boolean; run: () => Promise<void> | void };
   const ops: Op[] = [
@@ -380,6 +432,29 @@ async function runSequence(ctx: RunContext, seed: number): Promise<void> {
       },
     },
     {
+      name: "persist file",
+      when: () => true,
+      run: () => {
+        const obj = newFile();
+        const folders = model.inState("managed", "new");
+        const h = folders.length > 0 && rand() < 0.7 ? pick(folders) : undefined;
+        trace.push(`persist new ${filename(obj)} ${h ? `in ${fname(h)}` : "in no folder"}`);
+        h?.obj.files.push(obj);
+        model.queuedFiles.add(obj);
+        buf.persist(obj);
+      },
+    },
+    {
+      name: "file a loose file",
+      when: () => model.looseFiles().length > 0 && model.inState("managed", "new").length > 0,
+      run: () => {
+        const obj = pick(model.looseFiles());
+        const h = pick(model.inState("managed", "new"));
+        h.obj.files.push(obj);
+        trace.push(`put loose ${filename(obj)} in ${fname(h)}`);
+      },
+    },
+    {
       name: "persist folder",
       when: () => true,
       run: () => {
@@ -414,7 +489,8 @@ async function runSequence(ctx: RunContext, seed: number): Promise<void> {
         const restoreModel = model.save();
         const shape = (): string =>
           model.folderHandles
-            .map((h) => `${h.obj.id}:${h.obj.name}[${h.obj.files.map((f: any) => `${f.id}:${f.name}`)}]`)
+            .map((h) => `${h.obj.id}:${h.obj.name}[${h.obj.files.map((f: any) => `${f.id}:${f.name}:${f.version}`)}]`)
+            .concat(model.looseFiles().map((f) => `${f.id}:${f.name}:${f.version}`))
             .join(" ");
         const before = shape();
         model.applyFlush();
@@ -456,6 +532,7 @@ async function runSequence(ctx: RunContext, seed: number): Promise<void> {
     },
   ];
 
+  await checkVersions();
   for (let step = 0; step < OPS_PER_RUN; step++) {
     const op = pick(ops.filter((o) => o.when()));
     try {
@@ -509,6 +586,7 @@ describe("[Integration] SQLite: WriteBuffer model-based consistency over relatio
         class FileEntity {
           @PrimaryGeneratedColumn() id!: number;
           @Column() name!: string;
+          @Version() version!: number;
           @ManyToOne(() => FolderEntity, (f) => f.files)
           @RelationColumn({ name: "folder_id", type: "int", nullable: true })
           folder!: FolderEntity;
@@ -528,11 +606,12 @@ describe("[Integration] SQLite: WriteBuffer model-based consistency over relatio
   const configs: Array<[string, Record<string, unknown>]> = [
     ["orphanRemoval", { orphanRemoval: true }],
     ["orphanRemoval + batchInsert", { orphanRemoval: true, batchInsert: true }],
+    ["orphanRemoval + batchUpdate", { orphanRemoval: true, batchUpdate: true }],
   ];
 
   it.each(configs)("keeps rows, instances and tracking consistent (%s)", async (_name, bufferOptions) => {
     for (const seed of SEEDS) {
       await runSequence({ em: conn.em, Folder, File, folderTable, fileTable, bufferOptions }, seed);
     }
-  });
+  }, 60_000);
 });

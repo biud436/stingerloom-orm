@@ -132,6 +132,26 @@ describe.each(drivers)(
       ]);
     });
 
+    it.each([
+      ["row by row", {}],
+      ["batched", { batchInsert: true, batchUpdate: true }],
+    ])("gives a persisted line the whole key of the loaded order it was added to (%s)", async (_mode, options) => {
+      const buf: WriteBuffer = (conn.em as any).buffer(options);
+      const kr2: any = await buf.findOne(E.Order, {
+        where: { region: "kr", orderNo: 2 },
+        relations: ["lines"],
+      } as any);
+      const line = Object.assign(new E.Line(), { note: "queued" });
+      buf.persist(line);
+      kr2.lines.push(line);
+      expect(await buf.flush()).toEqual({ inserts: 1, updates: 0, deletes: 0 });
+      expect(await lines()).toContainEqual({ note: "queued", order_region: "kr", order_no: 2 });
+      expect(line.order).toBe(kr2);
+
+      buf.remove(line);
+      await buf.flush();
+    });
+
     it("cascades a delete to the children of that order only", async () => {
       const buf: WriteBuffer = (conn.em as any).buffer();
       const kr1 = await buf.findOne(E.Order, { where: { region: "kr", orderNo: 1 } } as any);

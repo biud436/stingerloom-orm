@@ -83,6 +83,23 @@ export class FlushExecutor {
   }
 
   /**
+   * Has {@link writePendingForeignKeys} give `instance` the key of `target`,
+   * the row its `relation` points at. Nothing is written when the row
+   * already went out with that key.
+   */
+  deferForeignKeys(
+    entityClass: ClazzType<any>,
+    instance: EntityInstance,
+    relation: string,
+    target: EntityInstance,
+  ): void {
+    for (const field of this.idMap.foreignKeyFields(entityClass)) {
+      if (field.relation !== relation) continue;
+      this.pendingForeignKeys.push({ field, target, entity: entityClass, instance });
+    }
+  }
+
+  /**
    * Writes the foreign keys {@link syncForeignKeys} could not resolve: every
    * row the flush inserts has been written, so each target now has its key.
    * One save per row. A target that still has none was never written by the

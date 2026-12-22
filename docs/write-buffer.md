@@ -543,6 +543,21 @@ A child that orphan removal deletes leaves the buffer too. It is no longer track
 
 A child that a cascade inserts is tracked once the flush commits, like an entity you `persist()`, so a later change to it is written at the next flush. A child you move out of a loaded parent into a parent you `persist()` moves with it, and orphan removal does not delete it.
 
+On a relation with `cascade: ["insert"]`, you can also `persist()` a child yourself and add it to a parent's collection. The flush inserts it once, with the parent's key in its join column, whichever of the two you queued first. This holds for a loaded parent and for one you `persist()` in the same flush.
+
+```typescript
+const post = await buf.findOne(Post, { where: { id: 42 }, relations: ["comments"] });
+const comment = Object.assign(new Comment(), { body: "Later" });
+
+buf.persist(comment);
+post.comments.push(comment);
+await buf.flush(); // INSERT INTO "comment" ("body", "postId") VALUES ('Later', 42)
+
+comment.post === post; // true
+```
+
+After the flush, the child's own relation (`comment.post`) refers to the parent. Like an unloaded lazy relation, the property the flush sets is non-enumerable, so `JSON.stringify(post)` does not run into a cycle. Assigning the relation yourself makes it a plain enumerable value.
+
 ### Cascade merge / detach / refresh
 
 These operations also propagate through the relation graph when cascade is enabled:
