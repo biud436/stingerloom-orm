@@ -308,7 +308,7 @@ export class FlushExecutor {
           result.inserts++;
           visited.add(entry.instance);
           await this.emitFlushEvent("postInsert", entry.entity, entry.instance);
-          await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result, true);
+          await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result, "all");
         }
         continue;
       }
@@ -344,7 +344,7 @@ export class FlushExecutor {
       for (const entry of entries) {
         visited.add(entry.instance);
         await this.emitFlushEvent("postInsert", entry.entity, entry.instance);
-        await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result, true);
+        await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result, "all");
       }
     }
   }
@@ -402,7 +402,7 @@ export class FlushExecutor {
     result.updates++;
     visited.add(entry.instance);
     await this.emitFlushEvent("postUpdate", entry.entity, entry.instance, changed());
-    await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result);
+    await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result, "missing");
   }
 
   /** An entity in a SINGLE_TABLE or JOINED hierarchy, which the multi-row INSERT cannot write. */

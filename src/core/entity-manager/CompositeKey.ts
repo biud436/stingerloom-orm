@@ -90,18 +90,23 @@ export function compositeKeyOf(values: readonly unknown[]): string | undefined {
 }
 
 /**
+ * A non-null value of a key column as a string that is equal for the same
+ * key: a Date by its instant, a Buffer by its bytes, anything else by its
+ * string.
+ */
+export function renderKeyValue(value: unknown): string {
+  if (value instanceof Date) return `d${value.getTime()}`;
+  if (typeof Buffer !== "undefined" && Buffer.isBuffer(value)) return `b${value.toString("hex")}`;
+  return `s${String(value)}`;
+}
+
+/**
  * Whether two non-null values of one key column are the same key. The
  * caller's number and the string a driver reads for the same bigint are, so
- * the values are compared as rendered rather than by type: a Date by its
- * instant, a Buffer by its bytes, anything else by its string.
+ * the values are compared as rendered rather than by type.
  */
 export function sameKeyValue(a: unknown, b: unknown): boolean {
-  const render = (value: unknown): string => {
-    if (value instanceof Date) return `d${value.getTime()}`;
-    if (typeof Buffer !== "undefined" && Buffer.isBuffer(value)) return `b${value.toString("hex")}`;
-    return `s${String(value)}`;
-  };
-  return render(a) === render(b);
+  return renderKeyValue(a) === renderKeyValue(b);
 }
 
 /**

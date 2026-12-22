@@ -622,7 +622,7 @@ All options can be passed to `bufferPlugin()` (global defaults) or `em.buffer()`
 | `retainAfterFlush` | `boolean` | `true` | Re-snapshot tracked entities after flush, enabling accumulate-flush cycles |
 | `cascade` | `boolean \| BufferCascadeOptions` | `true` | Propagate persist/remove/merge/detach through relation metadata; an object (`{ persist, merge, remove, refresh }`) turns each operation on or off |
 | `orphanRemoval` | `boolean` | `false` | Auto-delete O2M children removed from collection arrays |
-| `manyToManySync` | `boolean` | `true` | Auto-sync M2M pivot table rows on collection changes |
+| `manyToManySync` | `boolean` | same as `cascade.persist` | Auto-sync M2M pivot table rows on collection changes |
 | `flushMode` | `FlushMode` | `MANUAL` | When to auto-flush before queries: `MANUAL`, `AUTO` or `ALWAYS` (see [Flush Modes](#flush-modes)) |
 | `autoFlush` | `boolean` | `false` | Shorthand for `FlushMode.AUTO` |
 | `changeTracking` | `ChangeTrackingPolicy` | `DEFERRED_IMPLICIT` | When to dirty-check entities |
