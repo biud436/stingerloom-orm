@@ -18,7 +18,7 @@ import { EntityState } from "./EntityUnitState";
 import { sortForInsert, sortForDelete, buildTopologicalIndexMap, sortByIndex } from "./DependencyGraph";
 import {
   snapshotCollections, diffCollection, readLoadedRelationValue,
-  resolveFkWriteKeys, assignFkValue, fkWriteKeysFromManyToOne,
+  fkWriteKeysFromManyToOne,
 } from "./CollectionTracker";
 import { hasCascade } from "../../../types/CascadeType";
 import type { CollectionSnapshot, CollectionDiff } from "./CollectionTracker";
@@ -1099,19 +1099,22 @@ export class WriteBuffer {
 
     // 2. Persists (instance-based inserts) + their cascade-persist children
     const sortedPersists = sortByIndex([...this.persistQueue], indexMap);
+    const queued = new Set<any>(sortedPersists.map((entry) => entry.instance));
+    const queuedKeys = this.cascade.previewQueuedKeys([...eligible, ...sortedPersists], queued);
     for (const entry of sortedPersists) {
       const data: Record<string, any> = {};
       const view = this.idMap.foreignKeyView(entry.instance, entry.entity);
       for (const col of entry.columnNames) {
         if (view[col] !== undefined) data[col] = view[col];
       }
+      Object.assign(data, queuedKeys.get(entry.instance));
       entries.push({
         action: "insert",
         entity: entry.entity.name,
         data,
       });
       visited.add(entry.instance);
-      this.cascade.collectCascadePreviewInserts(entry.entity, entry.instance, visited, entries);
+      this.cascade.collectCascadePreviewInserts(entry.entity, entry.instance, visited, entries, queued);
     }
 
     // 3. Legacy inserts (plain object)
@@ -1128,13 +1131,11 @@ export class WriteBuffer {
     for (const { entry, colSnap, diff } of pendingDiffs) {
       if (colSnap.relationType === "oneToMany") {
         const childInfo = this.idMap.getColumnInfo(colSnap.relatedEntity);
-        const parentPk = colSnap.mappedBy
-          ? this.idMap.oneToManyParentKey(entry.instance, entry.entity, colSnap.relatedEntity, colSnap.mappedBy)
-          : this.idMap.getParentPkValue(entry.instance, entry.entity);
-
         if (this.options.cascade.persist && hasCascade(colSnap.cascade, "insert")) {
-          const fkKeys = colSnap.mappedBy
-            ? resolveFkWriteKeys(colSnap.mappedBy, colSnap.relatedEntity)
+          const key = colSnap.mappedBy
+            ? this.cascade.previewChildKey(
+                entry.instance, entry.entity, colSnap.relatedEntity, colSnap.mappedBy,
+              )
             : undefined;
           for (const child of diff.added) {
             if (visited.has(child)) continue;
@@ -1143,7 +1144,7 @@ export class WriteBuffer {
             for (const col of childInfo.columnNames) {
               if (child[col] !== undefined) childData[col] = child[col];
             }
-            if (fkKeys && parentPk != null) assignFkValue(childData, fkKeys, parentPk);
+            Object.assign(childData, key);
             entries.push(
               buildSavePreviewEntry(colSnap.relatedEntity.name, childData, childInfo.pkColumns),
             );
@@ -1379,7 +1380,8 @@ export class WriteBuffer {
     // of tracking. The rollback undoes the rows, so both have to go back
     // too, or the retry finds the entry clean and drops the change.
     const preFlushTracking = this.capturePreFlushTracking();
-    this.cascade.resetCascadeInserted();
+    this.cascade.beginFlush(persistsCopy.map((entry) => entry.instance));
+    this.idMap.resetPointedRelations();
 
     try {
       const flushFn = async (txEm: EntityManager) => {
@@ -1392,6 +1394,8 @@ export class WriteBuffer {
           ),
           indexMap,
         );
+
+        this.cascade.linkQueuedChildren([...sortedTracked, ...persistsCopy]);
 
         // The buffer writes columns: each tracked row's relations are written
         // onto its FK properties first, so the diff sees a relation that now
@@ -1643,6 +1647,8 @@ export class WriteBuffer {
           }
         });
       }
+
+      this.idMap.settlePointedRelations();
 
       // Success — clear queues
       this.insertQueue.length = 0;

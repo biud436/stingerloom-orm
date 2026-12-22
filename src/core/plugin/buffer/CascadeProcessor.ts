@@ -25,7 +25,12 @@ import {
   readLoadedRelationValue,
   FkWriteKeys,
 } from "./CollectionTracker";
-import { IdentityMapManager, EntityInstance, ColumnValueMap } from "./IdentityMapManager";
+import {
+  IdentityMapManager,
+  EntityInstance,
+  ColumnValueMap,
+  ForeignKeyField,
+} from "./IdentityMapManager";
 import type { EntityManager } from "../../EntityManager";
 import type { FlushEventType } from "./BufferPreview";
 import { compositeKeyOf } from "../../entity-manager/CompositeKey";
@@ -58,6 +63,12 @@ export interface CascadeFlushHooks {
     entityClass: ClazzType<any>,
     instance: EntityInstance,
     exceptRelation?: string,
+  ): void;
+  deferForeignKeys(
+    entityClass: ClazzType<any>,
+    instance: EntityInstance,
+    relation: string,
+    target: EntityInstance,
   ): void;
 }
 
@@ -130,9 +141,92 @@ export class CascadeProcessor {
   /** Entity instances the running flush inserted through a cascade. */
   private insertedThisFlush = new Set<EntityInstance>();
 
-  /** Starts a flush with no cascade insert recorded. */
-  resetCascadeInserted(): void {
+  /** The instances `persist()` queued, which the running flush inserts itself. */
+  private queued: ReadonlySet<EntityInstance> = new Set();
+
+  /** Starts a flush of the `queued` instances, with no cascade insert recorded. */
+  beginFlush(queued: Iterable<EntityInstance>): void {
     this.insertedThisFlush = new Set();
+    this.queued = new Set(queued);
+  }
+
+  /**
+   * Points each queued instance that one of `parents` holds in a cascading
+   * `@OneToMany` at that parent, before anything is written. The persist
+   * step inserts the instance, so it is the step that needs its key.
+   */
+  linkQueuedChildren(parents: Iterable<{ entity: ClazzType<any>; instance: EntityInstance }>): void {
+    for (const { child, relation, parent } of this.queuedChildrenOf(parents, this.queued)) {
+      this.idMap.pointRelationAt(child, relation, parent);
+    }
+  }
+
+  /**
+   * The foreign keys {@link linkQueuedChildren} gives the `queued`
+   * instances, for `preview()`: only the keys already known, with no
+   * instance changed.
+   */
+  previewQueuedKeys(
+    parents: Iterable<{ entity: ClazzType<any>; instance: EntityInstance }>,
+    queued: ReadonlySet<EntityInstance>,
+  ): Map<EntityInstance, ColumnValueMap> {
+    const keys = new Map<EntityInstance, ColumnValueMap>();
+    for (const { child, childEntity, relation, parent } of this.queuedChildrenOf(parents, queued)) {
+      const key: ColumnValueMap = keys.get(child) ?? {};
+      for (const field of this.keyFieldsOf(childEntity, relation)) {
+        const value = this.idMap.referencedKeyOf(parent, field);
+        if (value !== undefined && value !== null) key[field.property] = value;
+      }
+      keys.set(child, key);
+    }
+    return keys;
+  }
+
+  private *queuedChildrenOf(
+    parents: Iterable<{ entity: ClazzType<any>; instance: EntityInstance }>,
+    queued: ReadonlySet<EntityInstance>,
+  ): Generator<{ child: EntityInstance; childEntity: ClazzType<any>; relation: string; parent: EntityInstance }> {
+    if (!this.options.cascade.persist || queued.size === 0) return;
+    for (const { entity, instance } of parents) {
+      const relations: OneToManyMetadata<any>[] = Reflect.getMetadata(ONE_TO_MANY_TOKEN, entity) ?? [];
+      for (const rel of relations) {
+        if (!hasCascade(rel.cascade, "insert") && !hasCascade(rel.cascade, "update")) continue;
+        const children = readLoadedRelationValue(instance, rel.propertyKey);
+        if (!Array.isArray(children)) continue;
+        const childEntity = rel.getRelatedEntity();
+        if (this.keyFieldsOf(childEntity, rel.mappedBy).length === 0) continue;
+        for (const child of children) {
+          if (queued.has(child)) yield { child, childEntity, relation: rel.mappedBy, parent: instance };
+        }
+      }
+    }
+  }
+
+  /** The foreign key fields of `ChildEntity` that hold the key of `relation`. */
+  private keyFieldsOf(ChildEntity: ClazzType<any>, relation: string): ForeignKeyField[] {
+    return this.idMap.foreignKeyFields(ChildEntity).filter((field) => field.relation === relation);
+  }
+
+  /**
+   * Leaves a child `persist()` queued to the persist step, which inserts it
+   * and announces it. The child only takes the key of the parent the
+   * cascade reached it from; when its row went out before that parent had a
+   * key, the key is written after the inserts. False for a child that is not
+   * queued, or whose key no property holds.
+   */
+  private leaveToPersistStep(
+    child: EntityInstance,
+    relation: string | undefined,
+    parent: EntityInstance,
+  ): boolean {
+    if (!relation || !this.queued.has(child)) return false;
+    // The class it was queued under, which may be a subclass of the one the
+    // collection declares.
+    const entityClass = child.constructor as ClazzType<any>;
+    if (this.keyFieldsOf(entityClass, relation).length === 0) return false;
+    this.idMap.pointRelationAt(child, relation, parent);
+    this.flushHooks?.deferForeignKeys(entityClass, child, relation, parent);
+    return true;
   }
 
   /**
@@ -198,8 +292,9 @@ export class CascadeProcessor {
   /**
    * How the children of OneToMany `relation` of `instance` receive its key:
    * a function that writes the key onto one child and describes the write
-   * for {@link saveCascadeChild}. A key over several columns is written to
-   * each child property that holds one of its columns.
+   * for {@link saveCascadeChild}. The key is written to each child property
+   * that holds one of its columns, and the child's own relation is pointed
+   * at `instance`.
    */
   private childKeyAssigner(
     instance: EntityInstance,
@@ -209,20 +304,28 @@ export class CascadeProcessor {
     relation: string,
   ): (child: EntityInstance) => CascadeChildKey {
     const parts = this.idMap.oneToManyKeyParts(entityClass, ChildEntity, mappedBy);
-    if (parts) {
-      const key = this.idMap.requireOneToManyCompositeKey(instance, entityClass, parts, relation);
+    const parentPk = parts
+      ? undefined
+      : this.idMap.requireOneToManyParentKey(instance, entityClass, ChildEntity, mappedBy, relation);
+    const [field] = this.keyFieldsOf(ChildEntity, mappedBy);
+    const key = parts
+      ? this.idMap.requireOneToManyCompositeKey(instance, entityClass, parts, relation)
+      : field && { [field.property]: parentPk };
+    if (key) {
       return (child) => {
         this.idMap.assertCascadeKeyAgrees(child, ChildEntity, mappedBy, key);
+        const changed = this.assignKeyDetectingChange(child, key);
+        this.idMap.pointRelationAt(child, mappedBy, instance);
         return {
-          changed: this.assignKeyDetectingChange(child, key),
+          changed,
           assign: (target) => Object.assign(target, key),
           diff: key,
           relation: mappedBy,
         };
       };
     }
+    // A foreign key held in the relation property itself.
     const keys = resolveFkWriteKeys(mappedBy, ChildEntity);
-    const parentPk = this.idMap.requireOneToManyParentKey(instance, entityClass, ChildEntity, mappedBy, relation);
     return (child) => ({
       changed: this.assignFkDetectingChange(child, keys, parentPk),
       assign: (target) => assignFkValue(target, keys, parentPk),
@@ -345,6 +448,7 @@ export class CascadeProcessor {
       const childKey = this.childKeyAssigner(instance, entityClass, ChildEntity, rel.mappedBy, rel.propertyKey);
 
       for (const child of children) {
+        if (this.leaveToPersistStep(child, rel.mappedBy, instance)) continue;
         // A TRACKED child is not skipped on `visited`: the dirty-tracked pass
         // may have written its columns already, but the key assigned below
         // moves it to this parent, which that pass did not know. The
@@ -522,6 +626,7 @@ export class CascadeProcessor {
           : undefined;
       const ChildEntity = snapshot.relatedEntity;
       for (const child of diff.added) {
+        if (this.leaveToPersistStep(child, snapshot.mappedBy, parentEntry.instance)) continue;
         // A TRACKED child must not be skipped on `visited`: the dirty-tracked
         // pass may already have written its column edits, but the FK assigned
         // below is NEW information (a reparent) that still needs its own
@@ -533,7 +638,14 @@ export class CascadeProcessor {
           visited.add(child);
         }
 
-        await this.saveCascadeChild(txEm, ChildEntity, child, result, childKey?.(child));
+        const outcome = await this.saveCascadeChild(txEm, ChildEntity, child, result, childKey?.(child));
+        // The flush reaches a tracked child's own relations through its
+        // entry. An untracked one has none, so they are cascaded here.
+        if (!tracked) {
+          await this.processCascadeInsertUpdate(
+            txEm, ChildEntity, child, visited, result, outcome === "inserted",
+          );
+        }
       }
     }
 
@@ -613,6 +725,29 @@ export class CascadeProcessor {
   }
 
   /**
+   * The key `preview()` states for the children of a `@OneToMany` of
+   * `instance`, by child property; empty while the parent has none.
+   */
+  previewChildKey(
+    instance: EntityInstance,
+    entityClass: ClazzType<any>,
+    ChildEntity: ClazzType<any>,
+    mappedBy: string,
+  ): ColumnValueMap {
+    const key: ColumnValueMap = {};
+    const fields = this.keyFieldsOf(ChildEntity, mappedBy);
+    for (const field of fields) {
+      const value = this.idMap.referencedKeyOf(instance, field);
+      if (value !== undefined && value !== null) key[field.property] = value;
+    }
+    if (fields.length === 0) {
+      const parentPk = this.idMap.oneToManyParentKey(instance, entityClass, ChildEntity, mappedBy);
+      if (parentPk != null) assignFkValue(key, resolveFkWriteKeys(mappedBy, ChildEntity), parentPk);
+    }
+    return key;
+  }
+
+  /**
    * Enumerate — WITHOUT touching the database or mutating any instance — the
    * cascade-persist operations {@link processCascadeInsertUpdate} will execute
    * for a newly persisted instance: O2M children (FK included when the parent
@@ -630,6 +765,7 @@ export class CascadeProcessor {
     instance: EntityInstance,
     visited: Set<EntityInstance>,
     entries: BufferPreviewEntry[],
+    queued: ReadonlySet<EntityInstance>,
   ): void {
     if (!this.options.cascade.persist) return;
 
@@ -642,20 +778,20 @@ export class CascadeProcessor {
       if (!Array.isArray(children) || children.length === 0) continue;
 
       const ChildEntity = rel.getRelatedEntity();
-      const fkKeys = resolveFkWriteKeys(rel.mappedBy, ChildEntity);
-      const parentPk = this.idMap.oneToManyParentKey(instance, entityClass, ChildEntity, rel.mappedBy);
+      const key = this.previewChildKey(instance, entityClass, ChildEntity, rel.mappedBy);
       const childInfo = this.idMap.getColumnInfo(ChildEntity);
 
       for (const child of children) {
-        if (visited.has(child)) continue;
+        // A queued child is listed where the persist step inserts it.
+        if (visited.has(child) || queued.has(child)) continue;
         visited.add(child);
         const childData: ColumnValueMap = {};
         for (const col of childInfo.columnNames) {
           if (child[col] !== undefined) childData[col] = child[col];
         }
-        if (parentPk != null) assignFkValue(childData, fkKeys, parentPk);
+        Object.assign(childData, key);
         entries.push(buildSavePreviewEntry(ChildEntity.name, childData, childInfo.pkColumns));
-        this.collectCascadePreviewInserts(ChildEntity, child, visited, entries);
+        this.collectCascadePreviewInserts(ChildEntity, child, visited, entries, queued);
       }
     }
 
@@ -676,7 +812,7 @@ export class CascadeProcessor {
         if (related[col] !== undefined) relatedData[col] = related[col];
       }
       entries.push(buildSavePreviewEntry(RelatedEntity.name, relatedData, relatedInfo.pkColumns));
-      this.collectCascadePreviewInserts(RelatedEntity, related, visited, entries);
+      this.collectCascadePreviewInserts(RelatedEntity, related, visited, entries, queued);
     }
 
     // @ManyToMany cascade persist + pivot rows (owning side)

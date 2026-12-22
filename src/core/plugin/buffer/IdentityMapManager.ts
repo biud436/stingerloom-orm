@@ -517,6 +517,68 @@ export class IdentityMapManager {
     }
   }
 
+  /** The relations {@link pointRelationAt} set during the running flush. */
+  private pointedRelations: Array<{ child: EntityInstance; relation: string; target: EntityInstance }> = [];
+
+  /** Starts a flush that has pointed no relation yet. */
+  resetPointedRelations(): void {
+    this.pointedRelations = [];
+  }
+
+  /**
+   * States on `child` that its relation points at `target`, the row a
+   * cascade gives it the key of. The relation may still name the row it
+   * left, or hold a lazy proxy that would load that row, and the next flush
+   * would read its key back from there.
+   *
+   * The property is not enumerable: `target` holds `child` in turn, and a
+   * back-reference the caller did not set must not make their graph cyclic
+   * for `JSON.stringify`.
+   */
+  pointRelationAt(child: EntityInstance, relation: string, target: EntityInstance): void {
+    const own = Object.getOwnPropertyDescriptor(child, relation);
+    if (own && "value" in own && own.value === target) return;
+    Object.defineProperty(child, relation, {
+      configurable: true,
+      enumerable: false,
+      writable: true,
+      value: target,
+    });
+    this.pointedRelations.push({ child, relation, target });
+  }
+
+  /**
+   * Turns the relations the flush pointed at a parent into accessors, as an
+   * unloaded lazy relation is one: the foreign key property is what the next
+   * flush reads, and a relation the caller assigns becomes a plain
+   * enumerable value.
+   */
+  settlePointedRelations(): void {
+    for (const { child, relation, target } of this.pointedRelations) {
+      const assign = (value: unknown): void => {
+        Object.defineProperty(child, relation, {
+          configurable: true,
+          enumerable: true,
+          writable: true,
+          value,
+        });
+      };
+      const own = Object.getOwnPropertyDescriptor(child, relation);
+      if (!own || !("value" in own) || own.enumerable) continue;
+      if (own.value !== target) {
+        assign(own.value);
+        continue;
+      }
+      Object.defineProperty(child, relation, {
+        configurable: true,
+        enumerable: false,
+        get: () => target,
+        set: assign,
+      });
+    }
+    this.pointedRelations = [];
+  }
+
   /**
    * Writes the foreign keys `instance`'s relations state onto their FK
    * properties (see {@link resolveForeignKeys}), returning the ones whose

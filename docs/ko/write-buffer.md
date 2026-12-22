@@ -555,6 +555,21 @@ orphan removal로 삭제한 자식은 버퍼에서도 빠집니다. 더 이상 �
 
 cascade로 삽입한 자식은 flush가 커밋되면 추적 대상이 됩니다. `persist()`한 엔티티와 같은 방식으로 추적합니다. 그래서 이후에 바꾼 값은 다음 flush에서 저장됩니다. 조회한 부모의 컬렉션에서 자식을 빼서 `persist()`한 새 부모의 컬렉션에 넣으면 자식은 새 부모에 속하게 됩니다. orphan removal은 이 자식을 삭제하지 않습니다.
 
+`cascade: ["insert"]`가 설정된 관계에서는 자식을 직접 `persist()`하고 부모의 컬렉션에 추가해도 됩니다. flush는 이 자식을 한 번만 삽입하고 조인 컬럼에 부모의 키를 저장합니다. 부모는 조회한 엔티티여도 되고 같은 flush에서 삽입할 새 엔티티여도 됩니다. 새 부모라면 부모와 자식 중 어느 쪽을 먼저 `persist()`해도 됩니다.
+
+```typescript
+const post = await buf.findOne(Post, { where: { id: 42 }, relations: ["comments"] });
+const comment = Object.assign(new Comment(), { body: "Later" });
+
+buf.persist(comment);
+post.comments.push(comment);
+await buf.flush(); // INSERT INTO "comment" ("body", "postId") VALUES ('Later', 42)
+
+comment.post === post; // true
+```
+
+flush가 끝나면 자식의 관계 속성(`comment.post`)은 부모를 가리킵니다. flush가 채운 이 속성은 로드되지 않은 지연 로딩 속성처럼 non-enumerable입니다. 그래서 `JSON.stringify(post)`를 호출해도 순환 참조 에러가 발생하지 않습니다. 반면 관계를 직접 할당하면 이 속성은 평범한 enumerable 값이 됩니다.
+
 ### Cascade merge / detach / refresh
 
 cascade가 켜져 있으면 이 연산들도 관계 그래프를 따라 전파됩니다.
