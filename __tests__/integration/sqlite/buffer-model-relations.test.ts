@@ -3,7 +3,8 @@
  * one-to-many relation with cascade and orphan removal.
  *
  * A folder holds files through `@OneToMany(..., { cascade: true })`. Seeded
- * random sequences load folders with their files, rename both, add, drop and
+ * random sequences load folders with their files, or without them and assign
+ * new and moved files instead, rename both, add, drop and
  * move files between folders (including a folder not flushed yet), persist
  * and remove folders, persist files on their own (in a folder or in none),
  * and flush. A reference model states what each flush must write. After every
@@ -66,6 +67,8 @@ interface FolderHandle {
   /** The name and file list the buffer compares the folder against. */
   name: string;
   files: Set<any>;
+  /** Its files were assigned, not loaded: its table rows may be more. */
+  partial?: boolean;
 }
 
 class Model {
@@ -332,7 +335,8 @@ async function runSequence(ctx: RunContext, seed: number): Promise<void> {
         .filter(([, r]) => r.folderId === h.obj.id)
         .map(([id]) => id)
         .sort((a, b) => a - b);
-      if (held.join(",") !== rows.join(",")) {
+      const agree = h.partial ? held.every((id: number) => rows.includes(id)) : held.join() === rows.join();
+      if (!agree) {
         fail(`${fname(h)} holds files [${held}], its rows are [${rows}]`);
       }
     }
@@ -380,6 +384,23 @@ async function runSequence(ctx: RunContext, seed: number): Promise<void> {
         if (!got) return fail(`findOne(folder#${id}) returned null`);
         model.folderHandles.push({ obj: got, state: "managed", name: got.name, files: new Set(got.files) });
         for (const obj of got.files) model.trackedFiles.set(obj, obj.name);
+      },
+    },
+    {
+      name: "load folder and assign files",
+      when: () => loadable().length > 0,
+      run: async () => {
+        const id = pick(loadable());
+        const got: any = await buf.findOne(ctx.Folder, { where: { id } });
+        if (!got) return fail(`findOne(folder#${id}) returned null`);
+        const files = Array.from({ length: Math.floor(rand() * 2) }, newFile);
+        const loose = model.looseFiles();
+        if (loose.length > 0 && rand() < 0.5) files.push(pick(loose));
+        const from = withFiles("managed", "new");
+        if (from.length > 0 && rand() < 0.5) files.push(pick(from).obj.files.shift());
+        got.files = files;
+        model.folderHandles.push({ obj: got, state: "managed", name: got.name, files: new Set(), partial: true });
+        trace.push(`load folder#${id} and assign ${files.map(filename).join(", ") || "no files"}`);
       },
     },
     {

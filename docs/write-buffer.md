@@ -590,6 +590,27 @@ Changing one side is enough: `tag.posts.push(post)` writes the same link as `pos
 
 Links are compared by key, so replacing a row with another instance of the same row changes nothing. When `persist()` updates a row that already exists, because you chose its key, the flush adds the links that are missing and removes none, as `save()` does.
 
+### Assigning to a collection that was not loaded
+
+When you assign an array to a `@OneToMany` or `@ManyToMany` that was never loaded, the flush adds its rows to the relation, as `save()` does. The buffer has no record of the rows the relation already holds, so it keeps them, even with `orphanRemoval`. A `@OneToMany` needs `cascade: ["insert"]`; without it, the flush ignores the array.
+
+```typescript
+// Post 42 is linked to tag 1.
+const post = await buf.findOne(Post, { where: { id: 42 } });
+
+post.tags = [buf.getReference(Tag, 7)];
+await buf.flush(); // adds the link to tag 7 and keeps the link to tag 1
+```
+
+To replace or empty a collection, load it first, with `relations` or `await post.tags`, and then assign the array. The flush compares it with the rows that were loaded. For a `@OneToMany`, children missing from the array are deleted only with `orphanRemoval`; without it they stay as they are.
+
+```typescript
+const post = await buf.findOne(Post, { where: { id: 42 }, relations: ["tags"] });
+
+post.tags = [buf.getReference(Tag, 7)];
+await buf.flush(); // adds the link to tag 7 and removes the link to tag 1
+```
+
 ### Cascade merge / detach / refresh
 
 These operations also propagate through the relation graph when cascade is enabled:

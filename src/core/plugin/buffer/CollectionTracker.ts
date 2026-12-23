@@ -24,6 +24,8 @@ export interface CollectionSnapshot {
   mappedBy?: string;
   /** O2M cascade options */
   cascade?: any;
+  /** The collection was never loaded: the rows it has in the database are not known. */
+  unloaded?: boolean;
 }
 
 /**
@@ -102,12 +104,47 @@ export function snapshotCollections(
   entityClass: ClazzType<any>,
   counterparts: readonly CounterpartRelation[] = [],
 ): CollectionSnapshot[] {
+  const snapshots = loadedCollections(instance, entityClass);
+  for (const rel of counterparts) {
+    snapshots.push(counterpartSnapshot(rel, readLoadedRelationValue(instance, rel.property)));
+  }
+  return snapshots;
+}
+
+/**
+ * The collections of a tracked `instance` that hold rows but have none of
+ * its `baselines`: an array was assigned to a relation that was never
+ * loaded. What such a relation holds in the database is not known, so the
+ * rows are added to it and none is taken out, as `save()` does.
+ */
+export function assignedCollections(
+  instance: any,
+  entityClass: ClazzType<any>,
+  baselines: readonly CollectionSnapshot[] = [],
+): CollectionDiff[] {
+  const known = new Set(baselines.map((snapshot) => snapshot.propertyKey));
+  return loadedCollections(instance, entityClass, known)
+    .filter((snapshot) => snapshot.originalItems.size > 0)
+    .map(({ originalItems, ...snapshot }) => ({
+      added: [...originalItems],
+      removed: [],
+      snapshot: { ...snapshot, originalItems: new Set(), unloaded: true },
+    }));
+}
+
+/** The O2M and M2M collections of `instance` that hold an array, except the `known` ones. */
+function loadedCollections(
+  instance: any,
+  entityClass: ClazzType<any>,
+  known: ReadonlySet<string> = new Set(),
+): CollectionSnapshot[] {
   const snapshots: CollectionSnapshot[] = [];
 
   // OneToMany
   const o2mMeta: OneToManyMetadata<any>[] =
     Reflect.getMetadata(ONE_TO_MANY_TOKEN, entityClass) ?? [];
   for (const rel of o2mMeta) {
+    if (known.has(rel.propertyKey)) continue;
     const arr = readLoadedRelationValue(instance, rel.propertyKey);
     if (!Array.isArray(arr)) continue;
 
@@ -129,6 +166,7 @@ export function snapshotCollections(
   const m2mMeta: ManyToManyMetadata<any>[] =
     Reflect.getMetadata(MANY_TO_MANY_TOKEN, entityClass) ?? [];
   for (const rel of m2mMeta) {
+    if (known.has(rel.propertyKey)) continue;
     const arr = readLoadedRelationValue(instance, rel.propertyKey);
     if (!Array.isArray(arr)) continue;
     const joinTable = joinTableOf(rel);
@@ -141,10 +179,6 @@ export function snapshotCollections(
       relatedEntity: rel.getRelatedEntity(),
       joinTable,
     });
-  }
-
-  for (const rel of counterparts) {
-    snapshots.push(counterpartSnapshot(rel, readLoadedRelationValue(instance, rel.property)));
   }
 
   return snapshots;

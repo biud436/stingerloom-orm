@@ -988,7 +988,8 @@ export class CascadeProcessor {
 
     const { added, removed } = this.linkChanges(diff);
     const collection = { propertyKey, joinTable, relatedEntity };
-    this.deferLinks(entity, instance, collection, added, this.isLinkedFromBothSides(collection));
+    const maybeLinked = diff.snapshot.unloaded === true || this.isLinkedFromBothSides(collection);
+    this.deferLinks(entity, instance, collection, added, maybeLinked);
     const parentPk = this.idMap.getParentPkValue(instance, entity);
     for (const key of removed) {
       // A row the active tenant cannot see is left alone, as detachRelation() does.
