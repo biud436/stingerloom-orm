@@ -6,7 +6,7 @@ import { ONE_TO_ONE_TOKEN } from "../../../decorators/OneToOne";
 import { MANY_TO_MANY_TOKEN } from "../../../decorators/ManyToMany";
 import { PluginContext } from "../PluginContext";
 import { IdentityMapManager, EntityInstance, type ForeignKeyField } from "./IdentityMapManager";
-import { resolveFkColumn } from "./CollectionTracker";
+import { joinTableOf, resolveFkColumn } from "./CollectionTracker";
 import { injectLazyProxy, suppressUnhandledRejection } from "../../LazyLoader";
 import type { ManyToOneMetadata } from "../../../decorators/ManyToOne";
 import type { OneToOneMetadata } from "../../../decorators/OneToOne";
@@ -401,34 +401,12 @@ export class LazyRelationInjector {
       const parentPk = this.idMap.getParentPkValue(instance, entityClass);
       if (parentPk === undefined || parentPk === null) continue;
 
-      let tableName: string;
-      let joinColumn: string;
-      let inverseJoinColumn: string;
-
-      if (rel.joinTable) {
-        // Owning side
-        tableName = rel.joinTable.name;
-        joinColumn = rel.joinTable.joinColumn;
-        inverseJoinColumn = rel.joinTable.inverseJoinColumn;
-      } else if (rel.mappedBy) {
-        // Inverse side - look up owning side's joinTable
-        const owningMeta: ManyToManyMetadata<any>[] =
-          Reflect.getMetadata(MANY_TO_MANY_TOKEN, RelatedEntity) ?? [];
-        const owningRel = owningMeta.find(
-          (r) => r.propertyKey === rel.mappedBy,
-        );
-        if (!owningRel?.joinTable) continue;
-        // Swap columns for inverse side
-        tableName = owningRel.joinTable.name;
-        joinColumn = owningRel.joinTable.inverseJoinColumn;
-        inverseJoinColumn = owningRel.joinTable.joinColumn;
-      } else {
-        continue;
-      }
+      const joinTable = joinTableOf(rel);
+      if (!joinTable) continue;
 
       this.injectLazyM2MProxy(
         instance, rel.propertyKey, RelatedEntity,
-        tableName, joinColumn, inverseJoinColumn, parentPk,
+        joinTable.name, joinTable.joinColumn, joinTable.inverseJoinColumn, parentPk,
       );
     }
   }

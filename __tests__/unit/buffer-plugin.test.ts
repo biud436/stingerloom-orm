@@ -2129,13 +2129,15 @@ describe("Buffer Plugin", () => {
       expect(snapshots[0].originalItems.has(tag)).toBe(true);
     });
 
-    it("snapshotCollections should skip M2M inverse side (mappedBy)", () => {
+    it("snapshotCollections should capture the M2M inverse side with its own view of the join table", () => {
       const tag = Object.assign(new Tag(), { id: 1, label: "ts" });
       (tag as any).articles = [Object.assign(new Article(), { id: 1 })];
 
-      const snapshots = snapshotCollections(tag, Tag);
-      // Tag has mappedBy on articles → should be skipped
-      expect(snapshots.filter(s => s.relationType === "manyToMany")).toHaveLength(0);
+      const [snapshot] = snapshotCollections(tag, Tag);
+      expect(snapshot.propertyKey).toBe("articles");
+      expect(snapshot.joinTable).toEqual({
+        name: "article_tags", joinColumn: "tag_id", inverseJoinColumn: "article_id",
+      });
     });
 
     it("snapshotCollections should skip non-array properties", () => {
@@ -2269,8 +2271,9 @@ describe("Buffer Plugin", () => {
 
       const result = await mut.flush();
 
-      // parentPk=1, childPk=1; a plain INSERT, so a duplicate link still fails
-      expect(attachSpy).toHaveBeenCalledWith(Article, 1, "tags", 1, { ignoreExisting: false });
+      // parentPk=1, childPk=1. Tag.articles shows the link too, so an earlier
+      // flush may have written it from there.
+      expect(attachSpy).toHaveBeenCalledWith(Article, 1, "tags", 1, { ignoreExisting: true });
       expect(result.inserts).toBe(1); // pivot row
     });
 
@@ -2297,11 +2300,10 @@ describe("Buffer Plugin", () => {
       expect(result.deletes).toBe(1); // pivot row
     });
 
-    it("should not process M2M on inverse side (mappedBy)", async () => {
+    it("should link and unlink M2M items from the inverse side (mappedBy)", async () => {
       const em = createExtendedEm(Article, Tag);
       jest.spyOn(em, "transaction").mockImplementation(async (cb) => cb(em as any));
       jest.spyOn(em, "save").mockImplementation(async (_e: any, data: any) => data);
-      const querySpy = jest.spyOn(em, "query").mockResolvedValue([] as any);
       const attachSpy = jest.spyOn(em, "attachRelation").mockResolvedValue({ affected: 1 });
       const detachSpy = jest.spyOn(em, "detachRelation").mockResolvedValue({ affected: 1 });
 
@@ -2309,7 +2311,7 @@ describe("Buffer Plugin", () => {
 
       // Track Tag (inverse side)
       const tag = Object.assign(new Tag(), { id: 1, label: "ts" });
-      (tag as any).articles = [];
+      (tag as any).articles = [Object.assign(new Article(), { id: 2, title: "y" })];
       mut.track(tag);
 
       // Modify inverse side array
@@ -2318,10 +2320,8 @@ describe("Buffer Plugin", () => {
 
       await mut.flush();
 
-      // No pivot writes for inverse side
-      expect(querySpy).not.toHaveBeenCalled();
-      expect(attachSpy).not.toHaveBeenCalled();
-      expect(detachSpy).not.toHaveBeenCalled();
+      expect(attachSpy).toHaveBeenCalledWith(Tag, 1, "articles", 1, { ignoreExisting: true });
+      expect(detachSpy).toHaveBeenCalledWith(Tag, 1, "articles", 2);
     });
   });
 

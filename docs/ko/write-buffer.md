@@ -550,7 +550,7 @@ COMMIT;
 |----------|--------|--------|--------|----------------|
 | `@OneToMany` | 새 자식 자동 insert | dirty 자식 자동 update | 재귀 delete | 활성화 시 지원 |
 | `@OneToOne` | 새 관련 행 자동 insert(양쪽 모두) | dirty 관련 행 자동 update(양쪽 모두) | 관련 행 delete(양쪽 모두) | 해당 없음 |
-| `@ManyToMany` | 새 행 자동 insert, 연결 추가(소유 측만) | 해당 없음 | 해당 없음 | 연결 제거 |
+| `@ManyToMany` | 새 행 자동 insert, 연결 추가(양쪽 모두) | 해당 없음 | 해당 없음 | 연결 제거(양쪽 모두) |
 
 orphan removal로 삭제한 자식과 cascade로 삭제한 행은 버퍼에서도 빠집니다. 더 이상 추적 대상이 아닙니다. 그 행을 PK로 `findOne`하면 `null`을 반환합니다.
 
@@ -586,7 +586,7 @@ await buf.flush();
 
 역방향 측 관계에 `null`이나 다른 행을 할당해도 이전 행의 조인 컬럼 값은 그대로 남습니다. 이 값을 비우려면 이전 행의 소유 측 관계에 `null`을 할당하세요(`avatar.owner = null`). 조인 컬럼에는 기본적으로 고유 인덱스가 있습니다. 그래서 이전 행의 값을 비우지 않고 다른 행을 할당하면 flush가 `ORM_UNIQUE_VIOLATION`으로 실패합니다.
 
-`@ManyToMany`는 `joinTable`을 선언한 소유 측의 컬렉션만 저장합니다. 관계에 `cascade`를 설정하지 않아도 저장합니다. flush는 컬렉션의 새 행을 삽입하고 그 행의 관계에도 cascade를 적용합니다. 그다음 조인 테이블에 연결을 기록합니다. 이미 있는 행은 연결만 하고 cascade로 갱신하지 않습니다. 추적 중인 행에서 바꾼 값은 평소처럼 저장됩니다. 행 대신 키 값만 넣어도 연결합니다. 조회한 엔티티의 다른 값을 바꾸지 않고 컬렉션에 행만 추가해도 저장됩니다.
+`@ManyToMany`는 소유 측과 역방향 측 중 어느 쪽의 컬렉션을 바꿔도 저장합니다. 관계에 `cascade`를 설정하지 않아도 저장합니다. flush는 컬렉션의 새 행을 삽입하고 그 행의 관계에도 cascade를 적용합니다. 그다음 조인 테이블에 연결을 기록합니다. 이미 있는 행은 연결만 하고 cascade로 갱신하지 않습니다. 추적 중인 행에서 바꾼 값은 평소처럼 저장됩니다. 행 대신 키 값만 넣어도 연결합니다. 조회한 엔티티의 다른 값을 바꾸지 않고 컬렉션에 행만 추가해도 저장됩니다.
 
 ```typescript
 const post = await buf.findOne(Post, { where: { id: 42 }, relations: ["tags"] });
@@ -597,6 +597,8 @@ await buf.flush();
 // INSERT INTO "post_tags" ("post_id", "tag_id") VALUES (42, <새 id>)
 // INSERT INTO "post_tags" ("post_id", "tag_id") VALUES (42, 7)
 ```
+
+컬렉션은 한쪽만 바꾸면 됩니다. `tag.posts.push(post)`로 추가하든 `post.tags.push(tag)`로 추가하든 flush는 같은 연결을 기록합니다. 양쪽 컬렉션에 모두 추가해도 연결은 한 번만 기록합니다. 다만 flush는 이미 로드한 다른 쪽 컬렉션을 바꾸지 않습니다. 예를 들어 `tag.posts`에서 게시글을 빼면 flush가 그 연결을 제거합니다. 하지만 이미 로드한 `post.tags`에는 그 태그가 그대로 남아 있습니다.
 
 연결은 키로 비교합니다. 그래서 컬렉션의 행을 키가 같은 다른 인스턴스로 교체해도 연결은 그대로입니다. 키를 직접 지정해 `persist()`한 엔티티의 행이 이미 있으면 flush는 그 행을 갱신합니다. 이때 `save()`처럼 아직 연결되지 않은 행만 연결하고 기존 연결은 그대로 둡니다.
 

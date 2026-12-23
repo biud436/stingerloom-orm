@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { ClazzType } from "../../../utils";
 import { ONE_TO_MANY_TOKEN, OneToManyMetadata } from "../../../decorators/OneToMany";
-import { MANY_TO_MANY_TOKEN, ManyToManyMetadata } from "../../../decorators/ManyToMany";
+import { MANY_TO_MANY_TOKEN, JoinTableOption, ManyToManyMetadata } from "../../../decorators/ManyToMany";
 import { MANY_TO_ONE_TOKEN } from "../../../decorators/ManyToOne";
 import { RELATION_COLUMN_TOKEN, RelationColumnMetadata } from "../../../decorators/RelationColumn";
 import { COLUMN_TOKEN } from "../../../decorators/Column";
@@ -16,8 +16,8 @@ export interface CollectionSnapshot {
   relationType: "oneToMany" | "manyToMany" | "oneToOne";
   originalItems: Set<any>;
   relatedEntity: ClazzType<any>;
-  /** M2M only — join table info */
-  joinTable?: { name: string; joinColumn: string; inverseJoinColumn: string };
+  /** M2M only — the join table, as this side sees it (see {@link joinTableOf}) */
+  joinTable?: JoinTableOption;
   /** O2M only — FK column on child entity */
   fkColumn?: string;
   /** O2M mappedBy value; for an O2O, the owning relation of the related entity */
@@ -67,7 +67,28 @@ export function readLoadedRelationValue(instance: any, propertyKey: string): any
 }
 
 /**
- * Capture snapshots of all O2M and M2M (owning side) collections on an entity.
+ * The join table of a `@ManyToMany` as the side that declares `rel` sees it:
+ * `joinColumn` holds the key of that side and `inverseJoinColumn` the key of
+ * the related entity. The inverse side reads it from the relation its
+ * `mappedBy` names. Undefined when neither side declares one.
+ */
+export function joinTableOf(rel: ManyToManyMetadata<any>): JoinTableOption | undefined {
+  if (rel.joinTable || !rel.mappedBy) return rel.joinTable;
+  const others: ManyToManyMetadata<any>[] =
+    Reflect.getMetadata(MANY_TO_MANY_TOKEN, rel.getRelatedEntity()) ?? [];
+  const owning = others.find((other) => other.propertyKey === rel.mappedBy)?.joinTable;
+  return (
+    owning && {
+      name: owning.name,
+      joinColumn: owning.inverseJoinColumn,
+      inverseJoinColumn: owning.joinColumn,
+    }
+  );
+}
+
+/**
+ * Capture snapshots of all O2M and M2M collections on an entity, the inverse
+ * side of an M2M included.
  *
  * Reads via {@link readLoadedRelationValue} — an unloaded lazy proxy must not
  * be fired here (e.g. re-tracking an instance whose proxies were injected by
@@ -104,21 +125,21 @@ export function snapshotCollections(
     });
   }
 
-  // ManyToMany — owning side only (has joinTable, no mappedBy)
+  // ManyToMany
   const m2mMeta: ManyToManyMetadata<any>[] =
     Reflect.getMetadata(MANY_TO_MANY_TOKEN, entityClass) ?? [];
   for (const rel of m2mMeta) {
-    if (rel.mappedBy || !rel.joinTable) continue; // skip inverse side
-
     const arr = readLoadedRelationValue(instance, rel.propertyKey);
     if (!Array.isArray(arr)) continue;
+    const joinTable = joinTableOf(rel);
+    if (!joinTable) continue;
 
     snapshots.push({
       propertyKey: rel.propertyKey,
       relationType: "manyToMany",
       originalItems: new Set(arr),
       relatedEntity: rel.getRelatedEntity(),
-      joinTable: rel.joinTable,
+      joinTable,
     });
   }
 

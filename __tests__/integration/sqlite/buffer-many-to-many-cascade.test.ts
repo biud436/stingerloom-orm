@@ -389,6 +389,16 @@ describe("[Integration] SQLite: write buffer @ManyToMany cascade", () => {
     expect(await links()).toEqual(["p-a"]);
   });
 
+  it("reports a link another connection added first when one side alone declares the relation", async () => {
+    const tag = (await conn.em.save(Tag, make(Tag, { name: "a" }))) as any;
+    const buf = conn.em.buffer();
+    const post = await load(buf, "p");
+    await conn.em.attachRelation(Post, post.id, "tags", tag.id);
+    post.tags.push(tag);
+
+    await expect(buf.flush()).rejects.toMatchObject({ code: "ORM_UNIQUE_VIOLATION" });
+  });
+
   it("writes an edit to a loaded row of the collection as usual", async () => {
     const buf = conn.em.buffer();
     const post = make(Post, { name: "p", tags: [make(Tag, { name: "a" })] });
