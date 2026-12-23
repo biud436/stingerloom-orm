@@ -562,6 +562,9 @@ export class FlushExecutor {
    * row it matches, values the SET does not name. Those are read back for
    * the synced instances: an instance left on its old version would make
    * the buffer's next write of it fail its own version check.
+   *
+   * Only the columns the UPDATE wrote are re-baselined. Another one may hold
+   * a change the flush did not write, of an entity not marked dirty.
    */
   async syncTrackedAfterBulkUpdate(
     txEm: EntityManager,
@@ -581,27 +584,31 @@ export class FlushExecutor {
       }
       synced.push(tracked);
     }
-    await this.readBackManagedColumns(txEm, entry.entity, synced);
+    const written = new Set([
+      ...Object.keys(entry.set),
+      ...(await this.readBackManagedColumns(txEm, entry.entity, synced)),
+    ]);
     for (const tracked of synced) {
-      tracked.snapshot = this.strategy.snapshot(tracked.instance, tracked.columnNames);
+      const columns = tracked.columnNames.filter((col) => written.has(col));
+      tracked.snapshot = { ...tracked.snapshot, ...this.strategy.snapshot(tracked.instance, columns) };
     }
   }
 
   /**
    * Copies the `@Version` and `@UpdateTimestamp` values a criteria UPDATE
-   * wrote onto the tracked instances of the rows it matched.
+   * wrote onto the tracked instances of the rows it matched, and returns
+   * the names of those columns.
    */
   private async readBackManagedColumns(
     txEm: EntityManager,
     entityClass: ClazzType<any>,
     synced: readonly TrackedEntry[],
-  ): Promise<void> {
-    if (synced.length === 0) return;
+  ): Promise<string[]> {
     const managed = [
       this.idMap.getVersionColumn(entityClass),
       this.idMap.getUpdateTimestampColumn(entityClass),
     ].filter((col): col is string => col !== null);
-    if (managed.length === 0) return;
+    if (managed.length === 0) return managed;
     for (const tracked of synced) {
       const row = await txEm.findOne(entityClass, {
         where: this.idMap.buildPkWhere(tracked.instance, tracked.pkColumns) as any,
@@ -612,6 +619,7 @@ export class FlushExecutor {
         tracked.instance[col] = (row as EntityInstance)[col];
       }
     }
+    return managed;
   }
 
   /**
