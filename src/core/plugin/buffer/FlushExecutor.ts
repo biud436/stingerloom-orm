@@ -18,6 +18,7 @@ import {
 import { sameKeyValue } from "../../entity-manager/CompositeKey";
 import { InvalidQueryError } from "../../../errors/InvalidQueryError";
 import { CascadeProcessor } from "./CascadeProcessor";
+import { readLoadedRelationValue } from "./CollectionTracker";
 import { InheritanceResolver } from "../../InheritanceResolver";
 import type { EntityManager } from "../../EntityManager";
 
@@ -119,13 +120,16 @@ export class FlushExecutor {
    * Writes the foreign keys {@link syncForeignKeys} could not resolve: every
    * row the flush inserts has been written, so each target now has its key.
    * One save per row. A target that still has none was never written by the
-   * flush, and the flush fails instead of leaving the key unwritten.
+   * flush, and the flush fails instead of leaving the key unwritten. A target
+   * the relation no longer points at has no say.
    */
   async writePendingForeignKeys(txEm: EntityManager): Promise<void> {
     const pending = this.pendingForeignKeys;
     this.pendingForeignKeys = [];
     const rows = new Map<EntityInstance, ClazzType<any>>();
     for (const { entity, instance, field, target } of pending) {
+      // A cascade gave the row to another parent since, and wrote that key.
+      if (readLoadedRelationValue(instance, field.relation) !== target) continue;
       const key = this.idMap.referencedKeyOf(target, field);
       if (key === undefined || key === null) {
         const targetName = (field.getTarget() as ClazzType<any>).name;
