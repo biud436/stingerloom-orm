@@ -1082,8 +1082,9 @@ export class CascadeProcessor {
       if (!run.keyless.has(row)) run.keyless.set(row, run.keyless.size);
       return `row ${run.keyless.get(row)}`;
     };
+    const removed = this.idMap.removedInstances();
     for (const row of rows) {
-      if (row === null || row === undefined) continue;
+      if (row === null || row === undefined || removed.has(row)) continue;
       const key = this.linkKey(row, relatedEntity);
       const known = key !== undefined && key !== null;
       const link = linkIdentity(joinTable, identify(parentPk, instance), identify(key, row));

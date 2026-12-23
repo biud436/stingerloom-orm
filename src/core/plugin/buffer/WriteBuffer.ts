@@ -1087,7 +1087,7 @@ export class WriteBuffer {
   preview(): BufferPreviewEntry[] {
     const queued = new Set<any>(this.persistQueue.map((entry) => entry.instance));
     const run: PreviewRun = {
-      visited: new Set(), queued, entries: [], links: [],
+      visited: this.idMap.removedInstances(), queued, entries: [], links: [],
       linked: new Set(), unlinked: new Set(), keyless: new Map(),
     };
     const { entries, visited } = run;
@@ -1397,10 +1397,11 @@ export class WriteBuffer {
     const trackedAtStart = new Set<any>(preFlushTracking.map(({ instance }) => instance));
     this.cascade.beginFlush(persistsCopy.map((entry) => entry.instance));
     this.idMap.resetPointedRelations();
+    const removed = this.idMap.removedInstances();
 
     try {
       const flushFn = async (txEm: EntityManager) => {
-        const visited = new Set<any>();
+        const visited = new Set<any>(removed);
 
         // 1. Updates — dirty tracked entities (topological order)
         const sortedTracked = sortByIndex(
@@ -1548,7 +1549,8 @@ export class WriteBuffer {
         // Orphan removal stops tracking the rows it deletes: what their own
         // collections hold is not written then.
         const isGone = (instance: any): boolean =>
-          trackedAtStart.has(instance) && !this.trackedEntries.has(instance);
+          removed.has(instance) ||
+          (trackedAtStart.has(instance) && !this.trackedEntries.has(instance));
         for (const { entry, colSnap, diff } of pendingDiffs) {
           if (isGone(entry.instance)) continue;
           if (colSnap.relationType === "oneToMany") {
@@ -1578,18 +1580,18 @@ export class WriteBuffer {
         // row holding them: every insert has run, so each target has its key.
         await this.flushExec.writePendingForeignKeys(txEm);
 
-        // 5. Cascade delete — before parent delete, cascade-delete children
+        // 5. Cascade delete — before parent delete, cascade-delete children.
+        // They stay out of `deletesCopy`: a failed flush puts that back into
+        // the queue, and the parent's removal may then be cancelled.
+        const cascadeDeletes: DeleteEntry[] = [];
         if (this.options.cascade.remove) {
-          const cascadeDeletes: DeleteEntry[] = [];
           for (const del of deletesCopy) {
             await this.cascade.collectCascadeDeletes(txEm, del.entity, del.criteria, cascadeDeletes, new Set());
           }
-          // Add cascade deletes to the list (will be sorted below)
-          deletesCopy.push(...cascadeDeletes);
         }
 
         // 6. Deletes (reverse topological order — children first)
-        const sortedDeletes = sortByIndex([...deletesCopy], indexMap, true);
+        const sortedDeletes = sortByIndex([...deletesCopy, ...cascadeDeletes], indexMap, true);
         for (const del of sortedDeletes) {
           if (this.options.logging) this.log("flush: DELETE", { entity: del.entity.name, criteria: del.criteria });
           await this.flushExec.emitFlushEvent("preDelete", del.entity, undefined, undefined, del.criteria);
@@ -1675,6 +1677,10 @@ export class WriteBuffer {
           }
           for (const child of insertedByCascade) {
             this.idMap.stateMap.delete(child);
+          }
+          // The rows are back: a relation that holds one is written again.
+          for (const instance of removed) {
+            this.idMap.stateMap.delete(instance);
           }
           this.trackedEntries.clear();
           this.idMap.identityMap.clear();

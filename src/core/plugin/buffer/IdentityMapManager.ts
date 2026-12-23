@@ -184,6 +184,18 @@ export class IdentityMapManager {
   }
 
   /**
+   * The instances `remove()` took out and `persist()` did not bring back.
+   * No cascade writes one, although a collection may still hold it.
+   */
+  removedInstances(): Set<EntityInstance> {
+    const removed = new Set<EntityInstance>();
+    for (const [instance, state] of this.stateMap) {
+      if (state === EntityState.REMOVED) removed.add(instance);
+    }
+    return removed;
+  }
+
+  /**
    * Record an access to keep LRU order fresh.
    * Re-inserting into Map moves the key to the end (most-recently-used).
    */

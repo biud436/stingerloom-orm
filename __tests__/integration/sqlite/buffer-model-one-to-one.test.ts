@@ -361,7 +361,10 @@ describe("[Integration] SQLite: WriteBuffer model-based consistency over @OneToO
       // member then holds what it held before, so the avatar's side decides.
       const stated = statedMember(obj) !== undefined;
       const back = rows.avatar.get(obj.id)?.ref === h.obj.id;
-      if (rand() < 0.4 || (stated && back)) obj.member = h.obj;
+      if (rand() < 0.4 || (stated && back)) {
+        obj.member = h.obj;
+        detached.delete(obj);
+      }
     };
     const loadable = (): number[] =>
       [...rows.member.keys()].filter((id) => !handles.some((h) => h.obj.id === id));
