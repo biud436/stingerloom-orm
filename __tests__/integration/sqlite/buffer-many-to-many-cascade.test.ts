@@ -399,6 +399,19 @@ describe("[Integration] SQLite: write buffer @ManyToMany cascade", () => {
     await expect(buf.flush()).rejects.toMatchObject({ code: "ORM_UNIQUE_VIOLATION" });
   });
 
+  it("skips the links a collection has when an array is assigned to it unloaded", async () => {
+    const tags: any[] = [];
+    for (const name of ["a", "b", "c"]) tags.push(await conn.em.save(Tag, make(Tag, { name })));
+    const buf = conn.em.buffer();
+    const { id } = (await conn.em.save(Post, make(Post, { name: "p" }))) as any;
+    for (const tag of tags.slice(0, 2)) await conn.em.attachRelation(Post, id, "tags", tag.id);
+    const post: any = await buf.findOne(Post, { where: { id } } as any);
+    post.tags = [tags[1].id, tags[2].id];
+
+    expect(await buf.flush()).toEqual({ inserts: 1, updates: 0, deletes: 0 });
+    expect(await links()).toEqual(["p-a", "p-b", "p-c"]);
+  });
+
   it("writes an edit to a loaded row of the collection as usual", async () => {
     const buf = conn.em.buffer();
     const post = make(Post, { name: "p", tags: [make(Tag, { name: "a" })] });

@@ -113,6 +113,8 @@ post.comments = [myComment];  // proxy is replaced with your array
 // No DB query, no Promise
 ```
 
+The flush adds these rows to the ones the collection already has. See [Assigning to a collection that was not loaded](./write-buffer.md#assigning-to-a-collection-that-was-not-loaded).
+
 ### Serialization is safe — unloaded relations are skipped
 
 An unloaded lazy property is **non-enumerable**. `JSON.stringify`, object spread, `Object.keys`, logging, and test pretty-printers skip it entirely — no hidden query fires, and no dangling Promise is created:

@@ -113,6 +113,8 @@ post.comments = [myComment];  // proxy is replaced with your array
 // No DB query, no Promise
 ```
 
+flush는 이 컬렉션의 기존 행을 유지하고 할당한 행만 추가합니다. 자세한 내용은 [로드하지 않은 컬렉션에 할당](./write-buffer.md#로드하지-않은-컬렉션에-할당)을 참고하세요.
+
 ### 안전한 직렬화: 로드되지 않은 관계는 건너뜀
 
 로드되지 않은 지연 로딩 속성은 non-enumerable입니다. 그래서 `JSON.stringify`, 객체 스프레드, `Object.keys`, 로그 출력, 테스트 pretty-printer는 모두 그 속성을 건너뜁니다. 숨은 쿼리도 실행되지 않고 방치된 Promise도 생기지 않습니다.

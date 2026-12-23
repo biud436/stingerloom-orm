@@ -7,7 +7,8 @@
  * (`posts`, the inverse side; the application chooses their keys) hold each
  * other. Seeded random sequences load either of them, put new rows, tracked
  * rows, second instances and bare keys into a collection of either side or
- * of both, take them out again, rename, persist and remove rows, and flush.
+ * of both, take them out again, assign an array to a collection that was not
+ * loaded, rename, persist and remove rows, and flush.
  * A collection is not updated when the other side changes, so many of them
  * are out of date. After every flush the suite compares the tables with the
  * changes each collection made to what it held at the last flush, the counts
@@ -372,6 +373,7 @@ describe("[Integration] SQLite: WriteBuffer model-based consistency over both si
       else h.obj[name] = [...h.held!];
     };
     const loaded = (): Handle[] => live().filter((h) => h.held);
+    const unloaded = (): Handle[] => live().filter((h) => !h.held);
     const removable = (): Handle[] =>
       live().filter(
         (h) =>
@@ -443,6 +445,15 @@ describe("[Integration] SQLite: WriteBuffer model-based consistency over both si
           if (both) takeOut(back!, there);
         },
       })),
+      {
+        when: () => unloaded().length > 0,
+        run: () => {
+          const h = pick(unloaded());
+          h.held = Array.from({ length: Math.floor(rand() * 3) }, () => anItem(other(h.side)));
+          h.obj[HOLDS[h.side]] = [...h.held];
+          trace.push(`assign ${h.held.map(show).join(", ") || "nothing"} to the unloaded ${show(h.obj)}`);
+        },
+      },
       {
         when: () => true,
         run: () => {

@@ -16,7 +16,7 @@ import { BufferStrategy, SnapshotStrategy, deepEquals } from "./BufferStrategy";
 import { EntityState } from "./EntityUnitState";
 import { sortForInsert, sortForDelete, buildTopologicalIndexMap, sortByIndex } from "./DependencyGraph";
 import {
-  snapshotCollections, counterpartSnapshot, diffCollection, readLoadedRelationValue,
+  assignedCollections, snapshotCollections, counterpartSnapshot, diffCollection, readLoadedRelationValue,
   fkWriteKeysFromManyToOne,
 } from "./CollectionTracker";
 import { hasCascade } from "../../../types/CascadeType";
@@ -976,10 +976,7 @@ export class WriteBuffer {
       instance[col] = (fresh as any)[col];
     }
     entry.snapshot = this.strategy.snapshot(instance, entry.columnNames);
-
-    if (entry.collectionSnapshots) {
-      entry.collectionSnapshots = this.baselinesOf(instance, entry.entity);
-    }
+    entry.collectionSnapshots = this.baselinesOf(instance, entry.entity);
 
     // Cascade refresh to tracked related entities
     if (this.options.cascade.refresh) {
@@ -1270,10 +1267,8 @@ export class WriteBuffer {
       set.add(pk);
     };
     for (const entry of trackedList) {
-      if (!entry.collectionSnapshots) continue;
-      for (const colSnap of entry.collectionSnapshots) {
-        const diff = diffCollection(entry.instance, colSnap);
-        if (!diff) continue;
+      for (const diff of this.collectionDiffsOf(entry)) {
+        const colSnap = diff.snapshot;
         pendingDiffs.push({ entry, colSnap, diff });
         if (colSnap.relationType === "oneToMany") {
           for (const child of diff.added) addReparented(colSnap.relatedEntity, child);
@@ -1289,6 +1284,15 @@ export class WriteBuffer {
       }
     }
     return { reparented, pendingDiffs };
+  }
+
+  /** The changes to the collections of a tracked entity, one at a time. */
+  private *collectionDiffsOf(entry: TrackedEntry): Generator<CollectionDiff> {
+    for (const snapshot of entry.collectionSnapshots ?? []) {
+      const diff = diffCollection(entry.instance, snapshot);
+      if (diff) yield diff;
+    }
+    yield* assignedCollections(entry.instance, entry.entity, entry.collectionSnapshots);
   }
 
   /**
@@ -1696,9 +1700,7 @@ export class WriteBuffer {
         for (const entry of this.trackedEntries.values()) {
           entry.snapshot = this.strategy.snapshot(entry.instance, entry.columnNames);
           entry.explicitDirty = false;
-          if (entry.collectionSnapshots) {
-            entry.collectionSnapshots = this.baselinesOf(entry.instance, entry.entity);
-          }
+          entry.collectionSnapshots = this.baselinesOf(entry.instance, entry.entity);
         }
         // Persisted instances now have PKs — auto-track them
         for (const entry of persistsCopy) {
@@ -2180,11 +2182,7 @@ export class WriteBuffer {
         const diff = this.strategy.diff(view, entry.snapshot, entry.columnNames, entry.pkColumns);
         if (diff) return true;
       }
-      if (entry.collectionSnapshots) {
-        for (const colSnap of entry.collectionSnapshots) {
-          if (diffCollection(entry.instance, colSnap)) return true;
-        }
-      }
+      if (!this.collectionDiffsOf(entry).next().done) return true;
     }
     return false;
   }
