@@ -276,7 +276,7 @@ export class WriteBuffer {
     });
     this.idMap.identityMap.set(key, instance);
     this.idMap.stateMap.set(instance, EntityState.MANAGED);
-    this.idMap.evictIfNeeded();
+    this.idMap.evictIfNeeded((entry) => this.holdsRelationChange(entry));
 
     if (this.options.logging) this.log("track", { entity: entityClass.name, key });
 
@@ -2188,6 +2188,18 @@ export class WriteBuffer {
       }
     }
     return false;
+  }
+
+  /**
+   * Whether a relation of `entry` was changed in a way its columns do not
+   * show: rows put into or taken out of a collection, or a target that has
+   * no key yet.
+   */
+  private holdsRelationChange(entry: TrackedEntry): boolean {
+    return (
+      this.idMap.foreignKeyState(entry.instance, entry.entity).pending.length > 0 ||
+      !this.collectionDiffsOf(entry).next().done
+    );
   }
 
   /**
