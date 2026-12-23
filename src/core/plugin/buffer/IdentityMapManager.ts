@@ -198,9 +198,10 @@ export class IdentityMapManager {
 
   /**
    * Evict least-recently-used clean entries if the map exceeds maxSize.
-   * Dirty, NEW, and REMOVED entities are never evicted.
+   * Dirty, NEW, and REMOVED entities are never evicted. Neither is one
+   * whose relations `holdsRelationChange` reports as changed.
    */
-  evictIfNeeded(): void {
+  evictIfNeeded(holdsRelationChange?: (entry: TrackedEntry) => boolean): void {
     if (this._maxSize === undefined) return;
     if (this.identityMap.size <= this._maxSize) return;
 
@@ -211,7 +212,7 @@ export class IdentityMapManager {
     // Map iteration order = insertion order = oldest first (LRU candidates)
     for (const [key, instance] of this.identityMap) {
       if (evicted >= toEvict) break;
-      if (this.isEvictable(instance)) {
+      if (this.isEvictable(instance, holdsRelationChange)) {
         keysToDelete.push(key);
         evicted++;
       }
@@ -235,7 +236,10 @@ export class IdentityMapManager {
    * Check if an entity instance can be safely evicted.
    * Returns false for dirty, NEW, or REMOVED entities.
    */
-  private isEvictable(instance: EntityInstance): boolean {
+  private isEvictable(
+    instance: EntityInstance,
+    holdsRelationChange?: (entry: TrackedEntry) => boolean,
+  ): boolean {
     const state = this.stateMap.get(instance);
     if (state === EntityState.NEW || state === EntityState.REMOVED) return false;
 
@@ -244,10 +248,8 @@ export class IdentityMapManager {
       const entry = this.trackedEntries.get(instance);
       if (entry) {
         if (entry.explicitDirty) return false;
-        const current = this.snapshotStrategy.snapshot(instance, entry.columnNames);
-        for (const col of entry.columnNames) {
-          if (current[col] !== entry.snapshot[col]) return false;
-        }
+        if (this.diffTracked(entry) !== null) return false;
+        if (holdsRelationChange?.(entry)) return false;
       }
     }
 

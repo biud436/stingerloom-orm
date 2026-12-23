@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import "reflect-metadata";
 import { IdentityMapManager } from "../../src/core/plugin/buffer/IdentityMapManager";
+import { SnapshotStrategy } from "../../src/core/plugin/buffer/BufferStrategy";
 import { PluginContext } from "../../src/core/plugin/PluginContext";
 import { COLUMN_TOKEN } from "../../src/decorators/Column";
 import { ENTITY_TOKEN } from "../../src/decorators/Entity";
@@ -407,16 +408,8 @@ describe("IdentityMapManager", () => {
 
     it("should skip dirty entities during eviction", () => {
       mgr.setMaxSize(3);
-      const strategy = {
-        snapshot: (inst: any, cols: string[]) => {
-          const s: Record<string, any> = {};
-          for (const c of cols) s[c] = inst[c];
-          return s;
-        },
-        diff: () => null,
-      };
       const tracked = new Map<any, any>();
-      mgr.setTrackedEntries(tracked, strategy);
+      mgr.setTrackedEntries(tracked, new SnapshotStrategy());
 
       const users: User[] = [];
       for (let i = 1; i <= 6; i++) {
