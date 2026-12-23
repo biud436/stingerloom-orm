@@ -23,6 +23,7 @@ import {
 import {
   Entity,
   Column,
+  FlushMode,
   PrimaryColumn,
   PrimaryGeneratedColumn,
   ManyToMany,
@@ -453,14 +454,65 @@ describe("[Integration] SQLite: write buffer @ManyToMany cascade", () => {
     const loaded = await load(buf, "loaded");
     const tag = make(Tag, { id, name: "a" });
     loaded.tags.push(tag);
-    buf.persist(make(Post, { name: "new", tags: [tag, make(Tag, { name: "unsaved" })] }));
+    buf.persist(make(Post, { name: "new", tags: [tag] }));
 
-    const previewed = buf.preview().filter((e) => e.entity === "TagEntity");
     await buf.flush();
 
-    expect(previewed).toEqual([]);
     expect(await links()).toEqual(expected);
     expect(await names(tables.tag)).toEqual(["a"]);
+  });
+
+  it("refuses to link an unsaved row that nothing writes", async () => {
+    const buf = conn.em.buffer({ cascade: false, manyToManySync: true });
+    const post = await load(buf, "p");
+    const tag = make(Tag, { name: "unsaved" });
+    post.tags.push(tag);
+
+    await expect(buf.flush()).rejects.toMatchObject({
+      code: "ORM_INVALID_QUERY",
+      message: expect.stringContaining("PostEntity.tags holds a TagEntity that this flush does not write"),
+    });
+    const other = make(Tag, { name: "other" });
+    buf.persist(tag).persist(make(Post, { name: "new", tags: [other] }));
+    await expect(buf.flush()).rejects.toMatchObject({ code: "ORM_INVALID_QUERY" });
+    expect([await names(tables.post), await names(tables.tag)]).toEqual([["p"], []]);
+
+    // The flush was rolled back and kept its work: a retry does all of it.
+    buf.persist(other);
+    expect(await buf.flush()).toEqual({ inserts: 5, updates: 0, deletes: 0 });
+    expect(await links()).toEqual(["new-other", "p-unsaved"]);
+  });
+
+  it("fails on the join table for an unsaved row whose key the caller chose", async () => {
+    const buf = conn.em.buffer({ cascade: false, manyToManySync: true });
+    const post = make(Post, { name: "new", labels: [make(Label, { code: "x", name: "x" })] });
+    buf.persist(post);
+
+    await expect(buf.flush()).rejects.toMatchObject({ code: "ORM_FK_VIOLATION" });
+    expect(await names(tables.post)).toEqual([]);
+
+    buf.persist(post.labels[0]);
+    expect(await buf.flush()).toEqual({ inserts: 3, updates: 0, deletes: 0 });
+  });
+
+  it("leaves an unsaved row to the caller in an automatic flush", async () => {
+    const buf = conn.em.buffer({ cascade: false, manyToManySync: true, flushMode: FlushMode.AUTO });
+    const post = await load(buf, "p");
+    const tag = make(Tag, { name: "a" });
+    post.tags.push(tag);
+
+    expect(await buf.find(Label)).toEqual([]);
+    buf.persist(tag);
+    expect((await buf.find(Tag)).length).toBe(1);
+    expect(await links()).toEqual(["p-a"]);
+  });
+
+  it("ignores an unsaved row in a buffer that does not sync the links", async () => {
+    const buf = conn.em.buffer({ cascade: false });
+    buf.persist(make(Post, { name: "new", tags: [make(Tag, { name: "unsaved" })] }));
+
+    expect(await buf.flush()).toEqual({ inserts: 1, updates: 0, deletes: 0 });
+    expect(await names(tables.tag)).toEqual([]);
   });
 
   it("previews the new rows and the links of new and loaded entities", async () => {

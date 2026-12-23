@@ -151,5 +151,21 @@ describe.each(getTestDrivers())(
       const found: any = await conn.em.findOne(Tag, { where: { id: tag.id }, relations: ["pages"] } as any);
       expect(found.pages.map((p: any) => p.name).sort()).toEqual(["added", "kept"]);
     });
+
+    it.each([
+      ["without a key", "tags", "ORM_INVALID_QUERY", () => make(Tag, { name: "unsaved" })],
+      ["with a chosen key", "labels", "ORM_FK_VIOLATION", () => make(Label, { code: "unsaved", name: "unsaved" })],
+    ])("rolls back over an unsaved row %s that nothing inserts", async (_which, relation, code, unsaved) => {
+      const slug = `u-${relation}`;
+      const buf = conn.em.buffer({ cascade: false, manyToManySync: true });
+      const page = make(Page, { slug, name: "page", [relation]: [unsaved()] });
+      buf.persist(page);
+
+      await expect(buf.flush()).rejects.toMatchObject({ code });
+      expect(await conn.em.findOne(Page, { where: { slug } } as any)).toBeNull();
+
+      buf.persist(page[relation][0]);
+      expect(await buf.flush()).toEqual({ inserts: 3, updates: 0, deletes: 0 });
+    });
   },
 );

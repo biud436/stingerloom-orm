@@ -2182,7 +2182,10 @@ export class WriteBuffer {
         const diff = this.strategy.diff(view, entry.snapshot, entry.columnNames, entry.pkColumns);
         if (diff) return true;
       }
-      if (!this.collectionDiffsOf(entry).next().done) return true;
+      // As for a target without its key: the caller may still persist() a new row.
+      for (const diff of this.collectionDiffsOf(entry)) {
+        if (anyUnkeyedTarget || this.cascade.canWrite(diff)) return true;
+      }
     }
     return false;
   }
