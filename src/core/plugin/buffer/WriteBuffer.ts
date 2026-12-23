@@ -1698,6 +1698,9 @@ export class WriteBuffer {
       if (this.options.retainAfterFlush) {
         // Re-snapshot tracked entities + clear explicit dirty flags
         for (const entry of this.trackedEntries.values()) {
+          // The flush did not look at an entity that was not marked dirty:
+          // its changes stay, for the flush after markDirty().
+          if (!this.shouldDirtyCheck(entry)) continue;
           entry.snapshot = this.strategy.snapshot(entry.instance, entry.columnNames);
           entry.explicitDirty = false;
           entry.collectionSnapshots = this.baselinesOf(entry.instance, entry.entity);
@@ -2166,22 +2169,19 @@ export class WriteBuffer {
     if (this.hasQueuedWork()) return true;
     // Single loop: check both column diffs and collection diffs per entry
     for (const entry of this.trackedEntries.values()) {
-      if (entry.readOnly) continue;
-      if (this.shouldDirtyCheck(entry)) {
-        const { view, pending } = this.idMap.foreignKeyState(entry.instance, entry.entity);
-        // A target without its key yet is a row to insert when the relation
-        // cascades. An auto-flush leaves any other one alone: the caller may
-        // still persist() it.
-        if (
-          pending.some(
-            ({ field }) => anyUnkeyedTarget || this.cascade.savesTargetOf(entry.entity, field.relation),
-          )
-        ) {
-          return true;
-        }
-        const diff = this.strategy.diff(view, entry.snapshot, entry.columnNames, entry.pkColumns);
-        if (diff) return true;
+      if (entry.readOnly || !this.shouldDirtyCheck(entry)) continue;
+      const { view, pending } = this.idMap.foreignKeyState(entry.instance, entry.entity);
+      // A target without its key yet is a row to insert when the relation
+      // cascades. An auto-flush leaves any other one alone: the caller may
+      // still persist() it.
+      if (
+        pending.some(
+          ({ field }) => anyUnkeyedTarget || this.cascade.savesTargetOf(entry.entity, field.relation),
+        )
+      ) {
+        return true;
       }
+      if (this.strategy.diff(view, entry.snapshot, entry.columnNames, entry.pkColumns)) return true;
       // As for a target without its key: the caller may still persist() a new row.
       for (const diff of this.collectionDiffsOf(entry)) {
         if (anyUnkeyedTarget || this.cascade.canWrite(diff)) return true;
