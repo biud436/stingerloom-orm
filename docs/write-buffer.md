@@ -538,7 +538,7 @@ The buffer recursively collects all cascade targets (including grandchildren) be
 |----------|--------|--------|--------|----------------|
 | `@OneToMany` | New children auto-inserted | Dirty children auto-updated | Recursive delete | If enabled |
 | `@OneToOne` | New related row auto-inserted, from either side | Dirty related row auto-updated, from either side | Related row deleted, from either side | — |
-| `@ManyToMany` | New rows auto-inserted, links added, from the owning side only | — | — | Links removed |
+| `@ManyToMany` | New rows auto-inserted, links added, from either side | — | — | Links removed, from either side |
 
 A child that orphan removal deletes, or a row that a removal cascades to, leaves the buffer too. It is no longer tracked, and a PK `findOne` of its row returns `null`.
 
@@ -574,7 +574,7 @@ await buf.flush();
 
 Assigning `null` or another row to the inverse side leaves the join column of the previous row as it is. To clear it, set the relation on that row's own side: `avatar.owner = null`. The join column has a unique index by default, so assigning another row without clearing the previous one fails the flush with `ORM_UNIQUE_VIOLATION`.
 
-A `@ManyToMany` is written from its owning side only, the one that declares `joinTable`, whether or not the relation sets `cascade`. The flush inserts each new row in the collection, cascades that row's own relations, and then writes the links (the join-table rows). A row that already exists is linked, and the cascade does not update it; a change to a tracked row is written as usual. A bare key is linked too. Adding a row to the collection of a loaded entity is enough, even when the entity has no other change:
+A `@ManyToMany` is written from either side, whether or not the relation sets `cascade`. The flush inserts each new row in the collection, cascades that row's own relations, and then writes the links (the join-table rows). A row that already exists is linked, and the cascade does not update it; a change to a tracked row is written as usual. A bare key is linked too. Adding a row to the collection of a loaded entity is enough, even when the entity has no other change:
 
 ```typescript
 const post = await buf.findOne(Post, { where: { id: 42 }, relations: ["tags"] });
@@ -585,6 +585,8 @@ await buf.flush();
 // INSERT INTO "post_tags" ("post_id", "tag_id") VALUES (42, <new id>)
 // INSERT INTO "post_tags" ("post_id", "tag_id") VALUES (42, 7)
 ```
+
+Changing one side is enough: `tag.posts.push(post)` writes the same link as `post.tags.push(tag)`, and a link that both sides state is written once. The flush does not update a collection already loaded on the other side. If you take a post out of `tag.posts`, its link is removed even though a loaded `post.tags` still shows the tag.
 
 Links are compared by key, so replacing a row with another instance of the same row changes nothing. When `persist()` updates a row that already exists, because you chose its key, the flush adds the links that are missing and removes none, as `save()` does.
 

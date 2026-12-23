@@ -241,9 +241,9 @@ export interface BufferPluginOptions {
    */
   orphanRemoval?: boolean;
   /**
-   * When true (and cascade is true), M2M pivot table rows
-   * are automatically inserted/deleted when the owning-side array changes.
-   * @default true when cascade is true
+   * When true, the join-table rows of a @ManyToMany are inserted and deleted
+   * on flush when the array on either side of the relation changes.
+   * @default the same as `cascade.persist`
    */
   manyToManySync?: boolean;
   /**

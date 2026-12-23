@@ -1089,7 +1089,10 @@ export class WriteBuffer {
    */
   preview(): BufferPreviewEntry[] {
     const queued = new Set<any>(this.persistQueue.map((entry) => entry.instance));
-    const run: PreviewRun = { visited: new Set(), queued, entries: [], links: [] };
+    const run: PreviewRun = {
+      visited: new Set(), queued, entries: [], links: [],
+      linked: new Set(), unlinked: new Set(), keyless: new Map(),
+    };
     const { entries, visited } = run;
     const indexMap = buildTopologicalIndexMap(this.ctx.getEntities());
 
@@ -1387,6 +1390,7 @@ export class WriteBuffer {
     // of tracking. The rollback undoes the rows, so both have to go back
     // too, or the retry finds the entry clean and drops the change.
     const preFlushTracking = this.capturePreFlushTracking();
+    const trackedAtStart = new Set<any>(preFlushTracking.map(({ instance }) => instance));
     this.cascade.beginFlush(persistsCopy.map((entry) => entry.instance));
     this.idMap.resetPointedRelations();
 
@@ -1539,9 +1543,8 @@ export class WriteBuffer {
         const { reparented, pendingDiffs } = this.collectCollectionDiffs(sortedTracked, persistsCopy);
         // Orphan removal stops tracking the rows it deletes: what their own
         // collections hold is not written then.
-        const holders = new Set<any>(pendingDiffs.map(({ entry }) => entry.instance));
         const isGone = (instance: any): boolean =>
-          holders.has(instance) && !this.trackedEntries.has(instance);
+          trackedAtStart.has(instance) && !this.trackedEntries.has(instance);
         for (const { entry, colSnap, diff } of pendingDiffs) {
           if (isGone(entry.instance)) continue;
           if (colSnap.relationType === "oneToMany") {

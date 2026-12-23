@@ -4,10 +4,12 @@
  * row by row and in multi-row statements: the new rows of a collection are
  * inserted before the join-table rows that reference them, whether the
  * database or the application makes their keys, and a link that is already
- * there is left alone when `persist()` updates an existing row.
+ * there is left alone when `persist()` updates an existing row or when the
+ * other side of the relation wrote it first.
  *
  * The behavior itself is covered by
- * __tests__/integration/sqlite/buffer-many-to-many-cascade.test.ts
+ * __tests__/integration/sqlite/buffer-many-to-many-cascade.test.ts and
+ * __tests__/integration/sqlite/buffer-many-to-many-inverse.test.ts
  */
 import "reflect-metadata";
 import { Entity, Column, ManyToMany, PrimaryColumn, PrimaryGeneratedColumn } from "../../src";
@@ -57,6 +59,8 @@ describe.each(getTestDrivers())(
           class M2MTag {
             @PrimaryGeneratedColumn() id!: number;
             @Column({ type: "varchar", length: 40 }) name!: string;
+            @ManyToMany(() => M2MPage, { mappedBy: "tags" })
+            pages!: any[];
           }
 
           @Entity({ name: tables.label })
@@ -131,6 +135,21 @@ describe.each(getTestDrivers())(
       );
       expect(await again.flush()).toEqual({ inserts: 1, updates: 1, deletes: 0 });
       expect(await read()).toEqual([["one again", "queued,shared", "x"], ["two", "late,shared", "x,y"]]);
+    });
+
+    it("links and unlinks from the inverse side, and skips a link the other side wrote", async () => {
+      const buf = conn.em.buffer();
+      const kept = make(Page, { slug: "i1", name: "kept", tags: [] });
+      const tag = make(Tag, { name: "inverse", pages: [kept, make(Page, { slug: "i2", name: "dropped" })] });
+      buf.persist(tag).persist(kept);
+      expect(await buf.flush()).toEqual({ inserts: 5, updates: 0, deletes: 0 });
+
+      tag.pages = [kept, make(Page, { slug: "i3", name: "added" })];
+      kept.tags.push(tag);
+
+      expect(await buf.flush()).toEqual({ inserts: 2, updates: 0, deletes: 1 });
+      const found: any = await conn.em.findOne(Tag, { where: { id: tag.id }, relations: ["pages"] } as any);
+      expect(found.pages.map((p: any) => p.name).sort()).toEqual(["added", "kept"]);
     });
   },
 );

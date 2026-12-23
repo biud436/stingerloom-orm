@@ -2,7 +2,7 @@
 import { ClazzType } from "../../../utils";
 import { ONE_TO_MANY_TOKEN, OneToManyMetadata } from "../../../decorators/OneToMany";
 import { ONE_TO_ONE_TOKEN } from "../../../decorators/OneToOne";
-import { MANY_TO_MANY_TOKEN } from "../../../decorators/ManyToMany";
+import { MANY_TO_MANY_TOKEN, JoinTableOption, ManyToManyMetadata } from "../../../decorators/ManyToMany";
 import { MANY_TO_ONE_TOKEN } from "../../../decorators/ManyToOne";
 import { hasCascade } from "../../../types/CascadeType";
 import { OrmError } from "../../../errors/OrmError";
@@ -17,8 +17,9 @@ import {
   ResolvedBufferOptions,
   buildSavePreviewEntry,
 } from "./BufferPreview";
-import { CollectionDiff, CollectionSnapshot, CounterpartRelation } from "./CollectionTracker";
+import { CollectionDiff, CounterpartRelation } from "./CollectionTracker";
 import {
+  joinTableOf,
   resolveFkColumn,
   resolveFkWriteKeys,
   assignFkValue,
@@ -121,13 +122,19 @@ interface CascadeChildKey {
  */
 type LinkMode = "none" | "all" | "missing";
 
-type JoinTableNames = NonNullable<CollectionSnapshot["joinTable"]>;
+/** A `@ManyToMany` collection, on either side of the relation. */
+interface LinkedCollection {
+  propertyKey: string;
+  /** The join table, as this side sees it. */
+  joinTable: JoinTableOption;
+  relatedEntity: ClazzType<any>;
+}
 
 /** The rows to link to `instance` once every row of the flush is inserted. */
 interface PendingLinks {
   entity: ClazzType<any>;
   instance: EntityInstance;
-  relatedEntity: ClazzType<any>;
+  collection: LinkedCollection;
   /** The rows, or their bare keys. */
   rows: any[];
   /** Whether some of the links may be there already. */
@@ -142,6 +149,24 @@ export interface PreviewRun {
   entries: BufferPreviewEntry[];
   /** The join-table INSERTs, which a flush writes after every other insert. */
   links: BufferPreviewEntry[];
+  /** The links listed so far, by {@link linkIdentity}: both sides may name one. */
+  linked: Set<string>;
+  unlinked: Set<string>;
+  /** A number for each row without a key, to name its links by. */
+  keyless: Map<EntityInstance, number>;
+}
+
+/**
+ * What tells a row of `joinTable` apart from the others, given the rendered
+ * key of the side that `joinTable` describes and that of the related row.
+ * It is the same from either side of the relation.
+ */
+function linkIdentity(joinTable: JoinTableOption, key: string, relatedKey: string): string {
+  const columns = [
+    [joinTable.joinColumn, key],
+    [joinTable.inverseJoinColumn, relatedKey],
+  ].sort(([a], [b]) => (a < b ? -1 : 1));
+  return JSON.stringify([joinTable.name, columns]);
 }
 
 /** The link mode for a row a cascade has just saved. */
@@ -631,12 +656,10 @@ export class CascadeProcessor {
     result: BufferFlushResult,
     links: LinkMode = "none",
   ): Promise<void> {
+    const collections = this.linkedCollections(entityClass, instance);
     if (links !== "none") {
-      for (const rel of this.linkedCollections(entityClass)) {
-        const rows = readLoadedRelationValue(instance, rel.propertyKey);
-        if (Array.isArray(rows)) {
-          this.deferLinks(entityClass, instance, rel.propertyKey, rel.getRelatedEntity(), rows, links === "missing");
-        }
+      for (const { rows, ...collection } of collections) {
+        this.deferLinks(entityClass, instance, collection, rows, links === "missing");
       }
     }
     if (!this.options.cascade.persist) return;
@@ -687,21 +710,41 @@ export class CascadeProcessor {
       await this.saveCounterpart(txEm, instance, rel, related, visited, result);
     }
 
-    // @ManyToMany cascade, owning side
-    for (const rel of this.linkedCollections(entityClass)) {
-      const rows = readLoadedRelationValue(instance, rel.propertyKey);
-      if (Array.isArray(rows)) {
-        await this.insertNewRows(txEm, rel.getRelatedEntity(), rows, visited, result);
-      }
+    // @ManyToMany cascade
+    for (const { relatedEntity, rows } of collections) {
+      await this.insertNewRows(txEm, relatedEntity, rows, visited, result);
     }
   }
 
-  /** The `@ManyToMany` relations of `entityClass` a flush writes the links of: its owning sides. */
+  /** The loaded `@ManyToMany` collections of `instance`, on either side of the relation. */
   private linkedCollections(
     entityClass: ClazzType<any>,
-  ): Array<{ propertyKey: string; joinTable: JoinTableNames; getRelatedEntity: () => ClazzType<any> }> {
-    const relations: any[] = Reflect.getMetadata(MANY_TO_MANY_TOKEN, entityClass) ?? [];
-    return relations.filter((rel) => rel.joinTable && !rel.mappedBy);
+    instance: EntityInstance,
+  ): Array<LinkedCollection & { rows: any[] }> {
+    const relations: ManyToManyMetadata<any>[] =
+      Reflect.getMetadata(MANY_TO_MANY_TOKEN, entityClass) ?? [];
+    const collections: Array<LinkedCollection & { rows: any[] }> = [];
+    for (const rel of relations) {
+      const rows = readLoadedRelationValue(instance, rel.propertyKey);
+      const joinTable = Array.isArray(rows) ? joinTableOf(rel) : undefined;
+      if (!joinTable) continue;
+      collections.push({ propertyKey: rel.propertyKey, joinTable, relatedEntity: rel.getRelatedEntity(), rows });
+    }
+    return collections;
+  }
+
+  /**
+   * Whether a collection of `relatedEntity` shows the links of `joinTable`
+   * too. A link may then be there already although a collection of this side
+   * was loaded without it: it was written from the other side.
+   */
+  private isLinkedFromBothSides({ relatedEntity, joinTable }: LinkedCollection): boolean {
+    const relations: ManyToManyMetadata<any>[] =
+      Reflect.getMetadata(MANY_TO_MANY_TOKEN, relatedEntity) ?? [];
+    return relations.some((rel) => {
+      const other = joinTableOf(rel);
+      return other?.name === joinTable.name && other.joinColumn === joinTable.inverseJoinColumn;
+    });
   }
 
   /**
@@ -754,38 +797,43 @@ export class CascadeProcessor {
   private deferLinks(
     entity: ClazzType<any>,
     instance: EntityInstance,
-    relation: string,
-    relatedEntity: ClazzType<any>,
+    collection: LinkedCollection,
     rows: readonly any[],
     ignoreExisting: boolean,
   ): void {
     if (!this.options.manyToManySync || rows.length === 0) return;
     const owed = this.pendingLinks.get(instance) ?? new Map<string, PendingLinks>();
     this.pendingLinks.set(instance, owed);
-    if (owed.has(relation)) return;
-    owed.set(relation, { entity, instance, relatedEntity, rows: [...rows], ignoreExisting });
+    if (owed.has(collection.propertyKey)) return;
+    owed.set(collection.propertyKey, { entity, instance, collection, rows: [...rows], ignoreExisting });
   }
 
   /**
-   * Writes the links the flush owes, each once, except those of a row that
-   * `isGone`. Every insert has run.
+   * Writes the links the flush owes, each once although both of its sides
+   * may state it, except those of a row that `isGone`. Every insert has run.
    */
   async writePendingLinks(
     txEm: EntityManager,
     result: BufferFlushResult,
     isGone: (instance: EntityInstance) => boolean,
   ): Promise<void> {
+    const written = new Set<string>();
     for (const [parent, owed] of this.pendingLinks) {
       if (isGone(parent)) continue;
-      for (const [relation, { entity, instance, relatedEntity, rows, ignoreExisting }] of owed) {
+      for (const { entity, instance, collection, rows, ignoreExisting } of owed.values()) {
+        const { propertyKey, joinTable, relatedEntity } = collection;
         const parentPk = this.idMap.getParentPkValue(instance, entity);
         if (parentPk == null) continue;
-        for (const key of this.linkKeys(rows, relatedEntity).values()) {
+        const kept = rows.filter((row) => !isGone(row));
+        for (const [rendered, key] of this.linkKeys(kept, relatedEntity)) {
+          const link = linkIdentity(joinTable, renderKeyValue(parentPk), rendered);
+          if (written.has(link)) continue;
+          written.add(link);
           // Under a tenant attachRelation() refuses a row the active tenant
           // cannot see, as it does for a direct call. The refusal names
           // flush(), the call the application made.
           const linked = await runAtCallSite("flush()", () =>
-            txEm.attachRelation(entity, parentPk, relation as never, key, { ignoreExisting }),
+            txEm.attachRelation(entity, parentPk, propertyKey as never, key, { ignoreExisting }),
           );
           result.inserts += ignoreExisting ? linked.affected : 1;
         }
@@ -939,7 +987,8 @@ export class CascadeProcessor {
     if (!this.options.manyToManySync || !joinTable) return;
 
     const { added, removed } = this.linkChanges(diff);
-    this.deferLinks(entity, instance, propertyKey, relatedEntity, added, false);
+    const collection = { propertyKey, joinTable, relatedEntity };
+    this.deferLinks(entity, instance, collection, added, this.isLinkedFromBothSides(collection));
     const parentPk = this.idMap.getParentPkValue(instance, entity);
     for (const key of removed) {
       // A row the active tenant cannot see is left alone, as detachRelation() does.
@@ -959,6 +1008,9 @@ export class CascadeProcessor {
     this.previewLinks(entity, instance, relatedEntity, joinTable, added, run);
     const parentPk = this.idMap.getParentPkValue(instance, entity);
     for (const key of removed) {
+      const link = linkIdentity(joinTable, renderKeyValue(parentPk), renderKeyValue(key));
+      if (run.unlinked.has(link)) continue;
+      run.unlinked.add(link);
       run.entries.push({
         action: "delete",
         entity: joinTable.name,
@@ -982,24 +1034,32 @@ export class CascadeProcessor {
     }
   }
 
-  /** Lists one join-table INSERT for each of `rows`, with the keys already known. */
+  /**
+   * Lists one join-table INSERT for each of `rows`, with the keys already
+   * known. A link its other side listed is not listed again.
+   */
   private previewLinks(
     entity: ClazzType<any>,
     instance: EntityInstance,
     relatedEntity: ClazzType<any>,
-    joinTable: JoinTableNames,
+    joinTable: JoinTableOption,
     rows: readonly any[],
     run: PreviewRun,
   ): void {
     if (this.idMap.getColumnInfo(relatedEntity).pkColumns.length !== 1) return;
     const parentPk = this.idMap.getParentPkValue(instance, entity);
-    const listed = new Set<unknown>();
+    const identify = (key: unknown, row: EntityInstance): string => {
+      if (key !== undefined && key !== null) return renderKeyValue(key);
+      if (!run.keyless.has(row)) run.keyless.set(row, run.keyless.size);
+      return `row ${run.keyless.get(row)}`;
+    };
     for (const row of rows) {
+      if (row === null || row === undefined) continue;
       const key = this.linkKey(row, relatedEntity);
       const known = key !== undefined && key !== null;
-      const identity = known ? renderKeyValue(key) : row;
-      if (identity === null || identity === undefined || listed.has(identity)) continue;
-      listed.add(identity);
+      const link = linkIdentity(joinTable, identify(parentPk, instance), identify(key, row));
+      if (run.linked.has(link)) continue;
+      run.linked.add(link);
       const data: ColumnValueMap = {};
       if (parentPk != null) data[joinTable.joinColumn] = parentPk;
       if (known) data[joinTable.inverseJoinColumn] = key;
@@ -1099,12 +1159,10 @@ export class CascadeProcessor {
     instance: EntityInstance,
     run: PreviewRun,
   ): void {
-    const collections = this.linkedCollections(entityClass)
-      .map((rel) => ({ rel, rows: readLoadedRelationValue(instance, rel.propertyKey) }))
-      .filter(({ rows }) => Array.isArray(rows));
+    const collections = this.linkedCollections(entityClass, instance);
     if (this.options.manyToManySync) {
-      for (const { rel, rows } of collections) {
-        this.previewLinks(entityClass, instance, rel.getRelatedEntity(), rel.joinTable, rows, run);
+      for (const { relatedEntity, joinTable, rows } of collections) {
+        this.previewLinks(entityClass, instance, relatedEntity, joinTable, rows, run);
       }
     }
     if (!this.options.cascade.persist) return;
@@ -1136,7 +1194,7 @@ export class CascadeProcessor {
       this.previewSave(rel.relatedEntity, related, key, run);
     }
 
-    for (const { rel, rows } of collections) this.previewNewRows(rel.getRelatedEntity(), rows, run);
+    for (const { relatedEntity, rows } of collections) this.previewNewRows(relatedEntity, rows, run);
   }
 
   /**
@@ -1342,7 +1400,7 @@ export class CascadeProcessor {
   /**
    * Invoke `cb` for every related instance reachable through LOADED relation
    * values — the same relations the cascade write paths mutate (O2M, O2O,
-   * M2M owning side). Unlike {@link propagateToRelations}, unloaded lazy
+   * M2M, from both sides). Unlike {@link propagateToRelations}, unloaded lazy
    * proxies and in-flight loads are skipped and never triggered, so this is
    * safe to run outside a query context. Used to widen the pre-flush rollback
    * snapshot to cascade-reachable children.
@@ -1369,14 +1427,9 @@ export class CascadeProcessor {
       if (related !== undefined && !Array.isArray(related)) cb(related);
     }
 
-    const m2mMeta: any[] =
-      Reflect.getMetadata(MANY_TO_MANY_TOKEN, entityClass) ?? [];
-    for (const rel of m2mMeta) {
-      if (rel.mappedBy || !rel.joinTable) continue;
-      const children = readLoadedRelationValue(instance, rel.propertyKey);
-      if (!Array.isArray(children)) continue;
-      for (const child of children) {
-        if (child !== null && typeof child === "object") cb(child);
+    for (const { rows } of this.linkedCollections(entityClass, instance)) {
+      for (const row of rows) {
+        if (row !== null && typeof row === "object") cb(row);
       }
     }
   }

@@ -166,11 +166,15 @@ describe("CollectionTracker", () => {
       });
     });
 
-    it("should skip inverse ManyToMany (has mappedBy, no joinTable)", () => {
+    it("should capture an inverse ManyToMany with the join columns swapped", () => {
       const tag = Object.assign(new Tag(), { id: 1, label: "ts", posts: [{ id: 1 }] });
-      const snapshots = snapshotCollections(tag, Tag);
-      // Tag's M2M has mappedBy — should be skipped
-      expect(snapshots.filter(s => s.relationType === "manyToMany")).toHaveLength(0);
+      const [snapshot] = snapshotCollections(tag, Tag);
+      expect(snapshot.relatedEntity).toBe(Post);
+      expect(snapshot.joinTable).toEqual({
+        name: "post_tags",
+        joinColumn: "tag_id",
+        inverseJoinColumn: "post_id",
+      });
     });
 
     it("should skip non-array relation properties", () => {
