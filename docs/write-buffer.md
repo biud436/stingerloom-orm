@@ -590,6 +590,8 @@ Changing one side is enough: `tag.posts.push(post)` writes the same link as `pos
 
 Links are compared by key, so replacing a row with another instance of the same row changes nothing. When `persist()` updates a row that already exists, because you chose its key, the flush adds the links that are missing and removes none, as `save()` does.
 
+With `cascade: false` and `manyToManySync: true`, the flush writes the links of a `@ManyToMany` collection but does not insert its new rows for you: `persist()` them, or save them first. Otherwise `flush()` fails and rolls back. It throws an `InvalidQueryError` when the row has no key yet, and a `ForeignKeyViolationError` from the join table when you chose its key.
+
 ### Assigning to a collection that was not loaded
 
 When you assign an array to a `@OneToMany` or `@ManyToMany` that was never loaded, the flush adds its rows to the relation, as `save()` does. The buffer has no record of the rows the relation already holds, so it keeps them, even with `orphanRemoval`. A `@OneToMany` needs `cascade: ["insert"]`; without it, the flush ignores the array.

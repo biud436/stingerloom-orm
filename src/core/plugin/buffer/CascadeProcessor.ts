@@ -7,6 +7,7 @@ import { MANY_TO_ONE_TOKEN } from "../../../decorators/ManyToOne";
 import { hasCascade } from "../../../types/CascadeType";
 import { OrmError } from "../../../errors/OrmError";
 import { OrmErrorCode } from "../../../errors/OrmErrorCode";
+import { InvalidQueryError } from "../../../errors/InvalidQueryError";
 import { PluginContext } from "../PluginContext";
 import { runAtCallSite } from "../../entity-manager/call-site";
 import { TrackedEntry, DeleteEntry } from "./BufferEntry";
@@ -810,7 +811,9 @@ export class CascadeProcessor {
 
   /**
    * Writes the links the flush owes, each once although both of its sides
-   * may state it, except those of a row that `isGone`. Every insert has run.
+   * may state it, except those of a row that `isGone`. Every insert has run,
+   * so a row still without a key is one the flush does not write: it is
+   * refused, as a relation set to such a row is.
    */
   async writePendingLinks(
     txEm: EntityManager,
@@ -825,6 +828,14 @@ export class CascadeProcessor {
         const parentPk = this.idMap.getParentPkValue(instance, entity);
         if (parentPk == null) continue;
         const kept = rows.filter((row) => !isGone(row));
+        if (kept.some((row) => this.isUnsaved(row, relatedEntity))) {
+          const related = relatedEntity.name;
+          throw new InvalidQueryError(
+            `${entity.name}.${propertyKey} holds a ${related} that this flush does not write ` +
+              `(it has no key), so it cannot be linked; the flush was rolled back.`,
+            `persist() the ${related} in the same buffer, or save it first.`,
+          );
+        }
         for (const [rendered, key] of this.linkKeys(kept, relatedEntity)) {
           const link = linkIdentity(joinTable, renderKeyValue(parentPk), rendered);
           if (written.has(link)) continue;
@@ -852,6 +863,23 @@ export class CascadeProcessor {
       if (key !== undefined && key !== null) keys.set(renderKeyValue(key), key);
     }
     return keys;
+  }
+
+  /** Whether `row` is an instance, not a bare key, that has no key. */
+  private isUnsaved(row: any, relatedEntity: ClazzType<any>): boolean {
+    if (row === null || typeof row !== "object") return false;
+    const key = this.linkKey(row, relatedEntity);
+    return key === undefined || key === null;
+  }
+
+  /**
+   * Whether a flush can write `diff` with nothing more queued. It cannot
+   * when all the diff does is add unsaved rows to a `@ManyToMany` in a
+   * buffer that does not cascade.
+   */
+  canWrite({ added, removed, snapshot }: CollectionDiff): boolean {
+    if (snapshot.relationType !== "manyToMany" || this.options.cascade.persist) return true;
+    return removed.length > 0 || !added.every((row) => this.isUnsaved(row, snapshot.relatedEntity));
   }
 
   private linkKey(row: any, relatedEntity: ClazzType<any>): unknown {

@@ -602,6 +602,8 @@ await buf.flush();
 
 연결은 키로 비교합니다. 그래서 컬렉션의 행을 키가 같은 다른 인스턴스로 교체해도 연결은 그대로입니다. 키를 직접 지정해 `persist()`한 엔티티의 행이 이미 있으면 flush는 그 행을 갱신합니다. 이때 `save()`처럼 아직 연결되지 않은 행만 연결하고 기존 연결은 그대로 둡니다.
 
+`cascade: false`와 `manyToManySync: true`를 함께 설정하면 flush는 `@ManyToMany` 컬렉션의 연결만 기록합니다. 컬렉션의 새 행은 cascade로 삽입하지 않습니다. 그래서 새 행은 직접 `persist()`하거나 먼저 저장해야 합니다. 그러지 않으면 `flush()`는 실패하고 롤백합니다. 행에 아직 키가 없으면 `InvalidQueryError`를 던집니다. 키를 직접 지정한 행이면 조인 테이블의 외래 키 때문에 `ForeignKeyViolationError`를 던집니다.
+
 ### 로드하지 않은 컬렉션에 할당
 
 로드한 적이 없는 `@OneToMany`나 `@ManyToMany`에 배열을 할당하면 flush는 배열의 행을 관계에 추가합니다. `save()`와 같은 동작입니다. 이 관계에 이미 어떤 행이 있는지는 버퍼에 기록되어 있지 않습니다. 그래서 `orphanRemoval`을 켜도 기존 행은 그대로 남습니다. `@OneToMany`에는 `cascade: ["insert"]`가 필요합니다. 이 설정이 없으면 flush는 할당한 배열을 무시합니다.
