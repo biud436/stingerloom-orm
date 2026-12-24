@@ -368,6 +368,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       relationJoin: true,
       source: this.hierarchyJoinSource(RelatedEntity, andSelect),
     });
+    if (type !== "RIGHT") internalState(this).toOneAliases.add(alias);
     if (andSelect)
       this.appendJoinedColumnsToSelect(alias, propToCol, {
         sourceAlias,
@@ -492,6 +493,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       relationJoin: true,
       source: this.hierarchyJoinSource(RelatedEntity, andSelect),
     });
+    if (type !== "RIGHT") internalState(this).toOneAliases.add(alias);
     if (andSelect)
       this.appendJoinedColumnsToSelect(alias, propToCol, {
         sourceAlias,

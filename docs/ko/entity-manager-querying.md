@@ -1340,18 +1340,18 @@ for await (const user of em.stream(User, { where: { isActive: true } })) {
 
 ```sql
 -- Batch 1 (rows 0–999)
-SELECT * FROM "user" WHERE "isActive" = $1 LIMIT 1000 OFFSET 0
+SELECT * FROM "user" WHERE "isActive" = $1 ORDER BY "id" ASC LIMIT 1000 OFFSET 0
 
 -- Batch 2 (rows 1000–1999)
-SELECT * FROM "user" WHERE "isActive" = $1 LIMIT 1000 OFFSET 1000
+SELECT * FROM "user" WHERE "isActive" = $1 ORDER BY "id" ASC LIMIT 1000 OFFSET 1000
 
 -- Batch 3 (rows 2000–2999)
-SELECT * FROM "user" WHERE "isActive" = $1 LIMIT 1000 OFFSET 2000
+SELECT * FROM "user" WHERE "isActive" = $1 ORDER BY "id" ASC LIMIT 1000 OFFSET 2000
 
 -- ... continues until a batch returns fewer than 1000 rows
 ```
 
-배치마다 행 1000개(기본값)를 로드합니다. 그리고 `for await` 루프로 행을 하나씩 yield한 뒤 다음 배치를 조회합니다. 그래서 어느 시점이든 메모리에는 배치 하나만 있습니다. 객체로는 최대 1000개입니다.
+배치마다 행 1000개(기본값)를 로드합니다. 그리고 `for await` 루프로 행을 하나씩 yield한 뒤 다음 배치를 조회합니다. 그래서 어느 시점이든 메모리에는 배치 하나만 있습니다. 객체로는 최대 1000개입니다. 정렬 순서를 정하는 규칙과 반복문에서 수정하면 안 되는 컬럼은 [배치 SQL](./pagination.md#배치-sql)을 참고하세요.
 
 ### 배치 크기 설정
 

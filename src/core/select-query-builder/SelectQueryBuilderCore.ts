@@ -123,6 +123,11 @@ export interface SelectQueryBuilderInternals {
    * caller asked for them by name.
    */
   explicitColumns: Set<string>;
+  /**
+   * Aliases joined over a `@ManyToOne` / `@OneToOne` that keep the source
+   * row: each matches at most one row, so it never multiplies the source's.
+   */
+  toOneAliases: Set<string>;
 }
 
 const builderInternals = new WeakMap<object, SelectQueryBuilderInternals>();
@@ -323,6 +328,7 @@ export abstract class SelectQueryBuilderCore<T> {
       toStoredOperands: (ref, values) => this.toStoredOperands(ref, values),
       aggregateFromStored: (fn, ref, value) => this.aggregateFromStored(fn, ref, value),
       explicitColumns: new Set(),
+      toOneAliases: new Set(),
     });
   }
 

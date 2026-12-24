@@ -1735,6 +1735,49 @@ export class ReadExecutor {
   }
 
   /**
+   * The ORDER BY a read in LIMIT/OFFSET batches runs with: the caller's,
+   * completed to a total order.
+   *
+   * Every batch is a statement of its own. Rows that share the ordered value,
+   * and every row when nothing is ordered, have no fixed place between two of
+   * them: PostgreSQL returns ties in another order for another LIMIT/OFFSET,
+   * and an unordered table in another order once a row was updated. The
+   * batches then skipped some rows and repeated others.
+   *
+   * The primary key completes the order, with the discriminator for a
+   * TABLE_PER_CLASS root, whose tables number their rows independently. A
+   * `groupBy` read is completed with its group keys and a `distinct` one with
+   * its selected columns, which are what sets their rows apart. The added keys
+   * follow the last direction, so an index on the ordered column still serves
+   * the read.
+   */
+  batchOrderBy<T>(entity: ClazzType<T>, findOption: FindOption<T>): FindOption<T>["orderBy"] {
+    const { orderBy, groupBy, distinct, select } = findOption;
+
+    let keys: string[];
+    if (groupBy && groupBy.length > 0) {
+      keys = groupBy as string[];
+    } else if (distinct && select) {
+      keys = this.ctx.resolveSelectColumns<T>(select);
+    } else {
+      keys = (this.resolver.resolveEntityMetadata(entity)?.columns ?? [])
+        .filter((column: ColumnMetadata) => column.options?.primary)
+        .map((column: ColumnMetadata) => column.propertyKey ?? column.name);
+      if (keys.length > 0 && isTpcPolymorphicRoot(this.inheritanceResolver, entity)) {
+        keys.push(this.inheritanceResolver.getDiscriminatorColumn(entity)?.name ?? "dtype");
+      }
+    }
+
+    const ordered = Object.entries<"ASC" | "DESC" | undefined>(orderBy ?? {}).filter(([, value]) => value);
+    const direction = ordered[ordered.length - 1]?.[1] ?? "ASC";
+    const named = new Set(ordered.map(([key]) => key));
+    const added = keys.filter((key) => !named.has(key)).map((key) => [key, direction]);
+    return added.length > 0
+      ? (Object.fromEntries([...ordered, ...added]) as FindOption<T>["orderBy"])
+      : orderBy;
+  }
+
+  /**
    * Resolves one read into its {@link FindOperation} and assembles the
    * statement for it, clause by clause in the order the builders above
    * document. find() executes the result; explain() plans it.

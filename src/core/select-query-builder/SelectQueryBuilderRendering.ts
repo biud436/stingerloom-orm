@@ -7,10 +7,36 @@ import type { RawQueryBuilder } from "../RawQueryBuilder";
 import { RawQueryBuilderFactory } from "../RawQueryBuilderFactory";
 import { OrmError } from "../../errors/OrmError";
 import { OrmErrorCode } from "../../errors/OrmErrorCode";
-import { isAggregateExpression } from "../expressions/AggregateExpression";
-import { isAliasedExpression } from "../expressions/AliasedExpression";
+import { isAggregateExpression, type AggregateExpression } from "../expressions/AggregateExpression";
+import { isAliasedExpression, type AliasedExpression } from "../expressions/AliasedExpression";
+import type { ColumnResolver } from "../expressions/ConditionLike";
+import type { DialectExpression } from "../../dialects/DialectExpression";
 import { emInternals, internalState } from "./SelectQueryBuilderCore";
 import { SelectQueryBuilderInheritance } from "./SelectQueryBuilderInheritance";
+
+/**
+ * @internal Render the projections of `select([...])` into SELECT fragments.
+ * Called at build time (`toSql()`), after every JOIN alias has been
+ * registered, so projections referencing a later-joined alias resolve to the
+ * correct qualified column.
+ */
+export function renderProjections(
+  projections: ReadonlyArray<AliasedExpression | AggregateExpression>,
+  resolver: ColumnResolver,
+  dialectExpression: DialectExpression | undefined,
+  wrap: (name: string) => string,
+): Sql[] {
+  const fragments: Sql[] = [];
+  for (const p of projections) {
+    if (isAliasedExpression(p)) {
+      fragments.push(sql`${p.renderer(resolver, dialectExpression)} AS ${raw(wrap(p.alias))}`);
+    } else if (isAggregateExpression(p)) {
+      const alias = p.alias ?? p.getAlias();
+      fragments.push(sql`${p.renderFunction(resolver, dialectExpression)} AS ${raw(wrap(alias))}`);
+    }
+  }
+  return fragments;
+}
 
 /**
  * What a JOIN reads: its derived table under the join's alias, or its table.
@@ -53,7 +79,15 @@ export abstract class SelectQueryBuilderRendering<T> extends SelectQueryBuilderI
       // extract); bypass the string-based select() path to keep values
       // attached to their placeholders. Resolved here (not at select() call
       // time) so projections may reference JOIN aliases registered later.
-      qb.selectFragments(this.renderAliasedProjections(), this.distinct);
+      qb.selectFragments(
+        renderProjections(
+          this.aliasedProjections,
+          internalState(this).columnResolver,
+          this.dialectExpression,
+          (name) => this.em.wrap(name),
+        ),
+        this.distinct,
+      );
     } else if (this.selectColumns === "*") {
       // TPT child: use explicit column list from both tables
       if (this.tptSelectColumns) {
@@ -205,28 +239,6 @@ export abstract class SelectQueryBuilderRendering<T> extends SelectQueryBuilderI
   asSubquery(alias: string): Sql {
     const built = this.toSql();
     return sql`(${built}) AS ${raw(this.em.wrap(alias))}`;
-  }
-
-  /**
-   * @internal Render the deferred {@link aliasedProjections} into SELECT
-   * fragments. Called at build time (`toSql()`), after every JOIN alias has
-   * been registered, so projections referencing a later-joined alias resolve
-   * to the correct qualified column.
-   */
-  private renderAliasedProjections(): Sql[] {
-    const fragments: Sql[] = [];
-    const resolver = internalState(this).columnResolver;
-    for (const p of this.aliasedProjections ?? []) {
-      if (isAliasedExpression(p)) {
-        const inner = p.renderer(resolver, this.dialectExpression);
-        fragments.push(sql`${inner} AS ${raw(this.em.wrap(p.alias))}`);
-      } else if (isAggregateExpression(p)) {
-        const resolvedAlias = p.alias ?? p.getAlias();
-        const fn = p.renderFunction(resolver, this.dialectExpression);
-        fragments.push(sql`${fn} AS ${raw(this.em.wrap(resolvedAlias))}`);
-      }
-    }
-    return fragments;
   }
 
   /**
