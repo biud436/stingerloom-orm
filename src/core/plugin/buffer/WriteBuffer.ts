@@ -38,6 +38,7 @@ import { OrmErrorCode } from "../../../errors/OrmErrorCode";
 import { LazyRelationInjector } from "./LazyRelationInjector";
 import { ambientSessionFor } from "../../../decorators/Transactional";
 import { runInternalQuery } from "../../entity-manager/internal-query";
+import { savepointRollbackFailure } from "../../../dialects/rollbackFailure";
 import type { EntityManager } from "../../EntityManager";
 
 /**
@@ -1647,7 +1648,11 @@ export class WriteBuffer {
             await runInternalQuery(() => txEm.query(`SAVEPOINT ${spName}`));
             await flushFn(txEm);
           } catch (error) {
-            await runInternalQuery(() => txEm.query(`ROLLBACK TO SAVEPOINT ${spName}`));
+            try {
+              await runInternalQuery(() => txEm.query(`ROLLBACK TO SAVEPOINT ${spName}`));
+            } catch (rollbackError) {
+              throw savepointRollbackFailure(error, rollbackError);
+            }
             throw error;
           }
         } else {

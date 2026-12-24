@@ -82,7 +82,11 @@ export interface RelationMetadataView {
  * decorator is never the *only* way to set them.
  */
 export interface TransactionOptions {
-  /** If true, automatically retry the transaction on deadlock. */
+  /**
+   * If true, automatically retry the transaction on deadlock. Only the call
+   * that opens the transaction retries: a call inside an open one passes the
+   * error to the outer call, whose writes the deadlock may have undone too.
+   */
   retryOnDeadlock?: boolean;
   /** Maximum number of retries on deadlock (default: 3). */
   maxRetries?: number;

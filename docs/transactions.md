@@ -339,6 +339,8 @@ When a deadlock is detected, the ORM:
 3. Re-executes the entire callback from scratch
 4. After `maxRetries` failed attempts, throws the last error normally
 
+Only the call that opens the transaction retries. A call that runs inside an open transaction (`REQUIRED` or `NESTED`) ignores its own `retryOnDeadlock` and passes the error to the outer call. A deadlock can also undo what the outer callback wrote before the inner call -- MySQL and MariaDB roll back the whole transaction -- and repeating only the inner call would not bring that back. Set the option on the outermost `em.transaction()`, which then runs its whole callback again. A `REQUIRES_NEW` call opens a transaction of its own, so its own `retryOnDeadlock` applies.
+
 Your callback must be **idempotent** -- it should produce the same result regardless of how many times it runs. This means reading fresh data at the start of each attempt, not relying on values captured outside the callback. An object you pass to `save()` can be passed again: a rolled-back attempt takes the key and stamps it wrote back off it (see [Objects After a Rollback](#objects-after-a-rollback)).
 
 ### Deadlock Detection Across Databases
