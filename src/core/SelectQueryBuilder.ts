@@ -1958,6 +1958,7 @@ export class SelectQueryBuilder<
     clonedState.tpcRowPruner = state.tpcRowPruner;
     clonedState.stiRowShape = state.stiRowShape;
     clonedState.explicitColumns = new Set(state.explicitColumns);
+    clonedState.toOneAliases = new Set(state.toOneAliases);
     return cloned;
   }
 

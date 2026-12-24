@@ -302,13 +302,13 @@ ORM은 내부에서 LIMIT/OFFSET으로 배치를 나눕니다. 배치 크기가 
 
 ```sql
 -- Batch 1
-SELECT "id", "name", "email" FROM "user" WHERE "isActive" = $1 LIMIT 500 OFFSET 0
+SELECT "id", "name", "email" FROM "user" WHERE "isActive" = $1 ORDER BY "id" ASC LIMIT 500 OFFSET 0
 
 -- Batch 2
-SELECT "id", "name", "email" FROM "user" WHERE "isActive" = $1 LIMIT 500 OFFSET 500
+SELECT "id", "name", "email" FROM "user" WHERE "isActive" = $1 ORDER BY "id" ASC LIMIT 500 OFFSET 500
 
 -- Batch 3
-SELECT "id", "name", "email" FROM "user" WHERE "isActive" = $1 LIMIT 500 OFFSET 1000
+SELECT "id", "name", "email" FROM "user" WHERE "isActive" = $1 ORDER BY "id" ASC LIMIT 500 OFFSET 1000
 
 -- ...continues until a batch returns fewer than 500 rows
 ```

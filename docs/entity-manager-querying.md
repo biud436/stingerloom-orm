@@ -1340,18 +1340,18 @@ Despite the simple `for await` syntax, this doesn't load all users into memory. 
 
 ```sql
 -- Batch 1 (rows 0–999)
-SELECT * FROM "user" WHERE "isActive" = $1 LIMIT 1000 OFFSET 0
+SELECT * FROM "user" WHERE "isActive" = $1 ORDER BY "id" ASC LIMIT 1000 OFFSET 0
 
 -- Batch 2 (rows 1000–1999)
-SELECT * FROM "user" WHERE "isActive" = $1 LIMIT 1000 OFFSET 1000
+SELECT * FROM "user" WHERE "isActive" = $1 ORDER BY "id" ASC LIMIT 1000 OFFSET 1000
 
 -- Batch 3 (rows 2000–2999)
-SELECT * FROM "user" WHERE "isActive" = $1 LIMIT 1000 OFFSET 2000
+SELECT * FROM "user" WHERE "isActive" = $1 ORDER BY "id" ASC LIMIT 1000 OFFSET 2000
 
 -- ... continues until a batch returns fewer than 1000 rows
 ```
 
-Each batch loads 1000 rows (the default), yields them one by one through the `for await` loop, then fetches the next batch. At any point, only one batch (up to 1000 objects) is in memory.
+Each batch loads 1000 rows (the default), yields them one by one through the `for await` loop, then fetches the next batch. At any point, only one batch (up to 1000 objects) is in memory. See [The Batching SQL](./pagination.md#the-batching-sql) for how the order is chosen and which columns the loop must not update.
 
 ### Configuring batch size
 

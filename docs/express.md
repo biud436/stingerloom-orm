@@ -588,7 +588,7 @@ app.get("/export/users", async (req, res) => {
 
 `streamBatch()` yields arrays instead, which is what you want when the consumer is itself batch-shaped (a bulk API, a CSV writer, a queue publisher).
 
-Both stream by `LIMIT`/`OFFSET` rather than a database cursor, so they work on every dialect — and so **a stable `orderBy` is required**. Without one, rows can be skipped or repeated between batches.
+Both stream by `LIMIT`/`OFFSET` rather than a database cursor, so they work on every dialect. The ORM fixes the order between batches with the primary key. Give an entity without one an `orderBy` that no two rows share.
 
 ---
 

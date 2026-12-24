@@ -278,6 +278,19 @@ ORDER BY "id" ASC LIMIT 500 OFFSET 1000
 -- Continues until a batch returns fewer than 500 rows
 ```
 
+Each batch is a query of its own, so the rows need a fixed order between them. `stream()` adds the primary key to your `orderBy`, or orders by it when you give none:
+
+```sql
+-- em.stream(Post, { orderBy: { createdAt: "DESC" } }, 500)
+SELECT ... FROM "post" ORDER BY "createdAt" DESC, "id" DESC LIMIT 500 OFFSET 0
+```
+
+Without it, rows with the same `createdAt` could change places between two batches, and the stream would skip some and repeat others. A `groupBy` read adds its group columns instead, and a `distinct` read with a `select` its selected columns. An entity without a primary key gets nothing added, so give it an `orderBy` that no two rows share.
+
+The loop may update the rows it reads, but not the columns in the stream's `where` or `orderBy`. Each row that stops matching moves the later rows forward, and the next batch skips one row for it. Deleting rows in the loop has the same effect. For such work, collect the keys first. If each processed row stops matching `where`, you can instead repeat `find()` with a `take` until it returns nothing.
+
+The query builder has the same pair, `stream()` and `streamBatch()`, and completes the order the same way. When it selects a collection with `leftJoinRelationAndSelect()`, the batch size and `limit()` count the root rows. A table joined by name has no key the ORM knows: if several of its rows can match one root row, add one of its unique columns to `orderBy()`.
+
 Each batch is fetched, yielded one entity at a time through the AsyncGenerator, and then the batch is garbage-collected before the next one is fetched. Memory usage stays proportional to the batch size (500), not the total number of users (2 million).
 
 ```typescript

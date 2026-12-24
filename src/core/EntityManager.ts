@@ -1252,6 +1252,10 @@ export class EntityManager implements BaseEntityManager {
    * into every batch's LIMIT while the offset still advanced by `batchSize`,
    * re-yielding rows whenever `take` exceeded the batch size.
    *
+   * Every batch is a statement of its own, so `orderBy` is completed with the
+   * primary key: rows with equal values would otherwise change places between
+   * two batches and be skipped or repeated.
+   *
    * @param entity - The entity class
    * @param options - FindOption (where, select, relations, orderBy, etc.)
    * @param batchSize - Number of rows per batch (default: 1000)
@@ -1300,11 +1304,13 @@ export class EntityManager implements BaseEntityManager {
     }
 
     const effectiveBatchSize = Math.max(batchSize, 1);
+    const orderBy = this.readExecutor.batchOrderBy(entity, options);
 
     while (remaining > 0) {
       const size = Math.min(effectiveBatchSize, remaining);
       const batch = await this.find<T>(entity, {
         ...(rest as FindOption<T>),
+        orderBy,
         limit: [offset, size],
       });
 

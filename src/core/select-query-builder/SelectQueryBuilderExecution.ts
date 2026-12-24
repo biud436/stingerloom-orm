@@ -50,8 +50,20 @@ import { joinedSourceContext } from "./SelectQueryBuilderRelationJoins";
 import {
   SelectQueryBuilderRendering,
   joinTarget,
+  renderProjections,
 } from "./SelectQueryBuilderRendering";
 import type { SelectQueryBuilder } from "../SelectQueryBuilder";
+
+const AGGREGATE_CALL =
+  /\b(?:count|sum|avg|min|max|total|every|any_value|bool_(?:and|or)|bit_(?:and|or|xor)|std|stddev\w*|var(?:iance|_pop|_samp)|group_concat|json_(?:arrayagg|objectagg|group_array|group_object)|\w+_agg|percentile_(?:cont|disc))\s*\(/i;
+
+/**
+ * Does this SELECT item make a query without GROUP BY return one row? A
+ * scalar subquery and a window function aggregate too, but keep the rows.
+ */
+function isUngroupedAggregate(item: string): boolean {
+  return AGGREGATE_CALL.test(item) && !/^\s*\(\s*SELECT\b/i.test(item) && !/\bOVER\s*\(/i.test(item);
+}
 
 /**
  * The terminal methods of `SelectQueryBuilder`: running the query and
@@ -155,7 +167,7 @@ export abstract class SelectQueryBuilderExecution<
     ) {
       const pkCols = this.resolveRootPkColumns();
       if (pkCols.length > 0) {
-        return this.fetchRootPage(pkCols, "entity");
+        return (await this.fetchRootPage(pkCols, "entity")).rows;
       }
       this.warnUnresolvableRootPage();
     }
@@ -882,7 +894,7 @@ export abstract class SelectQueryBuilderExecution<
     ) {
       const pkCols = this.resolveRootPkColumns();
       if (pkCols.length > 0) {
-        return this.fetchRootPage(pkCols, "partial");
+        return (await this.fetchRootPage(pkCols, "partial")).rows;
       }
       this.warnUnresolvableRootPage();
     }
@@ -995,6 +1007,14 @@ export abstract class SelectQueryBuilderExecution<
    * Matches the `stream`/`streamBatch` pair on `EntityManager` and
    * `BaseRepository` for naming consistency.
    *
+   * Every batch is a statement of its own, so the builder's order is completed
+   * with the primary key: rows with equal orderBy() values would otherwise
+   * change places between two batches and be skipped or repeated.
+   *
+   * With a joined to-many selection (`leftJoinRelationAndSelect("books", …)`)
+   * `batchSize` and `limit()` count root entities, as in {@link getMany}, and
+   * a batch holds every joined row of its roots.
+   *
    * @param batchSize Number of rows per window (default: 1000)
    */
   async *streamBatch(batchSize = 1000): AsyncGenerator<TResult[], void, undefined> {
@@ -1014,21 +1034,106 @@ export abstract class SelectQueryBuilderExecution<
       remaining = this.limitValue ?? Infinity;
     }
 
+    // Root entities are paged in place of rows when a to-many selection
+    // multiplies them (see fetchRootPage).
+    const rootPkCols = this.hasToManyJoinedSelection() ? this.resolveRootPkColumns() : [];
+    const tiebreakers = this.batchTiebreakers(rootPkCols.length > 0);
+
     while (remaining > 0) {
       const size = Math.min(effectiveBatchSize, remaining);
       const cloned = this.clone();
+      cloned.orderByClauses = [...this.orderByClauses, ...tiebreakers];
       cloned.offsetValue = currentOffset;
       cloned.limitValue = size;
 
-      const batch = await cloned.getPartialMany();
-      if (batch.length === 0) break;
+      let batch: TResult[];
+      let advanced: number;
+      if (rootPkCols.length > 0) {
+        ({ rows: batch, rootCount: advanced } = await cloned.fetchRootPage(rootPkCols, "partial"));
+      } else {
+        batch = await cloned.getPartialMany();
+        advanced = batch.length;
+      }
+      if (advanced === 0) break;
 
-      yield batch;
+      if (batch.length > 0) yield batch;
 
-      remaining -= batch.length;
-      if (batch.length < size) break;
-      currentOffset += batch.length;
+      remaining -= advanced;
+      if (advanced < size) break;
+      currentOffset += advanced;
     }
+  }
+
+  /**
+   * The ORDER BY entries that complete the builder's order to a total one for
+   * {@link streamBatch}. They follow the last entry's direction, so an index
+   * on the ordered column still serves the statement read either way.
+   */
+  private batchTiebreakers(pagesRoots: boolean): typeof this.orderByClauses {
+    const direction = this.orderByClauses[this.orderByClauses.length - 1]?.direction ?? "ASC";
+    const ordered = new Set(this.orderByClauses.map((entry) => entry.column));
+    return this.batchTiebreakerColumns(pagesRoots)
+      .filter((column) => !ordered.has(column))
+      .map((column) => ({ column, direction }));
+  }
+
+  /**
+   * What tells two result rows apart, in terms the statement may order by:
+   *
+   * - a page of root entities: the root's key;
+   * - GROUP BY: the group keys. One that carries a bound value is left out,
+   *   since PostgreSQL does not match it with the GROUP BY it repeats;
+   * - DISTINCT: the selected columns, the only ones PostgreSQL accepts there;
+   * - an aggregate over all rows: nothing, it is one row;
+   * - any other query: the root's key, and the key of each joined entity that
+   *   can match several rows. A join on a table name has no known key.
+   */
+  private batchTiebreakerColumns(pagesRoots: boolean): Array<string | Sql> {
+    const rootKey = this.cursorKeyProperties().map((property) => this.col(property));
+    if (pagesRoots) return rootKey;
+    if (this.groupByCols.length > 0) {
+      return this.groupByCols.filter((key) => key.values.length === 0);
+    }
+    // The tables of a TABLE_PER_CLASS root number their rows independently.
+    if (this.tpcFromSql && this.discriminatorColumnName) {
+      rootKey.push(`${this.em.wrap(this.alias)}.${this.em.wrap(this.discriminatorColumnName)}`);
+    }
+
+    const allColumns = `${this.em.wrap(this.alias)}.*`;
+    const selected = this.selectListText(allColumns);
+    if (this.distinct) {
+      return selected.flatMap((item) =>
+        item === allColumns ? rootKey : [/\sAS\s+((["`])(?:(?!\2).)+\2)$/i.exec(item)?.[1] ?? item],
+      );
+    }
+    if (this.havingClauses.length > 0 || selected.some(isUngroupedAggregate)) return [];
+
+    const resolver = emInternals(this.em).resolver;
+    const { toOneAliases } = internalState(this);
+    const joinedKeys = this.joinClauses.flatMap((clause) => {
+      if (toOneAliases.has(clause.alias) || !clause.joinedEntity) return [];
+      const columns = (resolver?.resolveEntityMetadata(clause.joinedEntity)?.columns ?? []) as ColumnMetadata[];
+      return columns
+        .filter((column) => column.options?.primary)
+        .map((column) => `${this.em.wrap(clause.alias)}.${this.em.wrap(column.name)}`);
+    });
+    return [...rootKey, ...joinedKeys];
+  }
+
+  /** The SELECT list's items as text; `allColumns` stands for the root's own. */
+  private selectListText(allColumns: string): string[] {
+    const columns =
+      this.aliasedProjections !== null
+        ? renderProjections(
+            this.aliasedProjections,
+            internalState(this).columnResolver,
+            this.dialectExpression,
+            (name) => this.em.wrap(name),
+          ).map((item) => item.sql)
+        : this.selectColumns === "*"
+          ? this.tptSelectColumns ?? [allColumns]
+          : this.selectColumns;
+    return [...columns, ...this.selectExpressions.map((item) => item.sql)];
   }
 
   // ── EXECUTION: Utility ─────────────────────────────────
@@ -1357,18 +1462,21 @@ export abstract class SelectQueryBuilderExecution<
    *
    * @param mode `"entity"` hydrates via getMany() (grouped roots); `"partial"`
    *             returns plain projected rows via getPartialMany().
+   * @returns the page's rows and how many roots it holds: a partial page has
+   *          one row per joined child, so its length says nothing about how
+   *          far the window moved.
    */
   private async fetchRootPage(
     pkCols: Array<{ name: string; propertyKey: string }>,
     mode: "entity" | "partial",
-  ): Promise<TResult[]> {
+  ): Promise<{ rows: TResult[]; rootCount: number }> {
     const offset = this.offsetValue ?? 0;
     const limit =
       typeof this.limitValue === "number" ? this.limitValue : undefined;
 
     // Phase 1: page of distinct root PKs in ORDER BY order.
     const pkRows = await this.queryRootPkPage(pkCols, offset, limit);
-    if (pkRows.length === 0) return [];
+    if (pkRows.length === 0) return { rows: [], rootCount: 0 };
 
     // Phase 2: full query filtered to the page's roots, unpaged. The clone has
     // no LIMIT/OFFSET, so its getMany()/getPartialMany() does not re-enter the
@@ -1385,7 +1493,10 @@ export abstract class SelectQueryBuilderExecution<
         ? await phase2.getMany()
         : await phase2.getPartialMany();
 
-    return this.reorderByPkPage(data, pkCols, pkRows, mode);
+    return {
+      rows: this.reorderByPkPage(data, pkCols, pkRows, mode),
+      rootCount: pkRows.length,
+    };
   }
 
   /**
