@@ -4232,6 +4232,22 @@ describe("Buffer Plugin", () => {
       );
     });
 
+    it("nested flush fails with the deadlock when the savepoint went with it", async () => {
+      const em = createExtendedEm(User);
+      const deadlock = Object.assign(new Error("Deadlock found"), { errno: 1213 });
+      jest.spyOn(em, "transaction").mockImplementation(async (cb) => cb(em as any));
+      jest.spyOn(em, "save").mockRejectedValue(deadlock);
+      jest.spyOn(em, "query").mockImplementation(async (statement: any) => {
+        if (String(statement).startsWith("ROLLBACK TO")) throw new Error("SAVEPOINT does not exist");
+        return [];
+      });
+
+      const nested = em.buffer().beginNested();
+      nested.persist(Object.assign(new User(), { name: "Alice", email: "a@b.c" }));
+
+      await expect(nested.flush()).rejects.toBe(deadlock);
+    });
+
     it("nested flush SAVEPOINT should run inside em.transaction (same connection)", async () => {
       const em = createExtendedEm(User);
       const callOrder: string[] = [];

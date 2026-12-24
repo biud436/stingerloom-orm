@@ -20,10 +20,17 @@
  * (PostgreSQL's self-detection: the waiter whose deadlock_timeout elapses
  * first aborts itself). A fresh partner transaction re-creates the deadlock
  * for every attempt, so the retry budget genuinely runs dry.
+ *
+ * The last group puts the victim inside another transaction. On a deadlock
+ * MariaDB rolls the whole transaction back and PostgreSQL refuses further
+ * statements in it, so only the call that opened it can run it again: an
+ * inner call that retried on its own landed its part without the outer writes
+ * (MariaDB) or failed on the aborted transaction (PostgreSQL).
  */
 
 import "reflect-metadata";
 import { EntityManager } from "../../src/core/EntityManager";
+import { Transactional } from "../../src/decorators/Transactional";
 import { LockMode } from "../../src/dialects/FindOption";
 import {
   createTestConnection,
@@ -265,5 +272,96 @@ describe.each(drivers)(
       },
       60000,
     );
+
+    describe("a deadlock in a call inside another transaction", () => {
+      let attempts: number;
+      let partner: Promise<unknown>;
+
+      beforeEach(() => {
+        attempts = 0;
+      });
+
+      /**
+       * Updates both rows; the first attempt is the deadlock's victim. The
+       * partner has inserted rows, so it outweighs the victim for InnoDB,
+       * and it closes the cycle after the victim has begun to wait, so the
+       * victim's deadlock_timeout runs out first on PostgreSQL.
+       */
+      async function updateBoth(): Promise<void> {
+        const attempt = ++attempts;
+        await em.save(entity.EntityClass, { id: rowA, name: "victim", age: attempt });
+        if (attempt === 1) {
+          let holds!: () => void;
+          const holding = new Promise<void>((r) => (holds = r));
+          partner = em.transaction(
+            async (tem) => {
+              await tem.insertMany(
+                entity.EntityClass,
+                Array.from({ length: 50 }, () => ({ name: "weight", age: 0 })),
+              );
+              await tem.save(entity.EntityClass, { id: rowB, name: "partner", age: 0 });
+              holds();
+              await sleep(300);
+              await tem.save(entity.EntityClass, { id: rowA, name: "partner", age: 0 });
+            },
+            { propagation: "REQUIRES_NEW" },
+          );
+          await holding;
+        }
+        await em.save(entity.EntityClass, { id: rowB, name: "victim", age: attempt });
+      }
+
+      const names = async () => {
+        const rows: any[] = await em.find(entity.EntityClass, { orderBy: { id: "ASC" } as any });
+        return rows.filter((r) => r.name !== "weight").map((r) => r.name);
+      };
+
+      class Service {
+        @Transactional({ propagation: "NESTED" })
+        async step() {
+          await updateBoth();
+        }
+      }
+
+      it.each<[string, () => Promise<unknown>]>([
+        ["a joined call that asks for a retry itself", () => em.transaction(updateBoth, { retryOnDeadlock: true })],
+        ["a NESTED call", () => em.transaction(updateBoth, { propagation: "NESTED" })],
+        ["a NESTED @Transactional method", () => new Service().step()],
+      ])(
+        "%s: the outer retry runs all of the transaction again",
+        async (_name, inner) => {
+          await em.transaction(
+            async (tem) => {
+              await tem.save(entity.EntityClass, { name: "outer", age: 0 });
+              await inner();
+            },
+            { retryOnDeadlock: true },
+          );
+          await partner;
+
+          expect(attempts).toBe(2);
+          expect(await names()).toEqual(["victim", "victim", "outer"]);
+        },
+        30000,
+      );
+
+      it(
+        "a joined call that asks for a retry fails the transaction as a whole when the outer call does not",
+        async () => {
+          const error = await em
+            .transaction(async (tem) => {
+              await tem.save(entity.EntityClass, { name: "outer", age: 0 });
+              await tem.transaction(updateBoth, { retryOnDeadlock: true });
+            })
+            .then(() => null, (e) => e);
+          await partner;
+
+          expect(isServerDeadlock(type, error)).toBe(true);
+          expect(attempts).toBe(1);
+          expect(await names()).toEqual(["partner", "partner"]);
+        },
+        30000,
+      );
+    });
   },
 );

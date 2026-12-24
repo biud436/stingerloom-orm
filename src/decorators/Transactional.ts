@@ -2,7 +2,7 @@
 import { AsyncLocalStorage } from "async_hooks";
 import { TransactionSessionManager } from "../dialects/TransactionSessionManager";
 import { runInTransactionFlow } from "../dialects/TransactionFlow";
-import { rollbackFailure } from "../dialects/rollbackFailure";
+import { rollbackFailure, rollbackToSavepoint } from "../dialects/rollbackFailure";
 import { TRANSACTION_ISOLATION_LEVEL } from "../dialects/IsolationLevel";
 import { OrmError } from "../errors/OrmError";
 import { OrmErrorCode } from "../errors/OrmErrorCode";
@@ -196,7 +196,7 @@ export function Transactional(
           const result = await originalMethod.apply(this, args);
           return result;
         } catch (error) {
-          await existingSession.rollbackTo(savepointName);
+          await rollbackToSavepoint(existingSession, savepointName, error);
           throw error;
         }
       }

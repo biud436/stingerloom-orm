@@ -298,6 +298,25 @@ describe("TransactionPropagation", () => {
       expect(mockRollback).not.toHaveBeenCalled();
     });
 
+    it("should fail with the deadlock when the savepoint went with it", async () => {
+      const deadlock = Object.assign(new Error("Deadlock found"), { errno: 1213 });
+      mockRollbackTo.mockRejectedValue(new Error("SAVEPOINT sp does not exist"));
+      class TestService {
+        @Transactional()
+        async outer() {
+          return this.inner();
+        }
+
+        @Transactional({ propagation: TransactionPropagation.NESTED })
+        async inner() {
+          throw deadlock;
+        }
+      }
+
+      await expect(new TestService().outer()).rejects.toBe(deadlock);
+      expect(mockCommit).not.toHaveBeenCalled();
+    });
+
     it("should propagate inner error when not caught", async () => {
       class TestService {
         @Transactional()

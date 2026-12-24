@@ -212,4 +212,74 @@ describe("EntityManager.transaction() — decorator-free options", () => {
       expect(mocks.savepoint).not.toHaveBeenCalled();
     });
   });
+
+  describe("retryOnDeadlock", () => {
+    const deadlock = () =>
+      Object.assign(new Error("Deadlock found when trying to get lock"), {
+        code: "ER_LOCK_DEADLOCK",
+        errno: 1213,
+      });
+    const retry = { retryOnDeadlock: true, maxRetries: 2, retryDelayMs: 0 };
+
+    /** Runs `inner` in a transaction and counts how often each callback ran. */
+    async function run(outerOptions: object, inner: object, failures: number) {
+      const em = new EntityManager();
+      jest.spyOn((em as any).logger, "warn").mockImplementation(() => undefined);
+      const runs = { outer: 0, inner: 0 };
+      const error = await em
+        .transaction(async (outer) => {
+          runs.outer++;
+          await outer.transaction(async () => {
+            if (++runs.inner <= failures) throw deadlock();
+          }, inner);
+        }, outerOptions)
+        .then(() => null, (e: any) => e);
+      return { runs, error };
+    }
+
+    it("is left to the call that opened the transaction when the call joined one", async () => {
+      const { runs, error } = await run(retry, retry, 1);
+      expect(error).toBeNull();
+      expect(runs).toEqual({ outer: 2, inner: 2 });
+      expect(mocks.rollback).toHaveBeenCalledTimes(1);
+      expect(mocks.commit).toHaveBeenCalledTimes(1);
+    });
+
+    it("a joined call fails with the deadlock when the outer call does not retry", async () => {
+      const { runs, error } = await run({}, retry, 1);
+      expect(error.errno).toBe(1213);
+      expect(runs).toEqual({ outer: 1, inner: 1 });
+      expect(mocks.commit).not.toHaveBeenCalled();
+    });
+
+    it("a REQUIRES_NEW call retries its own transaction", async () => {
+      const { runs, error } = await run({}, { ...retry, propagation: "REQUIRES_NEW" }, 1);
+      expect(error).toBeNull();
+      expect(runs).toEqual({ outer: 1, inner: 2 });
+    });
+
+    it("the outer call retries a deadlock in a NESTED step whose savepoint is gone", async () => {
+      mocks.rollbackTo.mockRejectedValue(
+        Object.assign(new Error("SAVEPOINT sp does not exist"), { errno: 1305 }),
+      );
+      const { runs, error } = await run(retry, { propagation: "NESTED" }, 1);
+      expect(error).toBeNull();
+      expect(runs).toEqual({ outer: 2, inner: 2 });
+    });
+  });
+
+  it("a NESTED step reports its own error as the cause when ROLLBACK TO fails too", async () => {
+    const gone = Object.assign(new Error("SAVEPOINT sp does not exist"), { errno: 1305 });
+    mocks.rollbackTo.mockRejectedValue(gone);
+    const em = new EntityManager();
+    const failed = new Error("step failed");
+    const error: any = await em
+      .transaction((outer) =>
+        outer.transaction(async () => Promise.reject(failed), { propagation: "NESTED" }),
+      )
+      .then(() => null, (e) => e);
+    expect(error.code).toBe("ORM_TRANSACTION_ROLLBACK_FAILED");
+    expect(error.cause).toBe(failed);
+    expect(error.rollbackError).toBe(gone);
+  });
 });

@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { TransactionSessionManager } from "../../dialects/TransactionSessionManager";
 import { runInTransactionFlow } from "../../dialects/TransactionFlow";
-import { rollbackFailure } from "../../dialects/rollbackFailure";
+import { rollbackFailure, rollbackToSavepoint } from "../../dialects/rollbackFailure";
 import { ReplicationNodeConfig } from "../../dialects/ReplicationRouter";
 import {
   ambientSessionFor,
@@ -278,7 +278,6 @@ export class TransactionRunner {
   ): Promise<R> {
     if (options) validateTransactionOptions(options);
     const manager = this.ctx.getManager();
-    const maxRetries = options?.retryOnDeadlock ? (options.maxRetries ?? 3) : 0;
     const retryDelayMs = options?.retryDelayMs ?? 100;
     const propagation = options?.propagation ?? TransactionPropagation.REQUIRED;
     const isolationLevel = options?.isolationLevel;
@@ -303,7 +302,7 @@ export class TransactionRunner {
       try {
         return await runInSession(ambient, () => callback(manager), redirected);
       } catch (e) {
-        await ambient.rollbackTo(savepointName);
+        await rollbackToSavepoint(ambient, savepointName, e);
         throw e;
       }
     }
@@ -311,6 +310,13 @@ export class TransactionRunner {
     // REQUIRES_NEW always opens a fresh, independent transaction even when one
     // is already active. REQUIRED (default) reuses the ambient one if present.
     const forceNew = propagation === TransactionPropagation.REQUIRES_NEW;
+    // Only the call that opens the transaction can run it again. After a
+    // deadlock MySQL / MariaDB have rolled the whole transaction back and run
+    // what follows without one, and PostgreSQL refuses further statements. A
+    // call that joined would repeat its own part and leave out what the outer
+    // callback wrote before it, so the deadlock goes to the outer call.
+    const joins = !forceNew && ambient !== undefined;
+    const maxRetries = options?.retryOnDeadlock && !joins ? (options.maxRetries ?? 3) : 0;
     const txOptions: ExecuteTransactionOptions = {
       isolationLevel,
       connectionName,
