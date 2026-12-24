@@ -43,18 +43,22 @@ It is available on `find`, `findOne`, `findBy`, `findOneBy`, `findOneOrFail`, `f
 
 The cache stores **raw row sets**, never entity instances. A cache hit replays the stored rows through the normal hydration pipeline, so every call — hit or miss — returns fresh entity instances, runs column transformers, fires `afterLoad` subscribers, and installs lazy-loading proxies exactly as a database read would. Mutating a returned entity never corrupts the cache.
 
+A row set that holds a function or an instance of a class is not cached: the query runs every time. A PostgreSQL `interval` is one, and so is what a custom driver type parser returns, such as a `Decimal`. A copy of such a value would lose its methods. `Date`, `Buffer` and other binary values are copied and cached as usual.
+
 A single `find` may issue several SQL statements (the root query plus relation-loader queries for `relations: [...]`). Each statement's row set is cached individually under the same policy, so a fully cached `find` with relations resolves without touching the database at all.
 
 ## Invalidation
 
-Every cached row set is indexed under the tables the read could have touched: the entity's own table, its inheritance family (STI/TPT/TPC), the targets of eager and requested relations, many-to-many join tables, and the tables read by relation filters (`some` / `none` / `every` / `is` / `isNot`) in the read's `where` or in a relation's own `where`.
+Every cached row set is indexed under the tables the read could have touched: the entity's own table, its inheritance family (STI/TPT/TPC), the targets of eager and requested relations, many-to-many join tables, and the tables read by relation filters (`some` / `none` / `every` / `is` / `isNot`) in the read's `where` or in a relation's own `where`. The tables of registered entities that the SQL statement names are added too, which covers the joins and subqueries of a query builder.
 
-Writes issued through the same `EntityManager` — `save`, `update`, `updateMany`, `delete`, `softDelete`, `restore`, `upsert`, `insertMany`, `increment`, and the rest — invalidate every entry tagged with a table the write can reach. That includes child tables reachable through `ON DELETE CASCADE` foreign keys, so a cached "authors with posts" result falls when a post is updated.
+Writes issued through the same `EntityManager` — `save`, `update`, `updateMany`, `delete`, `softDelete`, `restore`, `upsert`, `insertMany`, `increment`, `attachRelation`, and the rest — invalidate every entry tagged with a table the write can reach, so a cached "authors with posts" result falls when a post is updated. That includes the child tables whose rows the database deletes or updates itself, through a relation declared with `onDelete` or `onUpdate` set to `CASCADE`, `SET NULL` or `SET DEFAULT`. The parent entity does not have to declare the relation.
 
 What the cache **cannot see**:
 
 - **Writes from other processes** (another server instance, a manual SQL session). These are bounded only by the TTL — which is why the default is one second. Pick TTLs by how stale each read may be, not by how often it runs.
 - **Raw SQL writes** through `em.query(...)`. Raw statements are not parsed for table names. Invalidate manually after them.
+- **Tables no entity maps**, such as a view or a table a query builder joins by name. A change to them does not drop the entry. Give the query a `tag` in its `cache` option, and invalidate that tag when the table changes.
+- **Replica lag.** With `replication`, a cached `find` reads from a replica like any other `find`. Right after a write, the replica may still return the old rows, and they stay cached until the TTL.
 
 Manual control is always available:
 

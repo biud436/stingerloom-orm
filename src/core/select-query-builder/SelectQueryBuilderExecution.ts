@@ -98,9 +98,10 @@ export abstract class SelectQueryBuilderExecution<
    *   invalidation via `em.queryCache?.invalidate(tag)`
    *
    * Cached entries are invalidated by writes issued through the same
-   * EntityManager against the root entity or its entity-aware joins
-   * (`*AndSelect` / `loadRelation`). Raw table-name joins are bounded by the
-   * TTL only — pass a `tag` to invalidate those by hand. Locking queries
+   * EntityManager against the root entity or any registered entity whose
+   * table the statement names: in a join, a subquery or a raw fragment. A
+   * table no entity maps is bounded by the TTL only — pass a `tag` to
+   * invalidate those entries by hand. Locking queries
    * (`FOR UPDATE`) and reads inside an active transaction always bypass the
    * cache. See `FindOption.cache` for the full semantics.
    *

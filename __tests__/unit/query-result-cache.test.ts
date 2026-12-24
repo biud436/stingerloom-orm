@@ -232,6 +232,87 @@ describe("QueryResultCache", () => {
     expect(exec).toHaveBeenCalledTimes(2);
   });
 
+  it("skips caching a row that holds an instance of a class", async () => {
+    class Interval {
+      constructor(readonly hours: number) {}
+      text() {
+        return `${this.hours}h`;
+      }
+    }
+    const { ctx } = makeCtx();
+    const cache = new QueryResultCache(ctx);
+    const policy = cache.policyForFind(FakeUser as any, { cache: true })!;
+
+    const exec = jest.fn().mockImplementation(async () => ({ results: [{ span: new Interval(2) }] }));
+    await cache.runQuery(policy, SELECT_SQL, exec);
+    const second = await cache.runQuery(policy, SELECT_SQL, exec);
+    expect(second.results[0].span.text()).toBe("2h");
+    expect(exec).toHaveBeenCalledTimes(2);
+  });
+
+  it("copies the values a driver parses into plain data", async () => {
+    const { ctx } = makeCtx();
+    const cache = new QueryResultCache(ctx);
+    const policy = cache.policyForFind(FakeUser as any, { cache: true })!;
+    const row = () => ({
+      json: { list: [1, { at: null }], text: "a" },
+      dates: [new Date(5), null],
+      bytes: Buffer.from("ab"),
+      floats: new Float32Array([1, 2]),
+      bare: Object.assign(Object.create(null), { x: 1 }),
+      big: 5n,
+    });
+
+    const exec = jest.fn().mockImplementation(async () => ({ results: [row()] }));
+    const first = await cache.runQuery(policy, SELECT_SQL, exec);
+    first.results[0].json.list[1].at = "changed";
+    first.results[0].dates[0].setTime(0);
+    first.results[0].bytes[0] = 0;
+    const second = await cache.runQuery(policy, SELECT_SQL, exec);
+    expect(exec).toHaveBeenCalledTimes(1);
+    const { floats, ...rest } = second.results[0];
+    const { floats: expectedFloats, ...expected } = row();
+    expect(rest).toEqual({ ...expected, bare: { x: 1 } });
+    // Compared by content: structuredClone builds it outside Jest's realm.
+    expect(Array.from(floats)).toEqual(Array.from(expectedFloats));
+  });
+
+  it("copies a __proto__ key of a json value as a property", async () => {
+    const { ctx } = makeCtx();
+    const cache = new QueryResultCache(ctx);
+    const policy = cache.policyForFind(FakeUser as any, { cache: true })!;
+    const text = '{"__proto__":{"admin":true},"a":1}';
+
+    const exec = jest.fn().mockImplementation(async () => ({ results: [{ doc: JSON.parse(text) }] }));
+    await cache.runQuery(policy, SELECT_SQL, exec);
+    const { doc } = (await cache.runQuery(policy, SELECT_SQL, exec)).results[0];
+    expect(exec).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(doc)).toBe(text);
+    expect(doc.admin).toBeUndefined();
+  });
+
+  it.each([
+    ["a Date and its ISO string", new Date(0), new Date(0).toISOString()],
+    ["Infinity and null", Infinity, null],
+    ["NaN and Infinity", NaN, Infinity],
+    ["a bigint and a string", 1n, "bi:1"],
+    ["a bigint and an array", 1n, ["bigint", "1"]],
+    ["an array of a Date and one of its ISO string", [new Date(0)], [new Date(0).toISOString()]],
+  ])("keys %s apart", async (_name, a, b) => {
+    const { ctx } = makeCtx();
+    const cache = new QueryResultCache(ctx);
+    const policy = cache.policyForFind(FakeUser as any, { cache: true })!;
+    const exec = jest.fn().mockImplementation(async () => ({ results: [] }));
+    const run = (value: unknown) =>
+      cache.runQuery(policy, { sql: SELECT_SQL, values: [value] } as any, exec);
+    await run(a);
+    await run(b);
+    expect(exec).toHaveBeenCalledTimes(2);
+    await run(a);
+    await run(b);
+    expect(exec).toHaveBeenCalledTimes(2);
+  });
+
   it("tags reads with the relation closure and invalidates by write closure", async () => {
     const resolver = makeResolver({
       resolveOneToManyMetadata: (cls: any) =>
