@@ -1973,12 +1973,9 @@ export class EntityManager implements BaseEntityManager {
     options: { ignoreExisting?: boolean } = {},
   ): Promise<{ affected: number }> {
     this.assertEntityInScope(entity, "attachRelation");
-    return this.relationExecutor.attachRelation(
+    return this.finishWrite(
       entity,
-      ownerId,
-      propertyKey,
-      relatedId,
-      options,
+      this.relationExecutor.attachRelation(entity, ownerId, propertyKey, relatedId, options),
     );
   }
 
@@ -1993,11 +1990,9 @@ export class EntityManager implements BaseEntityManager {
     relatedId: unknown,
   ): Promise<{ affected: number }> {
     this.assertEntityInScope(entity, "detachRelation");
-    return this.relationExecutor.detachRelation(
+    return this.finishWrite(
       entity,
-      ownerId,
-      propertyKey,
-      relatedId,
+      this.relationExecutor.detachRelation(entity, ownerId, propertyKey, relatedId),
     );
   }
 

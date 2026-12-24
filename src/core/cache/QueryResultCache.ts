@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { types } from "util";
 import { ClazzType } from "../../utils";
 import { Sql } from "../../utils/sqlTag";
 import { TransactionSessionManager } from "../../dialects/TransactionSessionManager";
@@ -9,6 +10,7 @@ import { relationTreeKey, type RelationTree } from "../RelationTree";
 import type { RelationCountSpec } from "../RelationCount";
 import { isRelationFilter } from "../WhereResolver";
 import { relationFilterTargetOf } from "../RelationWhereFilter";
+import type { ReferentialAction } from "../../types/ReferentialAction";
 
 /**
  * Per-query cache request, accepted by `FindOption.cache` and
@@ -93,6 +95,20 @@ interface HeldInvalidation {
   readonly tags: Set<string>;
   /** A `clear()` ran in the transaction: drop everything at its end. */
   all: boolean;
+}
+
+/** What the registered entities say about the tables, for one metadata view. */
+interface TableGraph {
+  /** The entity list this was built from: `register()` replaces the list. */
+  readonly entities: readonly ClazzType<any>[];
+  /** Tags of the entity and join tables, by lower-cased table name. */
+  readonly tagsByWord: Map<string, string[]>;
+  /** The tables whose name is not a single word, as `[lower-cased name, tag]`. */
+  readonly otherNames: Array<readonly [name: string, tag: string]>;
+  /** For each entity, the entities whose rows its foreign keys make the database change. */
+  readonly dependents: Map<ClazzType<any>, Set<ClazzType<any>>>;
+  /** For each entity, the join tables that reference it. */
+  readonly joinTables: Map<ClazzType<any>, Set<string>>;
 }
 
 /**
@@ -222,7 +238,8 @@ export class QueryCachePolicy {
  *
  * Every stored row set is indexed under the tables the operation could read
  * (root entity, inheritance family, eager/requested relations, M2M join
- * tables). Writes issued through the same EntityManager invalidate those
+ * tables) and the registered tables its SQL statement names, which covers the
+ * joins and subqueries of a query builder. Writes issued through the same EntityManager invalidate those
  * tags — a write inside a transaction when that transaction ends; writes
  * from other processes are only bounded by the TTL.
  *
@@ -245,6 +262,7 @@ export class QueryResultCache {
    */
   private readTagsMemo = new WeakMap<object, WeakMap<object, Map<string, string[]>>>();
   private writeTagsMemo = new WeakMap<object, WeakMap<object, string[]>>();
+  private tableGraphMemo = new WeakMap<object, TableGraph>();
   /** Misses between their database read and their store. */
   private readonly inFlight = new Set<InFlightRead>();
   /** Invalidations waiting for the transaction they ran in to end. */
@@ -300,9 +318,8 @@ export class QueryResultCache {
 
   /**
    * Resolves a `SelectQueryBuilder.cache()` request. Tags cover the root
-   * entity and the entity-aware joins the builder knows about; raw
-   * table-name joins are bounded by the TTL (add a user `tag` to invalidate
-   * them manually).
+   * entity and the joins it selects from; the tables of its other joins and
+   * its subqueries are read from the SQL when the rows are stored.
    */
   policyForBuilder(
     root: ClazzType<any>,
@@ -351,7 +368,8 @@ export class QueryResultCache {
     }
 
     this.missCount++;
-    const read: InFlightRead = { tags: policy.tags, stale: false };
+    const tags = [...new Set([...policy.tags, ...this.collectStatementTags(text)])];
+    const read: InFlightRead = { tags, stale: false };
     this.inFlight.add(read);
     let result: any;
     try {
@@ -365,7 +383,7 @@ export class QueryResultCache {
     const snapshot = this.snapshotRows(result);
     if (snapshot !== undefined) {
       try {
-        await this.store.set(key, snapshot, policy.ttl, policy.tags);
+        await this.store.set(key, snapshot, policy.ttl, tags);
       } catch (e) {
         this.warnStoreError(e);
       }
@@ -376,7 +394,8 @@ export class QueryResultCache {
   /**
    * Drops every cached row set that could contain rows from tables the
    * given entity's writes can reach (its own tables, inheritance family,
-   * child tables via one-to-many/one-to-one, and M2M join tables). Called
+   * child tables via one-to-many/one-to-one or a foreign key that changes
+   * them, and M2M join tables). Called
    * by every EntityManager write path once it settles, succeeded or failed.
    *
    * `session` is the transaction the write ran in. While it is open the
@@ -448,6 +467,7 @@ export class QueryResultCache {
   releaseMemory(): void {
     this.readTagsMemo = new WeakMap();
     this.writeTagsMemo = new WeakMap();
+    this.tableGraphMemo = new WeakMap();
     if (this.store instanceof InMemoryQueryCacheStore) {
       this.markInFlightStale(undefined);
       this.store.clear();
@@ -569,6 +589,85 @@ export class QueryResultCache {
       // caching this one.
     }
     return undefined;
+  }
+
+  /**
+   * The tables of the registered entities, read off their metadata: which
+   * names a statement can mention, and which rows the database changes on
+   * its own when a referenced row is written.
+   */
+  private tableGraph(): TableGraph {
+    const view = MetadataLayerRegistry.getInstance().resolveAll() as object;
+    const entities = safeCall(() => this.ctx.getEntities()) ?? [];
+    const memoized = this.tableGraphMemo.get(view);
+    if (memoized?.entities === entities) return memoized;
+
+    const graph: TableGraph = {
+      entities,
+      tagsByWord: new Map(),
+      otherNames: [],
+      dependents: new Map(),
+      joinTables: new Map(),
+    };
+    const resolver = this.ctx.getResolver();
+    const names = new Set<string>();
+    const relate = <V>(index: Map<ClazzType<any>, Set<V>>, target: ClazzType<any> | undefined, value: V) => {
+      if (!target) return;
+      const values = index.get(target);
+      if (values) values.add(value);
+      else index.set(target, new Set([value]));
+    };
+
+    for (const entity of entities) {
+      this.addEntityTables(entity, names);
+      for (const rel of safeCall(() => resolver.resolveManyToOneMetadata(entity)) ?? []) {
+        if (!changesReferencingRow(rel.option)) continue;
+        relate(graph.dependents, safeCall(() => rel.getMappingEntity() as ClazzType<any>), entity);
+      }
+      for (const rel of safeCall(() => resolver.resolveOneToOneMetadata(entity)) ?? []) {
+        if (!changesReferencingRow(rel.option)) continue;
+        relate(graph.dependents, safeCall(() => rel.getRelatedEntity() as ClazzType<any>), entity);
+      }
+      for (const rel of safeCall(() => resolver.resolveManyToManyMetadata(entity)) ?? []) {
+        const joinTable = safeCall(() => resolver.resolveManyToManyJoinTable(rel))?.joinTableName;
+        if (!joinTable) continue;
+        names.add(joinTable);
+        relate(graph.joinTables, safeCall(() => rel.getRelatedEntity() as ClazzType<any>), joinTable);
+      }
+    }
+    for (const name of names) {
+      const key = name.toLowerCase();
+      const tag = TABLE_TAG_PREFIX + name;
+      if (key.match(WORD)?.[0] !== key) {
+        graph.otherNames.push([key, tag]);
+        continue;
+      }
+      const tags = graph.tagsByWord.get(key);
+      if (tags) tags.push(tag);
+      else graph.tagsByWord.set(key, [tag]);
+    }
+    this.tableGraphMemo.set(view, graph);
+    return graph;
+  }
+
+  /**
+   * Tags for the registered tables a statement names, wherever it names them:
+   * a join, a subquery, a CTE, a raw fragment. It compares words, not parsed
+   * SQL, so a column or a string that spells a table's name adds that table
+   * too. That only drops the entry more often than needed.
+   */
+  private collectStatementTags(text: string): Set<string> {
+    const { tagsByWord, otherNames } = this.tableGraph();
+    const tags = new Set<string>();
+    if (tagsByWord.size === 0 && otherNames.length === 0) return tags;
+    const statement = text.toLowerCase();
+    for (const word of statement.match(WORD) ?? []) {
+      for (const tag of tagsByWord.get(word) ?? []) tags.add(tag);
+    }
+    for (const [name, tag] of otherNames) {
+      if (statement.includes(name)) tags.add(tag);
+    }
+    return tags;
   }
 
   private collectReadTags(
@@ -767,8 +866,11 @@ export class QueryResultCache {
    * Tables a write to `entity` can touch beyond its own: child tables via
    * one-to-many / one-to-one (ORM cascades re-enter the public write APIs
    * and invalidate themselves, but DB-level ON DELETE CASCADE does not),
-   * and M2M join tables plus their targets. Many-to-one parents are not
-   * followed — writing a child never mutates its parent row.
+   * and M2M join tables plus their targets. A child that names its parent
+   * without the parent naming it is found from its own foreign key. The whole
+   * inheritance family is walked: a foreign key can reference any member.
+   * Many-to-one parents are not followed — writing a child never mutates its
+   * parent row.
    */
   private visitWriteClosure(
     entity: ClazzType<any>,
@@ -783,6 +885,11 @@ export class QueryResultCache {
     const follow = (target: ClazzType<any> | undefined) => {
       if (target) this.visitWriteClosure(target, tables, visited);
     };
+
+    this.inheritanceFamilyOf(entity).forEach(follow);
+    const graph = this.tableGraph();
+    graph.dependents.get(entity)?.forEach(follow);
+    graph.joinTables.get(entity)?.forEach((name) => tables.add(name));
 
     for (const rel of safeCall(() => resolver.resolveOneToManyMetadata(entity)) ?? []) {
       follow(safeCall(() => rel.getRelatedEntity() as ClazzType<any>));
@@ -803,24 +910,18 @@ export class QueryResultCache {
     tables: Set<string>,
   ): void {
     const resolver = this.ctx.getResolver();
-    const inheritance = this.ctx.getInheritanceResolver();
-    const addTableOf = (cls: ClazzType<any>) => {
-      const meta = safeCall(() => resolver.resolveEntityMetadata(cls));
+    for (const member of [entity, ...this.inheritanceFamilyOf(entity)]) {
+      const meta = safeCall(() => resolver.resolveEntityMetadata(member));
       if (meta?.name) tables.add(meta.name);
-    };
-    addTableOf(entity);
-
-    if (safeCall(() => inheritance.getStrategy(entity))) {
-      const root =
-        safeCall(() => inheritance.getRoot(entity) as ClazzType<any> | null) ??
-        entity;
-      addTableOf(root);
-      for (const concrete of safeCall(
-        () => inheritance.getConcreteEntities(root) as ClazzType<any>[],
-      ) ?? []) {
-        addTableOf(concrete);
-      }
     }
+  }
+
+  /** The root of the entity's inheritance hierarchy and every member under it; empty without one. */
+  private inheritanceFamilyOf(entity: ClazzType<any>): ClazzType<any>[] {
+    const inheritance = this.ctx.getInheritanceResolver();
+    if (!safeCall(() => inheritance.getStrategy(entity))) return [];
+    const root = safeCall(() => inheritance.getRoot(entity)) ?? entity;
+    return [root, ...(safeCall(() => inheritance.getConcreteEntities(root)) ?? [])];
   }
 
   private warnStoreError(e: unknown): void {
@@ -834,6 +935,21 @@ export class QueryResultCache {
   }
 }
 
+/** A run of characters an identifier can hold without quotes. */
+const WORD = /[\p{L}\p{N}_$]+/gu;
+
+/**
+ * Whether a foreign key makes the database change the row that holds it when
+ * the referenced row is deleted or its key updated.
+ */
+function changesReferencingRow(
+  option: { onDelete?: ReferentialAction; onUpdate?: ReferentialAction } | undefined,
+): boolean {
+  return [option?.onDelete, option?.onUpdate].some(
+    (action) => action !== undefined && action !== "NO ACTION" && action !== "RESTRICT",
+  );
+}
+
 function safeCall<R>(fn: () => R): R | undefined {
   try {
     return fn();
@@ -843,25 +959,33 @@ function safeCall<R>(fn: () => R): R | undefined {
 }
 
 /**
- * Deterministic serialization of bind values for the cache key. JSON with
- * explicit handling for the value kinds SQL binds can carry that JSON
- * cannot round-trip on its own.
+ * Deterministic serialization of bind values for the cache key. Two values
+ * the database can tell apart must not share a key, and JSON writes several
+ * of them alike: a Date as its ISO string, `Infinity` and `NaN` as `null`.
+ * Those are written as a tagged array, and an array bind is tagged as well,
+ * so it cannot spell one of them.
  */
 function serializeBindValues(values: readonly unknown[]): string {
-  return JSON.stringify(values, (_key, value) => {
-    if (typeof value === "bigint") return `bi:${value.toString()}`;
-    if (typeof value === "undefined") return "undef";
-    return value;
-  });
+  return JSON.stringify(values.map(bindKeyOf), (_key, value) =>
+    typeof value === "bigint" ? `\u0001bi:${value.toString()}` : value,
+  );
+}
+
+function bindKeyOf(value: unknown): unknown {
+  if (typeof value === "bigint") return ["bigint", value.toString()];
+  if (typeof value === "number" && !Number.isFinite(value)) return ["number", String(value)];
+  if (value === undefined) return ["undefined"];
+  if (types.isDate(value)) return ["date", String(value.getTime())];
+  if (Array.isArray(value)) return ["array", ...value.map(bindKeyOf)];
+  return value;
 }
 
 /**
  * Fast snapshot clone for driver row sets. Rows are overwhelmingly flat
  * objects of primitives with the occasional Date/Buffer; hand-rolling those
  * cases is several times cheaper than `structuredClone`, which matters
- * because the clone runs on every cache hit. Nested objects (e.g. a parsed
- * PostgreSQL json column) fall back to `structuredClone`; a value neither
- * path can take throws to the caller, which then skips caching.
+ * because the clone runs on every cache hit. A value that cannot be copied
+ * throws to the caller, which then skips caching.
  */
 function cloneRows(rows: readonly any[]): any[] {
   const out = new Array(rows.length);
@@ -871,28 +995,45 @@ function cloneRows(rows: readonly any[]): any[] {
       out[i] = row;
       continue;
     }
-    const copy: Record<string, unknown> = {};
-    for (const key of Object.keys(row)) {
-      const value = row[key];
-      const kind = typeof value;
-      if (value === null || (kind !== "object" && kind !== "function")) {
-        copy[key] = value;
-      } else if (kind === "function") {
-        // Sharing a function (and its closure) between the snapshot and
-        // every hit is not a snapshot — treat the row set as uncacheable,
-        // matching structuredClone's contract.
-        throw new TypeError("Cannot snapshot a row containing a function");
-      } else if (value instanceof Date) {
-        copy[key] = new Date(value.getTime());
-      } else if (Buffer.isBuffer(value)) {
-        copy[key] = Buffer.from(value);
-      } else {
-        copy[key] = structuredClone(value);
-      }
-    }
-    out[i] = copy;
+    out[i] = cloneFields(row);
   }
   return out;
+}
+
+function cloneFields(source: Record<string, unknown>): Record<string, unknown> {
+  const copy: Record<string, unknown> = {};
+  for (const key of Object.keys(source)) {
+    const value = cloneValue(source[key]);
+    // A json column can hold a "__proto__" key, and assigning that one sets
+    // the copy's prototype instead of a property.
+    if (key === "__proto__") {
+      Object.defineProperty(copy, key, { value, writable: true, enumerable: true, configurable: true });
+    } else {
+      copy[key] = value;
+    }
+  }
+  return copy;
+}
+
+/**
+ * Copies one value of a row. A plain object or array (a parsed json or array
+ * column) is copied through. A function, or an instance of a class such as a
+ * driver type parser returns, throws: a copy would share the closure or lose
+ * the methods, so a hit would hand out something a database read does not.
+ */
+function cloneValue(value: unknown): unknown {
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) return value;
+  if (types.isDate(value)) return new Date(value.getTime());
+  if (Buffer.isBuffer(value)) return Buffer.from(value);
+  if (Array.isArray(value)) return value.map(cloneValue);
+  if (ArrayBuffer.isView(value) || types.isAnyArrayBuffer(value)) return structuredClone(value);
+  // Plain: no prototype, or one that is itself the end of the chain
+  // (`Object.prototype`, of whichever realm the driver built the value in).
+  const prototype = Object.getPrototypeOf(value);
+  if (typeof value === "object" && (prototype === null || Object.getPrototypeOf(prototype) === null)) {
+    return cloneFields(value as Record<string, unknown>);
+  }
+  throw new TypeError("Cannot snapshot a row containing a function or a class instance");
 }
 
 /** Clone a stored snapshot (array or `{ results }`) for one cache hit. */
