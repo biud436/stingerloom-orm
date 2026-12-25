@@ -20,7 +20,7 @@ import { VERSION_TOKEN } from "../decorators/Version";
 import { CREATE_TIMESTAMP_TOKEN } from "../decorators/CreateTimestamp";
 import { UPDATE_TIMESTAMP_TOKEN } from "../decorators/UpdateTimestamp";
 import { DELETED_AT_TOKEN } from "../decorators/DeletedAt";
-import { HOOK_TOKEN, HookMetadata } from "../decorators/Hooks";
+import { HOOK_TOKEN, HookMetadata, mergeHooks } from "../decorators/Hooks";
 import { VALIDATION_TOKEN, ValidationMetadata } from "../decorators/Validation";
 import { INHERITANCE_TOKEN } from "../decorators/Inheritance";
 import { DISCRIMINATOR_COLUMN_TOKEN } from "../decorators/DiscriminatorColumn";
@@ -453,7 +453,7 @@ export class EntitySchemaRegistrar {
     if (hooks.length > 0) {
       const existing: HookMetadata[] =
         Reflect.getMetadata(HOOK_TOKEN, cls) || [];
-      Reflect.defineMetadata(HOOK_TOKEN, [...existing, ...hooks], cls);
+      Reflect.defineMetadata(HOOK_TOKEN, mergeHooks(existing, hooks), cls);
     }
   }
 

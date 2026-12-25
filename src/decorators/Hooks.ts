@@ -15,6 +15,21 @@ export interface HookMetadata {
 
 export const HOOK_TOKEN = Symbol.for("STG_HOOKS");
 
+/**
+ * `inherited` and `added`, each method once per event. A subclass that
+ * overrides a hook and decorates it again names a method that the inherited
+ * hook already calls, at its place in the order.
+ */
+export function mergeHooks(inherited: HookMetadata[], added: HookMetadata[]): HookMetadata[] {
+  const merged = [...inherited];
+  for (const hook of added) {
+    if (!merged.some((other) => other.methodName === hook.methodName && other.event === hook.event)) {
+      merged.push(hook);
+    }
+  }
+  return merged;
+}
+
 function createHookDecorator(event: HookEvent): MethodDecorator {
   return (target, propertyKey) => {
     const hooks: HookMetadata[] =
@@ -22,7 +37,7 @@ function createHookDecorator(event: HookEvent): MethodDecorator {
 
     Reflect.defineMetadata(
       HOOK_TOKEN,
-      [...hooks, { methodName: propertyKey.toString(), event }],
+      mergeHooks(hooks, [{ methodName: propertyKey.toString(), event }]),
       target.constructor,
     );
   };
