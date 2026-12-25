@@ -332,6 +332,8 @@ The database stores the encrypted ciphertext. Your application code works with t
 | Path | Behavior |
 |------|----------|
 | `save` / `insertMany` / `upsert` family / `updateMany` data | `to` |
+| Join column of a related object (`author: { id }`) in `save`, `insertMany`, the `upsert` family and cascades | `to` of the related entity's key |
+| A bare key (`author: 7`), an undeclared `authorId`, the keys of `attachRelation` / `detachRelation` | Not applied. Give the stored value |
 | Hydration (`find`, `findOne`, `pluck`, query builder `getMany`) | `from` |
 | Where: equality, `eq` / `ne` / `not`, `gt` / `gte` / `lt` / `lte`, `in` / `notIn`, array shorthand, `between` | `to`, per element |
 | Where: `like` / `notLike` / `ilike` / `contains` / `startsWith` / `endsWith` / `search` | Not applied. Write the pattern in the stored representation |

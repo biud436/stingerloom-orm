@@ -1,4 +1,5 @@
 import type { ColumnMetadata } from "../scanner/ColumnScanner";
+import { columnMetadataRead, hasCustomRead } from "./ColumnReadTransform";
 import { ColumnTypeRegistry } from "./ColumnTypeRegistry";
 import { defaultTemporalColumnRead, isTemporalColumnType } from "./TemporalColumnTransformer";
 
@@ -45,6 +46,23 @@ export function storedKeyValue(column: ColumnMetadata, value: unknown): unknown 
   const type = column.options?.type;
   const custom = type ? ColumnTypeRegistry.getInstance().getTransformer(type) : undefined;
   return custom?.to ? custom.to(value) : value;
+}
+
+/**
+ * A key as the database holds it, in the form a row of `Entity` carries it
+ * for `column`: through the read transformer of the `@Column` that declares
+ * the column, one of `columns`, when there is one.
+ */
+export function carriedKey(
+  Entity: { name: string },
+  columns: readonly ColumnMetadata[] | undefined,
+  column: string,
+  stored: unknown,
+): unknown {
+  if (stored === undefined || stored === null) return stored;
+  const declared = columns?.find((col) => col.name === column);
+  if (!declared || !hasCustomRead(declared)) return stored;
+  return columnMetadataRead(declared, Entity.name)!(stored);
 }
 
 function keyPart(stored: unknown, column: ColumnMetadata): RelationKey | undefined {

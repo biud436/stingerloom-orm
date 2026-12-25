@@ -41,6 +41,8 @@ import {
   sharedColumnConflict,
   sharedPrimaryKeyConflict,
 } from "./entity-manager/CompositeKey";
+import { storedKeyValue } from "./relationKeys";
+import { buildWhereValueTransform, type WhereValueTransform } from "./WhereValueTransform";
 
 /** The relation kinds {@link RelationMetadataResolver} caches lookups for. */
 type RelationKind = "ManyToOne" | "OneToMany" | "ManyToMany" | "OneToOne";
@@ -75,6 +77,11 @@ export interface ForeignKeyRelation {
    * value the other mappings give.
    */
   sharedColumns?: ReadonlyMap<string, SharedJoinColumn>;
+  /**
+   * What the entity's columns with a write transformer store for a value of
+   * the property that is named. Undefined when it has no such column.
+   */
+  toStored?: WhereValueTransform;
 }
 
 /** A join column another mapping of the entity also holds (see {@link ForeignKeyRelation.sharedColumns}). */
@@ -719,7 +726,7 @@ export class RelationMetadataResolver {
   }
 
   /**
-   * Refuses `value` for column `part` of `rel`'s key when the column is
+   * Refuses `value`, as the database holds it, for column `part` of `rel`'s key when the column is
    * shared (see {@link ForeignKeyRelation.sharedColumns}) and `row` gives it
    * another value: through its primary key property, or through the related
    * entity of another relation. Writing it would move the row to another
@@ -742,7 +749,7 @@ export class RelationMetadataResolver {
     if (shared.primaryKey) {
       const property = shared.primaryKey.propertyKey ?? shared.primaryKey.name;
       const own = row[property];
-      if (own !== undefined && own !== null && !sameKeyValue(own, value)) {
+      if (own !== undefined && own !== null && !sameKeyValue(storedKeyValue(shared.primaryKey, own), value)) {
         throw sharedPrimaryKeyConflict(rel.propertyKey, column!, property);
       }
     }
@@ -756,7 +763,7 @@ export class RelationMetadataResolver {
 
   /**
    * The value the related instance (or bare key) `row` states for `rel`
-   * gives column `part` of its key. Undefined when `row` states no related
+   * gives column `part` of its key, as the database holds it. Undefined when `row` states no related
    * entity, or one without that key property.
    */
   statedKeyPart(
@@ -773,7 +780,10 @@ export class RelationMetadataResolver {
       ? this.resolveJoinColumnPairs(rel, Related)?.[part]?.referenced
       : this.resolveReferencedColumn(rel.references, Related);
     if (!referenced) return undefined;
-    return (related as Record<string, unknown>)[referenced.propertyKey ?? referenced.name];
+    return storedKeyValue(
+      referenced,
+      (related as Record<string, unknown>)[referenced.propertyKey ?? referenced.name],
+    );
   }
 
   /**
@@ -826,6 +836,7 @@ export class RelationMetadataResolver {
    */
   resolveForeignKeyRelations<T>(entity: ClazzType<T>): ForeignKeyRelation[] {
     const relations: ForeignKeyRelation[] = [];
+    const toStored = buildWhereValueTransform(this.resolveEntityMetadata(entity)?.columns);
     for (const rel of this.resolveManyToOneMetadata(entity)) {
       if (!rel.joinColumn) continue;
       relations.push({
@@ -835,6 +846,7 @@ export class RelationMetadataResolver {
         fkProperty: rel.option?.fkProperty,
         references: rel.references,
         joinColumns: relationJoinColumns(rel),
+        toStored,
       });
     }
     for (const rel of this.resolveOneToOneMetadata(entity)) {
@@ -845,6 +857,7 @@ export class RelationMetadataResolver {
         getRelatedEntity: rel.getRelatedEntity as () => ClazzType<unknown>,
         fkProperty: rel.option?.fkProperty,
         joinColumns: relationJoinColumns(rel),
+        toStored,
       });
     }
     if (relations.some(isCompositeJoin)) {
