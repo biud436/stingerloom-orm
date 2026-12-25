@@ -928,8 +928,11 @@ export class AutoMigration_1797075309436 extends Migration {
 | 컬럼 `default` 선언·변경(`default: null` 포함) | 비교 안 함 | 생성. SQLite는 테이블을 다시 생성 |
 | 엔티티에서 컬럼 `default` 제거 | 그대로 남음 | 그대로 남음 |
 | 관계 `onDelete` / `onUpdate` 변경 | 비교 안 함 | 제약 조건을 삭제한 뒤 다시 추가. SQLite는 테이블을 다시 생성 |
+| 엔티티에서 `decimal` 컬럼의 `precision`이나 `scale` 제거 | 비교 안 함 | 비교 안 함 |
 | `@ComputedColumn` 표현식 변경 | 비교 안 함 | 비교 안 함 |
 | 엔티티 제거 | 테이블 유지 | 테이블 유지 |
+
+MariaDB는 JSON 컬럼을 `json_valid()` CHECK 제약 조건이 있는 `longtext`로 저장합니다. diff는 이런 컬럼을 JSON으로 읽습니다. 그래서 엔티티가 이 컬럼을 `text`나 `longtext`로 선언하면 MySQL에서처럼 타입이 바뀐 것으로 봅니다. 이 변경을 적용하면 CHECK 제약 조건도 사라집니다. `synchronize.failOnDestructiveChange`는 이 변경을 거부하지 않습니다.
 
 diff는 인덱스와 제약 조건이 이미 있는지를 이름으로 판단합니다. 이때 쓰는 이름은 [네이밍 전략](./configuration.md#네이밍-전략)이 만든 이름입니다. PostgreSQL은 63바이트보다 긴 이름을 63바이트로 잘라서 저장합니다. 그래서 diff도 이름을 63바이트로 잘라서 비교합니다.
 

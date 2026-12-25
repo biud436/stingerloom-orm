@@ -908,8 +908,11 @@ On a table that already exists, the diff compares columns: their presence, type,
 | Column `default` declared or changed, `default: null` included | Not compared | Generated -- on SQLite the table is recreated |
 | Column `default` removed from the entity | Left in place | Left in place |
 | Relation `onDelete` / `onUpdate` changed | Not compared | Constraint dropped and added again -- on SQLite the table is recreated |
+| `precision` or `scale` removed from a `decimal` column in the entity | Not compared | Not compared |
 | `@ComputedColumn` expression changed | Not compared | Not compared |
 | Entity removed | Table kept | Table kept |
+
+MariaDB stores a JSON column as a `longtext` with a `json_valid()` check, and the diff reads such a column as JSON. An entity that declares it `text` or `longtext` therefore differs from it, as on MySQL. Applying the change removes the check, and `synchronize.failOnDestructiveChange` does not refuse it.
 
 An index or a constraint counts as present when the table has one with the same name, the name the [naming strategy](./configuration.md#naming-strategy) gives it. On PostgreSQL the name is compared as the server stores it, cut to 63 bytes.
 

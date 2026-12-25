@@ -38,6 +38,7 @@ import {
   readPostgresDefault,
   readSqliteDefault,
 } from "./columnDefaults";
+import { readMariaDbJsonColumns } from "../../introspection/catalog/mysql";
 
 export interface ColumnChange {
   tableName: string;
@@ -910,13 +911,11 @@ export class SchemaDiff {
     const detectDefaults =
       options?.detectDefaults === true && (dialect !== "sqlite" || sqliteRebuilds);
     if (detectDefaults) result.alterDefaults = [];
-    // MySQL and MariaDB spell COLUMN_DEFAULT differently; asked once, when a
-    // table already exists.
-    let mariaDb: boolean | undefined;
     const readDefault = async (dbCol: DbColumnInfo): Promise<CatalogDefault> => {
       if (dialect === "postgres") return readPostgresDefault(dbCol.column_default);
       if (dialect === "sqlite") return readSqliteDefault(dbCol.column_default);
-      mariaDb ??= await this.isMariaDb(queryRunner);
+      // MySQL and MariaDB spell COLUMN_DEFAULT differently.
+      const mariaDb = await this.isMariaDb(queryRunner);
       return readMySqlDefault(dbCol.column_default, dbCol.extra, dbCol.column_type, mariaDb);
     };
 
@@ -1813,22 +1812,54 @@ export class SchemaDiff {
       rawResult = await queryRunner.query(
         sql`SELECT COLUMN_NAME as column_name, DATA_TYPE as data_type, IS_NULLABLE as is_nullable, CHARACTER_MAXIMUM_LENGTH as character_maximum_length, NUMERIC_PRECISION as numeric_precision, NUMERIC_SCALE as numeric_scale, COLUMN_TYPE as column_type, COLUMN_DEFAULT as column_default, EXTRA as extra FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName}`,
       );
-    } else {
-      const pgSchema = schema ?? "public";
-      rawResult = await queryRunner.query(
-        sql`SELECT column_name, data_type, is_nullable, character_maximum_length, numeric_precision, numeric_scale, column_default FROM information_schema.columns WHERE table_schema = ${pgSchema} AND table_name = ${tableName}`,
-      );
+      return this.namedMariaDbJson(queryRunner, tableName, this.normalizeRows(rawResult));
     }
 
+    const pgSchema = schema ?? "public";
+    rawResult = await queryRunner.query(
+      sql`SELECT column_name, data_type, is_nullable, character_maximum_length, numeric_precision, numeric_scale, column_default FROM information_schema.columns WHERE table_schema = ${pgSchema} AND table_name = ${tableName}`,
+    );
     return this.normalizeRows(rawResult);
   }
 
-  /** Whether the MySQL-dialect server is MariaDB. */
-  private async isMariaDb(queryRunner: QueryRunner): Promise<boolean> {
-    const rows = this.normalizeRows(
-      await queryRunner.query("SELECT VERSION() AS version"),
+  private readonly mariaDb = new WeakMap<QueryRunner, Promise<boolean>>();
+
+  /** Whether the MySQL-dialect server is MariaDB; asked once per connection. */
+  private isMariaDb(queryRunner: QueryRunner): Promise<boolean> {
+    let answer = this.mariaDb.get(queryRunner);
+    if (!answer) {
+      answer = (async () => {
+        const rows = this.normalizeRows(
+          await queryRunner.query("SELECT VERSION() AS version"),
+        );
+        return /mariadb/i.test(String((rows[0] as any)?.version ?? ""));
+      })();
+      this.mariaDb.set(queryRunner, answer);
+    }
+    return answer;
+  }
+
+  /**
+   * Reports MariaDB's JSON columns the way MySQL does, as `json` without a
+   * length. The catalog gives the `longtext` that MariaDB stores them as, so
+   * a declared `json` never matched and was altered on every boot.
+   */
+  private async namedMariaDbJson(
+    queryRunner: QueryRunner,
+    tableName: string,
+    columns: DbColumnInfo[],
+  ): Promise<DbColumnInfo[]> {
+    const isLongText = (col: DbColumnInfo) => col.data_type?.toLowerCase() === "longtext";
+    if (!columns.some(isLongText) || !(await this.isMariaDb(queryRunner))) return columns;
+    const json = await readMariaDbJsonColumns(
+      (query) => queryRunner.query(query),
+      tableName,
     );
-    return /mariadb/i.test(String((rows[0] as any)?.version ?? ""));
+    return columns.map((col) =>
+      isLongText(col) && json.has(col.column_name)
+        ? { ...col, data_type: "json", column_type: "json", character_maximum_length: null }
+        : col,
+    );
   }
 
   private async getDbTables(
