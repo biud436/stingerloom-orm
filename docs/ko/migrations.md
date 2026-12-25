@@ -771,7 +771,7 @@ from legacyNote. If it is a rename, declare
 
 > 이름 변경에도 `synchronize.failOnDestructiveChange`가 적용됩니다. 이 플래그를 켜면 synchronize는 부팅 중에 데이터를 옮기지 않습니다. 대신 이름 변경을 거부하고 `ORM_SCHEMA_SYNC_DESTRUCTIVE_CHANGE`를 던집니다.
 
-> Schema Diff는 테이블과 컬럼의 추가, 삭제, 이름 변경을 감지합니다. 컬럼 타입 변경은 diff 결과의 `alterColumns`로 감지됩니다(예: VARCHAR를 TEXT로 변경). 하지만 안전을 위해 이런 변경은 수동 마이그레이션으로 작성하세요.
+> Schema Diff는 테이블과 컬럼의 추가, 삭제, 이름 변경을 감지합니다. 컬럼 타입 변경은 diff 결과의 `alterColumns`로 감지됩니다(예: VARCHAR를 TEXT로 변경). `synchronize: true`와 `migrate:generate`는 이 변경을 SQL 문으로 만듭니다. 적용하기 전에 기존 값이 새 타입에 맞는지 확인하세요. 다만 SQLite에서 `synchronize`는 경고를 남기고 이 변경을 건너뜁니다.
 
 ### ENUM 값 동기화 (PostgreSQL)
 
@@ -985,6 +985,17 @@ MySQL / MariaDB에서는 `MODIFY COLUMN`으로 컬럼을 변경합니다. 이 SQ
 MySQL / MariaDB에서 생성된 `down()`은 이전 정의를 복원합니다.
 
 PostgreSQL에서는 serial 키의 타입을 `int`에서 `bigint`로 바꾸면 `ALTER SEQUENCE ... AS BIGINT`도 실행합니다. 시퀀스(sequence)는 타입을 바꾸지 않으면 2147483647에서 멈추기 때문입니다.
+
+PostgreSQL에서 `varchar`나 `text` 컬럼을 `int`, `uuid`, `jsonb`, enum 같은 다른 타입으로 바꾸려면 `USING` 표현식이 필요합니다. `int`와 `boolean`을 서로 바꿀 때도 마찬가지입니다. `synchronize`와 `migrate:generate`는 이 표현식을 SQL 문에 함께 넣습니다.
+
+- 타입을 바꾸기 전에 컬럼의 기본값을 제거합니다. 그리고 타입을 바꾼 뒤에 엔티티의 `default`를 설정합니다. 엔티티가 선언하지 않은 기본값은 다시 설정하지 않습니다. 데이터베이스가 값을 생성하는 키는 예외입니다. `@PrimaryGeneratedColumn("uuid")` 컬럼에는 `gen_random_uuid()`를 설정합니다. 이전 기본값이 `uuid_generate_v4()`였으면 그 함수를 다시 설정합니다. 자동 증가 키에는 쓰던 시퀀스가 있을 때만 그 시퀀스의 `nextval()`을 기본값으로 다시 설정합니다. 이전 기본값은 생성된 `down()`이 복원합니다.
+- 새 타입에 맞지 않는 값이 하나라도 있으면 SQL 문이 실패하고 테이블은 그대로 남습니다. `int`로 바꾸는 컬럼의 `'abc'`나 `boolean`으로 바꾸는 `int` 컬럼의 `2`가 그 예입니다. `synchronize`는 기본 설정에서 이 에러를 경고 로그로 남기고 부팅을 계속합니다.
+- 값이 새 타입에 맞더라도 일부를 잃는 경우가 있습니다. 텍스트를 `decimal`로 바꾸면 값을 스케일에 맞춰 반올림합니다. 텍스트를 `timestamp`로 바꾸면 타임존이 사라집니다.
+- `failOnDestructiveChange: true`를 설정하면 `synchronize`는 `USING` 표현식이 필요한 변환을 거부합니다. `boolean`을 `int`로 바꾸는 경우는 예외입니다.
+
+ORM이 `USING` 표현식을 넣지 않는 변경도 있습니다. `int`를 `uuid`로 바꾸거나 `text`를 `bytea`로 바꾸는 경우가 그 예입니다. PostgreSQL이 이런 변경을 거부하므로 마이그레이션을 직접 작성하세요.
+
+PostgreSQL에서 생성된 `down()`은 컬럼을 이전 타입으로 되돌립니다. 길이와 정밀도도 복원합니다.
 
 diff가 비교하지 않는 항목을 수정한 뒤에 재시작하면 동기화가 성공한 것처럼 보이기 쉽습니다. 그래서 `synchronize`와 `migrate:generate`는 모두 이 사실을 알립니다. 이미 있던 테이블이 하나라도 있으면 `synchronize`는 부팅할 때마다 로그를 한 줄 남깁니다. 이 로그에는 엔티티가 실제로 쓰는 종류만 나열됩니다. 예를 들어 `default`는 어떤 컬럼이 선언했을 때만 목록에 들어갑니다.
 

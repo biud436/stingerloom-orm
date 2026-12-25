@@ -65,6 +65,7 @@ import {
   withDeclaredSize,
 } from "./generators/SchemaDiff";
 import { mySqlModifyDefinition } from "./generators/mySqlModifyColumn";
+import { convertsUp, postgresTypeActions } from "./generators/postgresTypeChange";
 import { InheritanceResolver } from "./InheritanceResolver";
 import { isTpcPolymorphicRoot } from "./TpcUnionSource";
 import { EntityMetadata } from "../decorators/Entity";
@@ -344,6 +345,16 @@ export class SchemaRegistrar {
     if (col.currentEnumValues && col.enumValues) {
       const kept = new Set(col.enumValues.map(storedMySqlEnumValue));
       if (col.currentEnumValues.some((value) => !kept.has(value))) return true;
+    }
+
+    // PostgreSQL: a conversion that a value may not fit, such as text to a
+    // uuid. Every boolean is an integer.
+    if (
+      this.ctx.isPostgres() &&
+      convertsUp(col) &&
+      !/^bool/i.test(col.currentType ?? "")
+    ) {
+      return true;
     }
 
     const cur = (col.currentType ?? "").toUpperCase();
@@ -1507,7 +1518,7 @@ export class SchemaRegistrar {
     // forces a full table rewrite even when the type is unchanged.
     const actions: string[] = [];
     if (col.typeChanged !== false) {
-      actions.push(`ALTER COLUMN ${columnName} TYPE ${typeExpr}`);
+      actions.push(...postgresTypeActions(col, columnName, typeExpr, "up"));
     }
     const targetNullable = col.nullable !== false;
     if (col.currentNullable !== undefined && col.currentNullable !== targetNullable) {

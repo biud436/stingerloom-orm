@@ -751,7 +751,7 @@ The refused pairs are on the diff result too, as `renameCandidates`, each with t
 
 > A rename is subject to `synchronize.failOnDestructiveChange`: with that flag on, synchronize refuses to rename and throws `ORM_SCHEMA_SYNC_DESTRUCTIVE_CHANGE` rather than move data at boot.
 
-> Schema Diff detects additions, deletions, and renames of tables and columns. Column type changes (e.g., changing VARCHAR to TEXT) are detected as `alterColumns` in the diff result, but write those as manual migrations for safety.
+> Schema Diff detects additions, deletions, and renames of tables and columns. Column type changes (e.g., changing VARCHAR to TEXT) are detected as `alterColumns` in the diff result. `synchronize: true` and `migrate:generate` turn them into SQL, so check first that the existing values fit the new type. On SQLite, `synchronize` logs a warning and skips them.
 
 ### ENUM Value Synchronization (PostgreSQL)
 
@@ -957,6 +957,17 @@ A default that no entity declares may not suit a type of another kind, for examp
 On MySQL / MariaDB the generated `down()` restores the previous definition.
 
 On PostgreSQL, a serial key changed from `int` to `bigint` also gets `ALTER SEQUENCE ... AS BIGINT`. Without it the sequence stops at 2147483647.
+
+On PostgreSQL, changing a `varchar` or `text` column to another type, such as `int`, `uuid`, `jsonb` or an enum, needs a `USING` expression. So does a change between `int` and `boolean`. `synchronize` and `migrate:generate` write it:
+
+- The column's default is dropped before the change, and the declared `default` is set after it. A default that no entity declares is not set again. A key that the database generates is the exception: a `@PrimaryGeneratedColumn("uuid")` column gets `gen_random_uuid()`, or `uuid_generate_v4()` if its default used that, and an auto-increment key gets the `nextval()` of its sequence again if it had one. The generated `down()` restores the previous default.
+- If one value does not fit the new type, the statement fails and the table stays as it was. That is the case for `'abc'` in a column that becomes `int`, or `2` in an `int` column that becomes `boolean`. By default `synchronize` logs the error as a warning and goes on with the boot.
+- A value can fit and still lose a part the new type does not hold. Text that becomes a `decimal` is rounded to its scale, and text that becomes a `timestamp` loses its time zone.
+- `failOnDestructiveChange: true` makes `synchronize` refuse every conversion that needs `USING`, except `boolean` to `int`.
+
+The ORM writes no `USING` for some changes, such as `int` to `uuid` or `text` to `bytea`. PostgreSQL refuses them, so write a migration by hand.
+
+On PostgreSQL the generated `down()` changes the column back to its previous type, with its length or precision.
 
 A restart after an edit that the diff does not compare would look like a successful sync, so both say so. When a table already existed, `synchronize` logs one line per boot listing the kinds your entities can run into -- a default is only listed when some column declares one, and so on:
 
