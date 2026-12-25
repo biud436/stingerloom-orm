@@ -78,6 +78,25 @@ export function carriedKey(
   return column ? carriedKeyValue(Entity, column, stored) : stored;
 }
 
+/**
+ * The property a row states the single-column key of `relation` under when it
+ * names no related entity: `${relation}Id`. An unrelated `@Column` may have
+ * that name. The key is then under the property that declares the join column,
+ * or under the configured `fkProperty`. With neither, the name stays the key's.
+ */
+export function relationKeyProperty(
+  relation: string,
+  joinColumn: string | undefined,
+  columns: readonly ColumnMetadata[] | undefined,
+  fkProperty?: string,
+): string {
+  const property = `${relation}Id`;
+  const namesake = columns?.find((col) => (col.propertyKey ?? col.name) === property);
+  if (!joinColumn || !namesake || namesake.name === joinColumn) return property;
+  const declared = columns?.find((col) => col.name === joinColumn);
+  return declared ? (declared.propertyKey ?? declared.name) : (fkProperty ?? property);
+}
+
 /** A property or column of an entity that holds a key. */
 export interface KeyField {
   entity: { name: string };

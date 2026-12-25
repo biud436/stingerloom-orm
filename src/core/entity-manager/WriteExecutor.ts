@@ -121,13 +121,12 @@ function keyParam(col: ColumnMetadata, value: unknown): unknown {
 
 /**
  * The property an item states column `part` of a relation's key under when it
- * names no related entity: `${relation}Id` or the configured `fkProperty`, and
- * the column's own name for a key over several columns.
+ * names no related entity: `keyProperty` (`${relation}Id`) or the configured
+ * `fkProperty`, and the column's own name for a key over several columns.
  */
 function shadowField(rel: ForeignKeyRelation, itemFields: EntityFields, part: number): string {
   if (isCompositeJoin(rel)) return rel.joinColumns[part].name;
-  const property = `${rel.propertyKey}Id`;
-  return itemFields[property] === undefined && rel.fkProperty ? rel.fkProperty : property;
+  return itemFields[rel.keyProperty] === undefined && rel.fkProperty ? rel.fkProperty : rel.keyProperty;
 }
 
 /** The value a row holds under `property`, which may be a declared column, as a statement binds it. */

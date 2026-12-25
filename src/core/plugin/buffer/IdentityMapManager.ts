@@ -384,7 +384,7 @@ export class IdentityMapManager {
       const backing = columns.find((c) => c.name === rel.joinColumn);
       const property = backing
         ? (backing.propertyKey ?? backing.name)
-        : (rel.fkProperty ?? `${rel.propertyKey}Id`);
+        : (rel.fkProperty ?? rel.keyProperty);
       // The key must never be written over the relation property itself.
       if (property === rel.propertyKey) continue;
       fields.push({

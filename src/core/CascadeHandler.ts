@@ -426,7 +426,10 @@ export class CascadeHandler {
         const key = this.compositeParentKey(entity, item, rel.propertyKey, pairs, savedParentId);
         assignKey = (child) => this.assignCompositeKey(child, RelatedEntity, key, rel.mappedBy);
       } else {
-        const fkKeys = fkWriteKeysFromManyToOne(matchingRelation, rel.mappedBy);
+        const fkKeys = {
+          ...fkWriteKeysFromManyToOne(matchingRelation, rel.mappedBy),
+          shadowKey: this.resolver.relationKeyProperty(RelatedEntity, rel.mappedBy, matchingRelation),
+        };
         const parentKey = this.referencedParentValue(entity, item, rel, matchingRelation?.references, savedParentId);
         const carried = this.carriedForeignKey(RelatedEntity, fkKeys, parentKey);
         assignKey = (child) => Object.assign(child, carried);
@@ -473,7 +476,7 @@ export class CascadeHandler {
       } else {
         const fkKeys = {
           fkColumn: owner.joinColumn,
-          shadowKey: `${owner.propertyKey}Id`,
+          shadowKey: this.resolver.relationKeyProperty(RelatedEntity, owner.propertyKey, owner),
           fkPropertyKey: owner.option?.fkProperty,
         };
         const parentKey = this.referencedParentValue(entity, item, rel, undefined, savedParentId);
@@ -1057,7 +1060,8 @@ export class CascadeHandler {
       if (!relatedPk) continue;
       // A read row carries the key under the FK shadow (or the configured
       // fkProperty); a join column without a shadow mapping keeps its name.
-      const keysOf = [rel.option?.fkProperty, `${rel.propertyKey}Id`, rel.joinColumn!].filter(
+      const shadow = this.resolver.relationKeyProperty(entity, rel.propertyKey, rel);
+      const keysOf = [rel.option?.fkProperty, shadow, rel.joinColumn!].filter(
         (key): key is string => !!key,
       );
       const ids = [

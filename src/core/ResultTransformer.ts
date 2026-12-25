@@ -22,6 +22,7 @@ import { ClazzType } from "../utils";
 import { ColumnMetadata } from "../scanner/ColumnScanner";
 import { resolveOneToOneJoinColumns } from "./RelationMetadataResolver";
 import { columnMetadataRead } from "./ColumnReadTransform";
+import { relationKeyProperty } from "./relationKeys";
 
 export type ForeignObject<T = any> = { [key: string]: T };
 
@@ -221,7 +222,7 @@ function getCachedColumnInfo(entityClass: MyClassConstructor<any>): CachedColumn
       if (!rel.name || !rel.propertyKey) continue;
       const shadow =
         fkPropertyByRelationProp.get(rel.propertyKey) ??
-        `${rel.propertyKey}Id`;
+        relationKeyProperty(rel.propertyKey, rel.name, columns);
       if (rel.name === shadow) continue;
       if (!remapMap) remapMap = new Map();
       // Don't clobber an explicit @Column remap entry.

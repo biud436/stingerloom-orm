@@ -667,7 +667,8 @@ export class RelationLoader {
       // ResultTransformer remaps the FK column onto its shadow property
       // (e.g. author_id -> authorId); a plain @ManyToOne keeps it under
       // the DB column name. Read the shadow first, then the join column.
-      const fkShadow = rel.option?.fkProperty ?? `${rel.columnName}Id`;
+      const fkShadow =
+        rel.option?.fkProperty ?? this.resolver.relationKeyProperty(entity, rel.columnName, rel);
       targets.push({
         propertyKey: rel.columnName,
         fkKeys: [[fkShadow, joinColumn]],
@@ -682,7 +683,8 @@ export class RelationLoader {
         compositeTarget(rel.propertyKey, rel, rel.getRelatedEntity() as ClazzType<any>);
         continue;
       }
-      const fkShadow = rel.option?.fkProperty ?? `${rel.propertyKey}Id`;
+      const fkShadow =
+        rel.option?.fkProperty ?? this.resolver.relationKeyProperty(entity, rel.propertyKey, rel);
       targets.push({
         propertyKey: rel.propertyKey,
         fkKeys: [[fkShadow, rel.joinColumn]],
