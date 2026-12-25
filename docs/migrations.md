@@ -931,7 +931,11 @@ MySQL / MariaDB refuse to change the type of a column that a foreign key uses. W
 
 Adding a constraint checks every row, which takes time on a large table. If a step fails, `synchronize` puts the columns and the constraints back. A generated migration does not: the statements that ran before the failure stay applied (see [MySQL and MariaDB](#mysql-and-mariadb)).
 
-When only one side changes to another type, the constraint could not be added again. It stays, and the server refuses the change. The other columns that foreign keys join to it keep their types as well. A primary key that the join table of a `@ManyToMany` relation references also changes on one side only, because the diff does not compare the columns of a join table that already exists. Change the type of such a key in a migration you write yourself.
+When only one side changes to another type, the constraint could not be added again. It stays, and the server refuses the change. The other columns that foreign keys join to it keep their types as well.
+
+The columns of a `@ManyToMany` join table have the types of the primary keys they reference, and those of an existing join table change with the keys. A string column that is longer than its key stays as it is, since it holds every key. On PostgreSQL, so does a `text` column, or an integer column wider than its key. When an entity is mapped to the join table, the types that entity declares apply instead.
+
+On SQLite, a join table that already exists stays as it is. When a key it references goes from a number to text, recreate it in a migration you write yourself. Otherwise a key such as `"007"` is stored as `7`, and the foreign key check fails.
 
 An index or a constraint counts as present when the table has one with the same name, the name the [naming strategy](./configuration.md#naming-strategy) gives it. On PostgreSQL the name is compared as the server stores it, cut to 63 bytes.
 
