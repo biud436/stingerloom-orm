@@ -294,6 +294,47 @@ describe("[Integration] SQLite: migrate:generate recreates a table for changes A
     expect(await sql(`SELECT "nick" FROM "mgtr_pet"`)).toEqual([{ nick: "rex" }]);
   }, 60000);
 
+  it("recreates a table whose relation column was renamed, with its key on the new name", async () => {
+    const joined = (joinColumn: string) => () => {
+      @Entity({ name: "mgtr_owner" })
+      class Owner {
+        @PrimaryGeneratedColumn() id!: number;
+      }
+      @Entity({ name: "mgtr_pet" })
+      class Pet {
+        @PrimaryGeneratedColumn() id!: number;
+        @ManyToOne(() => Owner, () => undefined, { onDelete: "CASCADE" })
+        @RelationColumn({ name: joinColumn })
+        owner!: Owner | null;
+      }
+      return [Owner, Pet];
+    };
+    await synchronize(() => joined("owner_id")().slice(0, 1));
+    await sql(
+      `CREATE TABLE "mgtr_pet" ("id" INTEGER PRIMARY KEY AUTOINCREMENT, ` +
+        `"owner_id" INTEGER NULL REFERENCES "mgtr_owner" ("id") ON DELETE CASCADE, UNIQUE ("owner_id"))`,
+      `INSERT INTO "mgtr_owner" DEFAULT VALUES`,
+      `INSERT INTO "mgtr_pet" ("owner_id") VALUES (1)`,
+    );
+    const before = await schema();
+
+    const { migration } = await generate(joined("ownerId"));
+    expect(await migrate(joined("ownerId"), migration!, "migrate:run")).toEqual(
+      expect.objectContaining({ success: true }),
+    );
+
+    expect(await sql(`SELECT "ownerId" FROM "mgtr_pet"`)).toEqual([{ ownerId: 1 }]);
+    expect(await sql(`PRAGMA foreign_key_list("mgtr_pet")`)).toEqual([
+      expect.objectContaining({ table: "mgtr_owner", from: "ownerId", on_delete: "CASCADE" }),
+    ]);
+    await expect(sql(`INSERT INTO "mgtr_pet" ("ownerId") VALUES (1)`)).rejects.toThrow(/UNIQUE/);
+    expect((await generate(joined("ownerId"))).up).toEqual([]);
+
+    await migrate(joined("ownerId"), migration!, "migrate:rollback");
+    expect(await sql(`SELECT "owner_id" FROM "mgtr_pet"`)).toEqual([{ owner_id: 1 }]);
+    expect(await schema()).toEqual(before);
+  }, 60000);
+
   it("keeps the UNIQUE constraint and foreign key of a hand-written table the entity does not declare", async () => {
     const tagged = (label: string) => () => {
       @Entity({ name: "mgtr_owner" })

@@ -672,9 +672,9 @@ Here is how it decides, per table:
 
 1. Gather the columns that would be **dropped** (in the DB, not in the entity) and the ones that would be **added** (in the entity, not in the DB).
 2. Pair up anything the entity declared with `@Column({ renamedFrom })`. An explicit hint always wins.
-3. For the rest, keep only pairs with a **compatible type** (and the same length/precision when the DB reports one).
+3. For the rest, keep only pairs with a **compatible type**, with the same length and precision as the database where the entity declares them. A `varchar` without a length counts as 255.
 4. Rename such a pair when the two names **read as the same column** and neither side has another equally plausible partner.
-5. Report everything else as a **rename candidate** and apply it as the declared drop + add.
+5. Report the other pairs step 3 kept as **rename candidates**. Every column that was not renamed is dropped and added as declared.
 
 Two names read as the same column when they are equal apart from case and separators (`user_name` -> `userName`), when one contains the other (`name` -> `fullName`, `legacyNote` -> `note`), or when they are within a small edit distance (`recieved_at` -> `received_at`). Unrelated names -- `legacyNote` -> `bio`, `createdAt` -> `updatedAt` -- are not renamed.
 
@@ -711,6 +711,12 @@ class SchemaDiff_1708000000000 extends Migration {
   }
 }
 ```
+
+When a column's nullability or another part of its definition changes along with its name, the `RENAME COLUMN` runs first and the other changes follow on the new name. SQLite is the exception: `synchronize` only renames and warns about the rest, and `migrate:generate` writes a migration that [recreates the table](#recreating-a-sqlite-table).
+
+> **Warning** A new length or precision is different. The pair is then not recognized by its names, so the column is dropped and added, and its values are lost. Declare `renamedFrom` to keep them.
+
+PostgreSQL treats names that differ only in case as different columns, so there changing the case is a rename too.
 
 #### Renaming to an unrelated name: `renamedFrom`
 

@@ -1050,7 +1050,54 @@ export class SchemaRegistrar {
     const isSafe = mode === "safe";
     const isFull = mode === true;
 
-    // 1. ADD COLUMNS (runs for both true and safe modes)
+    // Changes that "safe" mode declines to apply. Collected here and reported
+    // once at the end so a safe-mode boot is never silent about the schema
+    // drift it left in place.
+    const safeSkipped: SkippedSafeChange[] = [];
+
+    // 1. RENAME COLUMNS (only in true mode; safe reports and skips). First, so
+    // that every other change finds the column under the name the entity
+    // declares: its own ALTER, and a computed column that reads it.
+    if ((isFull || isDryRun) && diff.renamedColumns) {
+      for (const rename of diff.renamedColumns) {
+        const ddl = `ALTER TABLE ${this.ctx.wrapTable(rename.tableName)} RENAME COLUMN ${this.ctx.wrap(rename.oldColumnName)} TO ${this.ctx.wrap(rename.newColumnName)}`;
+        // A rename moves existing rows under a new name and cannot be undone
+        // by re-running the sync, so it answers to failOnDestructiveChange
+        // like a DROP does.
+        this.assertDestructiveAllowed(
+          "RENAME COLUMN",
+          `${rename.tableName}.${rename.oldColumnName} → ${rename.newColumnName}`,
+          policy,
+        );
+        if (isDryRun) {
+          this.logger.info(`[dry-run] ${ddl}`);
+        } else {
+          this.logger.warn(
+            `[sync] Renaming column ${rename.tableName}.${rename.oldColumnName} → ${rename.newColumnName}`,
+          );
+          this.logDdl(`[sync] ${ddl}`, policy);
+          try {
+            await driver.executeRaw(ddl);
+          } catch (err) {
+            this.handleDdlError(
+              err,
+              `Failed to rename column ${rename.tableName}.${rename.oldColumnName} → ${rename.newColumnName}`,
+              policy,
+            );
+          }
+        }
+      }
+    } else if (isSafe && diff.renamedColumns) {
+      for (const rename of diff.renamedColumns) {
+        safeSkipped.push({
+          kind: "RENAME COLUMN",
+          target: `${rename.tableName}.${rename.oldColumnName} → ${rename.newColumnName}`,
+          ddl: `ALTER TABLE ${this.ctx.wrapTable(rename.tableName)} RENAME COLUMN ${this.ctx.wrap(rename.oldColumnName)} TO ${this.ctx.wrap(rename.newColumnName)}`,
+        });
+      }
+    }
+
+    // 2. ADD COLUMNS (runs for both true and safe modes)
     for (const col of diff.addColumns) {
       const typeDef = this.buildAddColumnTypeDef(col, dialect);
       if (isDryRun) {
@@ -1082,7 +1129,7 @@ export class SchemaRegistrar {
       }
     }
 
-    // 1.5. ADD COMPUTED COLUMNS (ADD semantics: runs for both true and safe).
+    // 2.5. ADD COMPUTED COLUMNS (ADD semantics: runs for both true and safe).
     // Rendered through the shared ColumnDefinitionBuilder — the same
     // generated-column definition CREATE TABLE and migrate:generate emit.
     // Note: older SQLite (< 3.31, and STORED adds on many versions) rejects
@@ -1130,12 +1177,7 @@ export class SchemaRegistrar {
       }
     }
 
-    // Changes that "safe" mode declines to apply. Collected here and reported
-    // once at the end so a safe-mode boot is never silent about the schema
-    // drift it left in place.
-    const safeSkipped: SkippedSafeChange[] = [];
-
-    // 2. ALTER COLUMNS (only in true mode; safe reports and skips)
+    // 3. ALTER COLUMNS (only in true mode; safe reports and skips)
     if (isFull || isDryRun) {
       for (const col of diff.alterColumns) {
         const ddl = this.buildAlterColumnDDL(col, dialect);
@@ -1185,7 +1227,7 @@ export class SchemaRegistrar {
       }
     }
 
-    // 3. DROP COLUMNS (only in true mode; safe reports and skips)
+    // 4. DROP COLUMNS (only in true mode; safe reports and skips)
     if (isFull || isDryRun) {
       for (const col of diff.dropColumns) {
         // FK columns are excluded from DROP (they are managed in pass 2).
@@ -1233,46 +1275,6 @@ export class SchemaRegistrar {
           kind: "DROP COLUMN",
           target: `${col.tableName}.${col.columnName}`,
           ddl: `ALTER TABLE ${col.tableName} DROP COLUMN ${col.columnName}`,
-        });
-      }
-    }
-
-    // 4. RENAME COLUMNS (only in true mode; safe reports and skips)
-    if ((isFull || isDryRun) && diff.renamedColumns) {
-      for (const rename of diff.renamedColumns) {
-        const ddl = `ALTER TABLE ${this.ctx.wrapTable(rename.tableName)} RENAME COLUMN ${this.ctx.wrap(rename.oldColumnName)} TO ${this.ctx.wrap(rename.newColumnName)}`;
-        // A rename moves existing rows under a new name and cannot be undone
-        // by re-running the sync, so it answers to failOnDestructiveChange
-        // like a DROP does.
-        this.assertDestructiveAllowed(
-          "RENAME COLUMN",
-          `${rename.tableName}.${rename.oldColumnName} → ${rename.newColumnName}`,
-          policy,
-        );
-        if (isDryRun) {
-          this.logger.info(`[dry-run] ${ddl}`);
-        } else {
-          this.logger.warn(
-            `[sync] Renaming column ${rename.tableName}.${rename.oldColumnName} → ${rename.newColumnName}`,
-          );
-          this.logDdl(`[sync] ${ddl}`, policy);
-          try {
-            await driver.executeRaw(ddl);
-          } catch (err) {
-            this.handleDdlError(
-              err,
-              `Failed to rename column ${rename.tableName}.${rename.oldColumnName} → ${rename.newColumnName}`,
-              policy,
-            );
-          }
-        }
-      }
-    } else if (isSafe && diff.renamedColumns) {
-      for (const rename of diff.renamedColumns) {
-        safeSkipped.push({
-          kind: "RENAME COLUMN",
-          target: `${rename.tableName}.${rename.oldColumnName} → ${rename.newColumnName}`,
-          ddl: `ALTER TABLE ${this.ctx.wrapTable(rename.tableName)} RENAME COLUMN ${this.ctx.wrap(rename.oldColumnName)} TO ${this.ctx.wrap(rename.newColumnName)}`,
         });
       }
     }
