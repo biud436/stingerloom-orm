@@ -1028,13 +1028,15 @@ export class IdentityMapManager {
     relation: string,
   ): any {
     const property = this.oneToManyReferencedProperty(entityClass, ChildEntity, mappedBy);
-    if (!property) return this.getParentPkValue(instance, entityClass);
-    const value = instance[property];
+    const value = property
+      ? instance[property]
+      : this.getParentPkValue(instance, entityClass);
     if (value === undefined || value === null) {
+      const referenced = property ?? this.getColumnInfo(entityClass).pkColumns[0];
       throw new OrmError(
         OrmErrorCode.INVALID_QUERY,
-        `Cannot cascade ${entityClass.name}.${relation}: its rows reference ${entityClass.name}.${property}, which the ${entityClass.name} being flushed does not state.`,
-        `Set "${property}" on the ${entityClass.name}.`,
+        `Cannot cascade ${entityClass.name}.${relation}: its rows reference ${entityClass.name}.${referenced}, which the ${entityClass.name} being flushed does not state.`,
+        `Set "${referenced}" on the ${entityClass.name}.`,
       );
     }
     return value;
