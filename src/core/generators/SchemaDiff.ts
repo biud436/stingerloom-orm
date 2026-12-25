@@ -20,6 +20,7 @@ import { catalogName, fitGeneratedIndexName } from "./catalogName";
 import {
   collectTableColumns,
   collectTableComputedColumns,
+  type EntityColumnDef,
   tableOwnerEntity,
 } from "./entityColumns";
 import {
@@ -919,6 +920,14 @@ export class SchemaDiff {
       return readMySqlDefault(dbCol.column_default, dbCol.extra, dbCol.column_type, mariaDb);
     };
 
+    // PostgreSQL column names are case-sensitive once quoted, as the ORM always
+    // writes them: `userName` in the database is not the declared `username`.
+    // MySQL and SQLite resolve either spelling to the same column.
+    const nameKey = (name: string): string =>
+      dialect === "postgres" ? name : name.toLowerCase();
+    // Compares a renamed column with what the database has under its old name.
+    const compareRenamed = new Map<string, (rename: RenamedColumn) => Promise<void>>();
+
     const existingSqliteTables = new Map<
       string,
       { entity: ClazzType<any>; dbColumns: DbColumnInfo[] }
@@ -953,155 +962,171 @@ export class SchemaDiff {
 
       const dbColumnMap = new Map<string, DbColumnInfo>();
       for (const col of dbColumns) {
-        dbColumnMap.set(col.column_name.toLowerCase(), col);
+        dbColumnMap.set(nameKey(col.column_name), col);
       }
       if (sqliteRebuilds) existingSqliteTables.set(tableName, { entity, dbColumns });
 
       const entityColumnNames = new Set<string>();
 
-      for (const col of entityColumns) {
-        const colName = col.name ?? "unknown";
-        entityColumnNames.add(colName.toLowerCase());
-        const dbCol = dbColumnMap.get(colName.toLowerCase());
+      /** What the entity declares for a column, in the diff's terms. */
+      const declare = (col: EntityColumnDef) => {
         const declared = this.declareColumnType(
           col.options,
           tableName,
-          colName,
+          col.name ?? "unknown",
           dialect,
           columnBuilder,
         );
         // Length/precision must not be appended after `[]` or after a named
         // enum type ("TEXT[](255)" / `"public"."x_enum"(255)` are both
         // invalid), so those columns report none.
-        const expectedLength = declared.namedType ? null : declared.length;
-        const expectedPrecision = declared.namedType
-          ? null
-          : (col.options?.precision ?? null);
-        const expectedScale = declared.namedType
-          ? null
-          : (col.options?.scale ?? null);
+        return {
+          declared,
+          expectedLength: declared.namedType ? null : declared.length,
+          expectedPrecision: declared.namedType
+            ? null
+            : (col.options?.precision ?? null),
+          expectedScale: declared.namedType ? null : (col.options?.scale ?? null),
+        };
+      };
 
-        if (!dbCol) {
-          // Column exists in entity but not in DB — needs to be added
-          result.addColumns.push({
-            tableName,
-            ...pin,
-            columnName: colName,
-            columnType: declared.ddl,
-            comparisonType: declared.compare,
-            ...(col.options?.renamedFrom
-              ? { renamedFrom: col.options.renamedFrom }
-              : {}),
-            ...(col.options?.default !== undefined
-              ? { defaultValue: col.options.default }
-              : {}),
-            nullable: col.options?.nullable ?? false,
-            expectedLength,
-            expectedPrecision,
-            expectedScale,
-            enumValues: col.options?.enumValues,
-          });
-        } else {
-          // Column exists in both — check for type changes
-          const expectedType = declared.compare;
-          const actualType = dbCol.data_type.toUpperCase();
+      /** Lists what differs between a declared column and the database's. */
+      const compareColumn = async (col: EntityColumnDef, dbCol: DbColumnInfo): Promise<void> => {
+        const colName = col.name ?? "unknown";
+        const { declared, expectedLength, expectedPrecision, expectedScale } = declare(col);
+        const expectedType = declared.compare;
+        const actualType = dbCol.data_type.toUpperCase();
 
-          // Expected nullability mirrors the CREATE path exactly
-          // (BaseColumnDefinitionBuilder: `option.nullable ? NULL : NOT NULL`),
-          // so a schema freshly created by this ORM never reports a spurious
-          // nullability diff. `is_nullable` is normalized to "YES"/"NO" across
-          // all three dialects by getDbColumns().
-          const expectedNullable = col.options?.nullable ?? false;
-          const dbNullable =
-            (dbCol.is_nullable ?? "").toString().toUpperCase() === "YES";
-          // MySQL carries an ENUM's values in the column type itself, so
-          // they are compared here; PostgreSQL keeps them in a named type,
-          // which detectEnumChanges() compares.
-          const currentEnumValues =
-            dialect === "mysql"
-              ? parseMySqlEnumValues(dbCol.column_type)
-              : undefined;
-          const currentDefault = detectDefaults
-            ? await readDefault(dbCol)
+        // Expected nullability mirrors the CREATE path exactly
+        // (BaseColumnDefinitionBuilder: `option.nullable ? NULL : NOT NULL`),
+        // so a schema freshly created by this ORM never reports a spurious
+        // nullability diff. `is_nullable` is normalized to "YES"/"NO" across
+        // all three dialects by getDbColumns().
+        const expectedNullable = col.options?.nullable ?? false;
+        const dbNullable =
+          (dbCol.is_nullable ?? "").toString().toUpperCase() === "YES";
+        // MySQL carries an ENUM's values in the column type itself, so
+        // they are compared here; PostgreSQL keeps them in a named type,
+        // which detectEnumChanges() compares.
+        const currentEnumValues =
+          dialect === "mysql"
+            ? parseMySqlEnumValues(dbCol.column_type)
             : undefined;
+        const currentDefault = detectDefaults
+          ? await readDefault(dbCol)
+          : undefined;
 
-          const alter = (typeChanged: boolean): ColumnChange => ({
+        const alter = (typeChanged: boolean): ColumnChange => ({
+          tableName,
+          ...pin,
+          columnName: colName,
+          columnType: declared.ddl,
+          comparisonType: declared.compare,
+          currentType: dbCol.data_type,
+          ...(dbCol.column_type
+            ? { currentColumnType: dbCol.column_type }
+            : {}),
+          ...(currentEnumValues ? { currentEnumValues } : {}),
+          ...(col.options?.default !== undefined
+            ? { defaultValue: col.options.default }
+            : {}),
+          ...(currentDefault
+            ? { currentDefault: currentDefault.sql ?? null }
+            : {}),
+          // Carry the declared nullability — MySQL's MODIFY COLUMN restates
+          // the whole definition, so omitting this silently drops NOT NULL.
+          nullable: expectedNullable,
+          currentNullable: dbNullable,
+          ...(typeChanged ? {} : { typeChanged: false }),
+          expectedLength,
+          actualLength: dbCol.character_maximum_length ?? null,
+          expectedPrecision,
+          actualPrecision: dbCol.numeric_precision ?? null,
+          expectedScale,
+          actualScale: dbCol.numeric_scale ?? null,
+          enumValues: col.options?.enumValues,
+        });
+
+        const alterCount = result.alterColumns.length;
+        if (!this.typesMatch(expectedType, actualType, dialect)) {
+          result.alterColumns.push(alter(true));
+        } else if (!this.lengthsMatch(expectedLength, col.options, dbCol)) {
+          // Types match but length/precision differs
+          result.alterColumns.push(alter(true));
+        } else if (
+          mySqlEnumValuesChanged(col.options?.enumValues, currentEnumValues)
+        ) {
+          // Both are ENUM, but the value list changed.
+          result.alterColumns.push(alter(true));
+        } else if (expectedNullable !== dbNullable && !col.options?.primary) {
+          // Type and length match, but nullability drifted — emit a
+          // nullability-only alter. Primary-key columns are skipped: their
+          // nullability is structurally fixed and dialect-quirky (SQLite's
+          // `INTEGER PRIMARY KEY` reports notnull=0 / is_nullable="YES").
+          // `typeChanged: false` tells the generators to skip the TYPE rewrite
+          // and emit only `SET/DROP NOT NULL` (Postgres) or restate the column
+          // via `MODIFY COLUMN` (MySQL).
+          result.alterColumns.push(alter(false));
+        }
+
+        // MySQL's MODIFY COLUMN above already writes the declared default.
+        const declaredDefault = col.options?.default;
+        if (
+          currentDefault &&
+          declaredDefault !== undefined &&
+          !col.options?.primary &&
+          !col.options?.autoIncrement &&
+          !col.options?.generationStrategy &&
+          !(dialect === "mysql" && result.alterColumns.length > alterCount) &&
+          !defaultMatches(declaredDefault, currentDefault)
+        ) {
+          result.alterDefaults!.push({
             tableName,
             ...pin,
             columnName: colName,
-            columnType: declared.ddl,
-            comparisonType: declared.compare,
-            currentType: dbCol.data_type,
-            ...(dbCol.column_type
-              ? { currentColumnType: dbCol.column_type }
+            defaultValue: declaredDefault,
+            ...(currentDefault.sql !== undefined
+              ? { currentDefault: currentDefault.sql }
               : {}),
-            ...(currentEnumValues ? { currentEnumValues } : {}),
-            ...(col.options?.default !== undefined
-              ? { defaultValue: col.options.default }
-              : {}),
-            ...(currentDefault
-              ? { currentDefault: currentDefault.sql ?? null }
-              : {}),
-            // Carry the declared nullability — MySQL's MODIFY COLUMN restates
-            // the whole definition, so omitting this silently drops NOT NULL.
-            nullable: expectedNullable,
-            currentNullable: dbNullable,
-            ...(typeChanged ? {} : { typeChanged: false }),
-            expectedLength,
-            actualLength: dbCol.character_maximum_length ?? null,
-            expectedPrecision,
-            actualPrecision: dbCol.numeric_precision ?? null,
-            expectedScale,
-            actualScale: dbCol.numeric_scale ?? null,
-            enumValues: col.options?.enumValues,
+            ...(dialect === "mysql" ? { nullable: dbNullable } : {}),
           });
-
-          const alterCount = result.alterColumns.length;
-          if (!this.typesMatch(expectedType, actualType, dialect)) {
-            result.alterColumns.push(alter(true));
-          } else if (!this.lengthsMatch(expectedLength, col.options, dbCol)) {
-            // Types match but length/precision differs
-            result.alterColumns.push(alter(true));
-          } else if (
-            mySqlEnumValuesChanged(col.options?.enumValues, currentEnumValues)
-          ) {
-            // Both are ENUM, but the value list changed.
-            result.alterColumns.push(alter(true));
-          } else if (expectedNullable !== dbNullable && !col.options?.primary) {
-            // Type and length match, but nullability drifted — emit a
-            // nullability-only alter. Primary-key columns are skipped: their
-            // nullability is structurally fixed and dialect-quirky (SQLite's
-            // `INTEGER PRIMARY KEY` reports notnull=0 / is_nullable="YES").
-            // `typeChanged: false` tells the generators to skip the TYPE rewrite
-            // and emit only `SET/DROP NOT NULL` (Postgres) or restate the column
-            // via `MODIFY COLUMN` (MySQL).
-            result.alterColumns.push(alter(false));
-          }
-
-          // MySQL's MODIFY COLUMN above already writes the declared default.
-          const declaredDefault = col.options?.default;
-          if (
-            currentDefault &&
-            declaredDefault !== undefined &&
-            !col.options?.primary &&
-            !col.options?.autoIncrement &&
-            !col.options?.generationStrategy &&
-            !(dialect === "mysql" && result.alterColumns.length > alterCount) &&
-            !defaultMatches(declaredDefault, currentDefault)
-          ) {
-            result.alterDefaults!.push({
-              tableName,
-              ...pin,
-              columnName: colName,
-              defaultValue: declaredDefault,
-              ...(currentDefault.sql !== undefined
-                ? { currentDefault: currentDefault.sql }
-                : {}),
-              ...(dialect === "mysql" ? { nullable: dbNullable } : {}),
-            });
-          }
         }
+      };
+
+      for (const col of entityColumns) {
+        const colName = col.name ?? "unknown";
+        entityColumnNames.add(nameKey(colName));
+        const dbCol = dbColumnMap.get(nameKey(colName));
+        if (dbCol) {
+          await compareColumn(col, dbCol);
+          continue;
+        }
+        // Column exists in entity but not in DB — needs to be added
+        const { declared, expectedLength, expectedPrecision, expectedScale } = declare(col);
+        result.addColumns.push({
+          tableName,
+          ...pin,
+          columnName: colName,
+          columnType: declared.ddl,
+          comparisonType: declared.compare,
+          ...(col.options?.renamedFrom
+            ? { renamedFrom: col.options.renamedFrom }
+            : {}),
+          ...(col.options?.default !== undefined
+            ? { defaultValue: col.options.default }
+            : {}),
+          nullable: col.options?.nullable ?? false,
+          expectedLength,
+          expectedPrecision,
+          expectedScale,
+          enumValues: col.options?.enumValues,
+        });
       }
+      compareRenamed.set(tableName, async (rename) => {
+        const col = entityColumns.find((c) => c.name === rename.newColumnName);
+        const dbCol = dbColumnMap.get(nameKey(rename.oldColumnName));
+        if (col && dbCol) await compareColumn(col, dbCol);
+      });
 
       // @ComputedColumn handling: a generated column that already exists is
       // recognized as entity-owned (so the drop scan below never flags it —
@@ -1110,8 +1135,8 @@ export class SchemaDiff {
       // addComputedColumns entry; an existing one is never type-compared
       // (expression drift is left to hand-written migrations).
       for (const cc of this.getComputedColumns(entity)) {
-        entityColumnNames.add(cc.name.toLowerCase());
-        if (!dbColumnMap.has(cc.name.toLowerCase())) {
+        entityColumnNames.add(nameKey(cc.name));
+        if (!dbColumnMap.has(nameKey(cc.name))) {
           result.addComputedColumns!.push({ tableName, ...pin, column: cc });
         }
       }
@@ -1162,6 +1187,11 @@ export class SchemaDiff {
 
     // Detect column renames: match 1:1 add/drop pairs with same type per table
     this.detectRenames(result, dialect);
+    // A renamed column may have changed in other ways too: its length, its
+    // nullability, its default. Those changes run on its new name.
+    for (const rename of result.renamedColumns ?? []) {
+      await compareRenamed.get(rename.tableName)?.(rename);
+    }
 
     if (sqliteRebuilds) {
       await this.detectSqliteRebuilds(result, existingSqliteTables, queryRunner);
@@ -2230,7 +2260,10 @@ export class SchemaDiff {
 
   /**
    * Whether a dropped column could hold the added column's values unchanged:
-   * same type, and same length/precision when the DB reported any.
+   * same type, and the same length/precision where the entity declares one
+   * and the database reports one. The database reports sizes no entity
+   * declares — 32 for a PostgreSQL INTEGER, 65535 for a MySQL TEXT, the
+   * longest label of a MySQL ENUM — and those say nothing about the pair.
    */
   private renameTypesCompatible(
     add: ColumnChange,
@@ -2243,14 +2276,12 @@ export class SchemaDiff {
     const dropType = (drop.currentType ?? "").toUpperCase();
     if (!this.typesMatch(addType, dropType, dialect)) return false;
 
-    // Only compare sizes when the DB reported any.
-    const hasLengthInfo =
-      drop.actualLength != null || drop.actualPrecision != null;
-    if (!hasLengthInfo) return true;
+    const agree = (declared?: number | null, actual?: number | null): boolean =>
+      declared == null || actual == null || declared === actual;
     return (
-      (add.expectedLength ?? null) === (drop.actualLength ?? null) &&
-      (add.expectedPrecision ?? null) === (drop.actualPrecision ?? null) &&
-      (add.expectedScale ?? null) === (drop.actualScale ?? null)
+      agree(add.expectedLength || null, drop.actualLength) &&
+      agree(add.expectedPrecision, drop.actualPrecision) &&
+      agree(add.expectedScale, drop.actualScale)
     );
   }
 

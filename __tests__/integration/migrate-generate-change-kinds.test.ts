@@ -155,6 +155,61 @@ describe.each(drivers)(
       ).toEqual(["id", "nickname"]);
     }, 60000);
 
+    it("renames a column before the changes that need its new name", async () => {
+      const v1 = () => {
+        @Entity({ name: "mgck_d_rename" })
+        class Line {
+          @PrimaryGeneratedColumn() id!: number;
+          @Column({ type: "int" }) item_count!: number;
+          @Column({ type: "varchar", length: 10 }) memo!: string;
+        }
+        return [Line];
+      };
+      const v2 = () => {
+        @Entity({ name: "mgck_d_rename" })
+        class Line {
+          @PrimaryGeneratedColumn() id!: number;
+          @Column({ type: "int" }) itemCount!: number;
+          @Column({ type: "varchar", length: 40, nullable: true, renamedFrom: "memo" })
+          remark!: string | null;
+          @ComputedColumn({
+            expression: `${q("itemCount")} * 10`,
+            type: "int",
+            stored: true,
+          })
+          total!: number;
+        }
+        return [Line];
+      };
+
+      const { up, down } = await generate(v1, v2);
+      const rows = await apply(up, v2, async (conn) => {
+        await conn.em.query(
+          `INSERT INTO ${q("mgck_d_rename")} (${q("itemCount")}, ${q("remark")}) VALUES (2, '${"r".repeat(40)}'), (3, NULL)`,
+        );
+        return conn.em.query(
+          `SELECT ${q("itemCount")} AS n, ${q("total")} AS total FROM ${q("mgck_d_rename")} ORDER BY ${q("id")}`,
+        );
+      });
+      expect(rows).toEqual([
+        { n: 2, total: 20 },
+        { n: 3, total: 30 },
+      ]);
+
+      await apply(
+        [`DELETE FROM ${q("mgck_d_rename")}`, ...down],
+        v1,
+        async (conn) => {
+          expect(await columnNames(conn, "mgck_d_rename")).toEqual(["id", "item_count", "memo"]);
+          await expect(
+            conn.em.query(
+              `INSERT INTO ${q("mgck_d_rename")} (${q("item_count")}, ${q("memo")}) VALUES (1, NULL)`,
+            ),
+          ).rejects.toThrow();
+        },
+      );
+    }, 60000);
+
     it("writes a migration for an added computed column alone", async () => {
       const v2 = () => {
         @Entity({ name: "mgck_d_computed" })

@@ -320,16 +320,22 @@ export class SchemaDiffMigrationGenerator {
         );
       }
     }
+    // The new table has its renamed columns under their new names, so a key or
+    // a UNIQUE constraint that comes along names them that way.
+    const renamed = (column: string): string =>
+      renames.find((rename) => same(rename.oldColumnName)(column))?.newColumnName ?? column;
     const foreignKeys = sg.declaredForeignKeys(entity);
-    const keptForeignKeys = rebuild.foreignKeys.filter(
-      (fk) =>
-        !foreignKeys.some(
-          (declaredKey) =>
-            fk.columns.length === declaredKey.columns.length &&
-            fk.columns.every((column, i) => same(column)(declaredKey.columns[i])) &&
-            same(fk.referencedTable)(declaredKey.referencedTable),
-        ),
-    );
+    const keptForeignKeys = rebuild.foreignKeys
+      .map((fk) => ({ ...fk, columns: fk.columns.map(renamed) }))
+      .filter(
+        (fk) =>
+          !foreignKeys.some(
+            (declaredKey) =>
+              fk.columns.length === declaredKey.columns.length &&
+              fk.columns.every((column, i) => same(column)(declaredKey.columns[i])) &&
+              same(fk.referencedTable)(declaredKey.referencedTable),
+          ),
+      );
     const temporary = rebuildName(tableName);
     const create = sg.generateSqliteRebuildDDL(
       entity,
@@ -341,7 +347,7 @@ export class SchemaDiffMigrationGenerator {
       [
         ...keptForeignKeys.map(sqliteForeignKeyClause),
         ...rebuild.uniqueConstraints.map(
-          (columns) => `UNIQUE (${columns.map(sqliteId).join(", ")})`,
+          (columns) => `UNIQUE (${columns.map(renamed).map(sqliteId).join(", ")})`,
         ),
       ],
     );
@@ -367,15 +373,10 @@ export class SchemaDiffMigrationGenerator {
           !dropped.some((change) => same(change.indexName)(index.name)),
       )
       .map((index) => {
-        const touched = index.columns?.some((column) =>
-          renames.some((rename) => same(rename.oldColumnName)(column)),
-        );
+        const touched = index.columns?.some((column) => renamed(column) !== column);
         if (!touched || /\bWHERE\b/i.test(index.definition)) return index.definition;
         const unique = /^\s*CREATE\s+UNIQUE\b/i.test(index.definition) ? "UNIQUE " : "";
-        const columns = index.columns!.map(
-          (column) =>
-            renames.find((rename) => same(rename.oldColumnName)(column))?.newColumnName ?? column,
-        );
+        const columns = index.columns!.map(renamed);
         return `CREATE ${unique}INDEX ${sqliteId(index.name)} ON ${sqliteId(tableName)} (${columns.map(sqliteId).join(", ")})`;
       });
 
@@ -778,6 +779,11 @@ export class SchemaDiffMigrationGenerator {
     // New tables, with their indexes, foreign keys and join tables
     sqls.push(...this.newTableUpSql(diff, dialect));
 
+    // Rename columns, before the changes made under their new names
+    for (const rename of diff.renamedColumns ?? []) {
+      sqls.push(this.buildRenameColumnSql(rename, dialect));
+    }
+
     // Add columns
     for (const col of diff.addColumns) {
       sqls.push(this.buildAddColumnSql(col, dialect));
@@ -797,11 +803,6 @@ export class SchemaDiffMigrationGenerator {
     // Column defaults, once the columns have their new types
     for (const change of diff.alterDefaults ?? []) {
       sqls.push(this.alterDefaultSql(change, "up", dialect));
-    }
-
-    // Rename columns
-    for (const rename of diff.renamedColumns ?? []) {
-      sqls.push(this.buildRenameColumnSql(rename, dialect));
     }
 
     // Indexes dropped from existing tables, before any that reuses a name
@@ -930,6 +931,11 @@ export class SchemaDiffMigrationGenerator {
       stmts.push(this.wrapSqlInQuery(ddl));
     }
 
+    // Rename columns, before the changes made under their new names
+    for (const rename of diff.renamedColumns ?? []) {
+      stmts.push(this.wrapSqlInQuery(this.buildRenameColumnSql(rename, dialect)));
+    }
+
     // Add columns
     for (const col of diff.addColumns) {
       stmts.push(this.wrapSqlInQuery(this.buildAddColumnSql(col, dialect)));
@@ -957,11 +963,6 @@ export class SchemaDiffMigrationGenerator {
           this.alterDefaultSql(change, "up", dialect),
         ),
       );
-    }
-
-    // Rename columns
-    for (const rename of diff.renamedColumns ?? []) {
-      stmts.push(this.wrapSqlInQuery(this.buildRenameColumnSql(rename, dialect)));
     }
 
     // Renames the diff refused to guess: the ADD/DROP above is what the

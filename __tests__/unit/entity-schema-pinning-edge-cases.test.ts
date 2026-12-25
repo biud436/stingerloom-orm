@@ -602,8 +602,8 @@ describe("migrate:generate with pinned entities (PostgreSQL)", () => {
     });
     const { up } = generator.dryRun(diff, "postgres");
     expect(up).toEqual([
-      `ALTER TABLE "pin_ledger" ADD COLUMN "note" VARCHAR(20) NULL`,
       `ALTER TABLE "pin_ledger" RENAME COLUMN "code" TO "sku"`,
+      `ALTER TABLE "pin_ledger" ADD COLUMN "note" VARCHAR(20) NULL`,
     ]);
   });
 

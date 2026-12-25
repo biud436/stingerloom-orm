@@ -171,6 +171,173 @@ describe("SchemaDiff — column rename inference guard", () => {
     });
   });
 
+  describe("sizes the catalog reports for a type that declares none", () => {
+    @Entity({ name: "rg_sizes" })
+    class RgSizes {
+      @PrimaryGeneratedColumn()
+      id!: number;
+
+      @Column({ type: "int" })
+      userAge!: number;
+
+      @Column({ type: "decimal" })
+      unitPrice!: number;
+
+      @Column({ type: "text" })
+      longBio!: string;
+
+      @Column({ type: "enum", enumValues: ["draft", "live"] })
+      postState!: string;
+    }
+
+    // [data_type, character_maximum_length, numeric_precision, numeric_scale]
+    it.each([
+      [
+        "mysql" as const,
+        {
+          user_age: ["int", null, 10, 0],
+          unit_price: ["decimal", null, 10, 2],
+          long_bio: ["text", 65535, null, null],
+          post_state: ["enum", 5, null, null],
+        },
+      ],
+      [
+        "postgres" as const,
+        {
+          user_age: ["integer", null, 32, 0],
+          unit_price: ["numeric", null, 10, 2],
+          long_bio: ["text", null, null, null],
+          post_state: ["USER-DEFINED", null, null, null],
+        },
+      ],
+    ])("does not turn the rename into a drop + add on %s", async (dialect, columns) => {
+      const rows = Object.entries(columns).map(([name, [type, length, precision, scale]]) => ({
+        column_name: name,
+        data_type: type,
+        is_nullable: "NO",
+        character_maximum_length: length,
+        numeric_precision: precision,
+        numeric_scale: scale,
+        ...(type === "enum" ? { column_type: "enum('draft','live')" } : {}),
+      }));
+
+      const id = { ...idRow, data_type: dialect === "postgres" ? "integer" : "int" };
+      const result = await new SchemaDiff().diff([RgSizes], runnerFor([id, ...rows]), dialect);
+
+      expect(
+        result.renamedColumns!.map((r) => `${r.oldColumnName} -> ${r.newColumnName}`),
+      ).toEqual([
+        "user_age -> userAge",
+        "unit_price -> unitPrice",
+        "long_bio -> longBio",
+        "post_state -> postState",
+      ]);
+      expect(result.addColumns).toHaveLength(0);
+      expect(result.dropColumns).toHaveLength(0);
+      expect(result.alterColumns).toHaveLength(0);
+    });
+
+    it("still drops and adds a column declared with another length", async () => {
+      @Entity({ name: "rg_length" })
+      class RgLength {
+        @PrimaryGeneratedColumn()
+        id!: number;
+
+        @Column({ type: "varchar", length: 40, nullable: true })
+        userName!: string;
+      }
+
+      const result = await new SchemaDiff().diff(
+        [RgLength],
+        runnerFor([idRow, varchar("user_name", 20)]),
+        "mysql",
+      );
+
+      expect(result.renamedColumns).toHaveLength(0);
+      expect(result.dropColumns.map((c) => c.columnName)).toEqual(["user_name"]);
+    });
+  });
+
+  describe("a rename with other changes", () => {
+    @Entity({ name: "rg_changed" })
+    class RgChanged {
+      @PrimaryGeneratedColumn()
+      id!: number;
+
+      @Column({ type: "varchar", length: 40, renamedFrom: "legacyNote" })
+      bio!: string;
+    }
+
+    it("alters the column under its new name", async () => {
+      const result = await new SchemaDiff().diff(
+        [RgChanged],
+        runnerFor([{ ...idRow, data_type: "integer" }, varchar("legacyNote", 20)]),
+        "postgres",
+      );
+
+      expect(result.renamedColumns).toHaveLength(1);
+      expect(result.alterColumns).toEqual([
+        expect.objectContaining({
+          columnName: "bio",
+          expectedLength: 40,
+          actualLength: 20,
+          nullable: false,
+          currentNullable: true,
+        }),
+      ]);
+    });
+
+    it("writes the rename first in up() and last in down()", async () => {
+      const result = await new SchemaDiff().diff(
+        [RgChanged],
+        runnerFor([idRow, varchar("legacyNote", 20)]),
+        "mysql",
+      );
+      const { up, down } = new SchemaDiffMigrationGenerator().dryRun(result, "mysql");
+
+      expect(up).toEqual([
+        "ALTER TABLE `rg_changed` RENAME COLUMN `legacyNote` TO `bio`",
+        "ALTER TABLE `rg_changed` MODIFY COLUMN `bio` VARCHAR(40) NOT NULL",
+      ]);
+      expect(down).toHaveLength(2);
+      expect(down[0]).toContain("MODIFY COLUMN `bio`");
+      expect(down[1]).toBe("ALTER TABLE `rg_changed` RENAME COLUMN `bio` TO `legacyNote`");
+    });
+  });
+
+  describe("names that differ in case only", () => {
+    @Entity({ name: "rg_case" })
+    class RgCase {
+      @PrimaryGeneratedColumn()
+      id!: number;
+
+      @Column({ type: "varchar", length: 100, nullable: true })
+      username!: string;
+    }
+
+    it("are two columns on PostgreSQL, so the column is renamed", async () => {
+      const result = await new SchemaDiff().diff(
+        [RgCase],
+        runnerFor([{ ...idRow, data_type: "integer" }, varchar("userName")]),
+        "postgres",
+      );
+      expect(result.renamedColumns).toEqual([
+        expect.objectContaining({ oldColumnName: "userName", newColumnName: "username" }),
+      ]);
+    });
+
+    it("are one column on MySQL, so nothing changes", async () => {
+      const result = await new SchemaDiff().diff(
+        [RgCase],
+        runnerFor([idRow, varchar("userName")]),
+        "mysql",
+      );
+      expect(result.renamedColumns).toHaveLength(0);
+      expect(result.addColumns).toHaveLength(0);
+      expect(result.dropColumns).toHaveLength(0);
+    });
+  });
+
   describe("ambiguous pairs", () => {
     it("refuses when two dropped columns are equally plausible", async () => {
       @Entity({ name: "rg_ticket" })
