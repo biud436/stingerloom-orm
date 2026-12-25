@@ -23,15 +23,15 @@ import {
   joinTableOf,
   resolveFkColumn,
   resolveFkWriteKeys,
-  assignFkValue,
+  foreignKeyValues,
   readLoadedRelationValue,
-  FkWriteKeys,
 } from "./CollectionTracker";
 import {
   IdentityMapManager,
   EntityInstance,
   ColumnValueMap,
   ForeignKeyField,
+  OneToManyKeyPart,
 } from "./IdentityMapManager";
 import type { EntityManager } from "../../EntityManager";
 import type { FlushEventType } from "./BufferPreview";
@@ -155,6 +155,22 @@ export interface PreviewRun {
   unlinked: Set<string>;
   /** A number for each row without a key, to name its links by. */
   keyless: Map<EntityInstance, number>;
+}
+
+/** Whether a criteria value is an operator form such as `{ gt: 1 }` and no key. */
+function isOperatorObject(value: unknown): boolean {
+  return !!value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype;
+}
+
+/** Whether a criteria value names one key. */
+function isKeyValue(value: unknown): boolean {
+  return !Array.isArray(value) && !isOperatorObject(value);
+}
+
+/** A key, or each key of a list, through `convert`. */
+function convertKeys(keys: unknown, convert: ((value: unknown) => unknown) | undefined): unknown {
+  if (!convert) return keys;
+  return Array.isArray(keys) ? keys.map(convert) : convert(keys);
 }
 
 /**
@@ -329,41 +345,9 @@ export class CascadeProcessor {
   }
 
   /**
-   * Assign the parent PK to every FK write target of `child`, reporting
-   * whether any target actually changed. The report matters for tracked
-   * children whose FK property is not the target the cascade writes (an
-   * explicit `fkProperty` besides the `${relation}Id` shadow): the snapshot
-   * diff alone may not see the reparent, and the write would be skipped as
-   * "clean".
-   */
-  private assignFkDetectingChange(
-    child: EntityInstance,
-    keys: FkWriteKeys,
-    parentPk: any,
-  ): boolean {
-    // Never READ keys.fkColumn here: its legacy fallback is the relation
-    // property itself, where a read fires the lazy-load getter (a hidden
-    // query mid-flush) and returns a Promise that would always compare as
-    // "changed". Detection only needs the keys em.save actually resolves the
-    // FK from — the shadow accessor and the explicit fkProperty — read via
-    // own-descriptor so no getter can fire.
-    const beforeShadow = readOwnDataValue(child, keys.shadowKey);
-    const beforeProp =
-      keys.fkPropertyKey !== undefined
-        ? readOwnDataValue(child, keys.fkPropertyKey)
-        : undefined;
-    assignFkValue(child, keys, parentPk);
-    return (
-      beforeShadow !== parentPk ||
-      (keys.fkPropertyKey !== undefined && beforeProp !== parentPk)
-    );
-  }
-
-  /**
    * Writes a key over several columns onto `child` (see
    * `oneToManyCompositeKey`), reporting whether any of its properties
-   * changed. Read through own descriptors, as {@link assignFkDetectingChange}
-   * does, so no getter fires.
+   * changed. Read through own descriptors, so no getter fires.
    */
   private assignKeyDetectingChange(child: EntityInstance, key: ColumnValueMap): boolean {
     let changed = false;
@@ -393,18 +377,28 @@ export class CascadeProcessor {
       ? undefined
       : this.idMap.requireOneToManyParentKey(instance, entityClass, ChildEntity, mappedBy, relation);
     const [field] = this.keyFieldsOf(ChildEntity, mappedBy);
+    const keyFor = (property: string) => this.idMap.carriedKey(ChildEntity, property, parentPk);
     const key = parts
       ? this.idMap.requireOneToManyCompositeKey(instance, entityClass, parts, relation)
-      : field && { [field.property]: parentPk };
+      : field && { [field.property]: keyFor(field.property) };
     if (key) return (child) => this.giveKey(child, ChildEntity, mappedBy, instance, key);
     // A foreign key held in the relation property itself.
     const keys = resolveFkWriteKeys(mappedBy, ChildEntity);
-    return (child) => ({
-      changed: this.assignFkDetectingChange(child, keys, parentPk),
-      assign: (target) => assignFkValue(target, keys, parentPk),
-      diff: { [keys.fkColumn]: parentPk },
-      relation: mappedBy,
-    });
+    const values = foreignKeyValues(keys, keyFor);
+    // The relation property is written without being read: a read fires the
+    // lazy-load getter, a hidden query mid-flush, and returns a Promise that
+    // would always compare as changed. save() reads the key from the others.
+    const { [keys.fkColumn]: relationKey, ...read } = values;
+    return (child) => {
+      const changed = this.assignKeyDetectingChange(child, read);
+      child[keys.fkColumn] = relationKey;
+      return {
+        changed,
+        assign: (target) => Object.assign(target, values),
+        diff: { [keys.fkColumn]: relationKey },
+        relation: mappedBy,
+      };
+    };
   }
 
   /** Writes `key`, by property, onto `child` and points its `relation` at `parent`. */
@@ -825,7 +819,7 @@ export class CascadeProcessor {
       if (isGone(parent)) continue;
       for (const { entity, instance, collection, rows, ignoreExisting } of owed.values()) {
         const { propertyKey, joinTable, relatedEntity } = collection;
-        const parentPk = this.idMap.getParentPkValue(instance, entity);
+        const parentPk = this.idMap.storedPkValue(instance, entity);
         if (parentPk == null) continue;
         const kept = rows.filter((row) => !isGone(row));
         if (kept.some((row) => this.isUnsaved(row, relatedEntity))) {
@@ -882,10 +876,11 @@ export class CascadeProcessor {
     return removed.length > 0 || !added.every((row) => this.isUnsaved(row, snapshot.relatedEntity));
   }
 
+  /** The key a join table holds for `row`; a bare key is that already. */
   private linkKey(row: any, relatedEntity: ClazzType<any>): unknown {
     if (row === null || typeof row !== "object") return row;
     const { pkColumns } = this.idMap.getColumnInfo(relatedEntity);
-    return pkColumns.length === 1 ? row[pkColumns[0]] : undefined;
+    return pkColumns.length === 1 ? this.idMap.storedPkValue(row, relatedEntity) : undefined;
   }
 
   /**
@@ -1018,7 +1013,7 @@ export class CascadeProcessor {
     const collection = { propertyKey, joinTable, relatedEntity };
     const maybeLinked = diff.snapshot.unloaded === true || this.isLinkedFromBothSides(collection);
     this.deferLinks(entity, instance, collection, added, maybeLinked);
-    const parentPk = this.idMap.getParentPkValue(instance, entity);
+    const parentPk = this.idMap.storedPkValue(instance, entity);
     for (const key of removed) {
       // A row the active tenant cannot see is left alone, as detachRelation() does.
       const { affected } = await txEm.detachRelation(entity, parentPk, propertyKey as never, key);
@@ -1035,7 +1030,7 @@ export class CascadeProcessor {
 
     const { added, removed } = this.linkChanges(diff);
     this.previewLinks(entity, instance, relatedEntity, joinTable, added, run);
-    const parentPk = this.idMap.getParentPkValue(instance, entity);
+    const parentPk = this.idMap.storedPkValue(instance, entity);
     for (const key of removed) {
       const link = linkIdentity(joinTable, renderKeyValue(parentPk), renderKeyValue(key));
       if (run.unlinked.has(link)) continue;
@@ -1076,7 +1071,7 @@ export class CascadeProcessor {
     run: PreviewRun,
   ): void {
     if (this.idMap.getColumnInfo(relatedEntity).pkColumns.length !== 1) return;
-    const parentPk = this.idMap.getParentPkValue(instance, entity);
+    const parentPk = this.idMap.storedPkValue(instance, entity);
     const identify = (key: unknown, row: EntityInstance): string => {
       if (key !== undefined && key !== null) return renderKeyValue(key);
       if (!run.keyless.has(row)) run.keyless.set(row, run.keyless.size);
@@ -1115,7 +1110,10 @@ export class CascadeProcessor {
     }
     if (fields.length === 0) {
       const parentPk = this.idMap.oneToManyParentKey(instance, entityClass, ChildEntity, mappedBy);
-      if (parentPk != null) assignFkValue(key, resolveFkWriteKeys(mappedBy, ChildEntity), parentPk);
+      if (parentPk != null) {
+        const keyFor = (property: string) => this.idMap.carriedKey(ChildEntity, property, parentPk);
+        Object.assign(key, foreignKeyValues(resolveFkWriteKeys(mappedBy, ChildEntity), keyFor));
+      }
     }
     return key;
   }
@@ -1287,9 +1285,11 @@ export class CascadeProcessor {
       // delete by key does not state a referenced non-key column, so it is
       // read from the parent rows.
       const childCriteria: ColumnValueMap = {};
-      if (criteria[referencedCol] != null) {
-        childCriteria[fkColumn] = criteria[referencedCol];
-      } else if (!parentPks.includes(referencedCol)) {
+      const convert = this.idMap.keyConversion(entityClass, referencedCol, ChildEntity, fkColumn);
+      const stated = criteria[referencedCol];
+      if (stated != null && !(convert && isOperatorObject(stated))) {
+        childCriteria[fkColumn] = convertKeys(stated, convert);
+      } else if (stated != null || !parentPks.includes(referencedCol)) {
         const parents = await txEm.find(entityClass, {
           where: criteria as any,
           withDeleted: true,
@@ -1301,7 +1301,7 @@ export class CascadeProcessor {
               .filter((v) => v !== undefined && v !== null),
           ),
         ];
-        if (keys.length > 0) childCriteria[fkColumn] = keys.length === 1 ? keys[0] : keys;
+        if (keys.length > 0) childCriteria[fkColumn] = convertKeys(keys.length === 1 ? keys[0] : keys, convert);
       }
 
       if (Object.keys(childCriteria).length > 0 && childCriteria[fkColumn] != null) {
@@ -1323,7 +1323,10 @@ export class CascadeProcessor {
       if (rel.joinColumn && criteria[rel.joinColumn] != null) {
         const relCriteria: ColumnValueMap = {};
         if (relatedPkCols.length === 1) {
-          relCriteria[relatedPkCols[0]] = criteria[rel.joinColumn];
+          relCriteria[relatedPkCols[0]] = convertKeys(
+            criteria[rel.joinColumn],
+            this.idMap.keyConversion(entityClass, rel.joinColumn, RelatedEntity, relatedPkCols[0]),
+          );
         }
         if (Object.keys(relCriteria).length > 0) {
           await this.collectCascadeDeletes(txEm, RelatedEntity, relCriteria, out, visited);
@@ -1412,10 +1415,11 @@ export class CascadeProcessor {
   private async compositeChildCriteria(
     txEm: EntityManager,
     entityClass: ClazzType<any>,
-    parts: ReadonlyArray<{ childProperty: string; parentProperty: string }>,
+    parts: readonly OneToManyKeyPart[],
     criteria: ColumnValueMap,
   ): Promise<ColumnValueMap[]> {
-    const stated = this.idMap.oneToManyCompositeKey(criteria, parts);
+    const readable = parts.every((part) => !part.convert || isKeyValue(criteria[part.parentProperty]));
+    const stated = readable ? this.idMap.oneToManyCompositeKey(criteria, parts) : undefined;
     if (stated) return [stated];
     const parents = await txEm.find(entityClass, { where: criteria as any, withDeleted: true } as any);
     const keys = new Map<string, ColumnValueMap>();

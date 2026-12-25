@@ -19,11 +19,10 @@ import { EntityManagerInternals } from "./EntityManagerInternals";
 import { EntityMetadataNotFoundError } from "../errors/EntityMetadataNotFoundError";
 import { TransactionSessionManager } from "../dialects/TransactionSessionManager";
 import { runScopeExempt } from "./entity-manager/scope-exemption";
-import { carriedKey, storedKeyValue } from "./relationKeys";
-import { buildWhereValueTransform } from "./WhereValueTransform";
+import { carriedKey, keyConversion, storedKeyValue } from "./relationKeys";
 import { restoreOnRollback } from "./entity-manager/rollback-restore";
 import {
-  assignFkValue,
+  foreignKeyValues,
   fkWriteKeysFromManyToOne,
   type FkWriteKeys,
 } from "./plugin/buffer/CollectionTracker";
@@ -825,22 +824,13 @@ export class CascadeHandler {
     return carriedKey(entity, this.resolver.resolveEntityMetadata(entity)?.columns, field, stored);
   }
 
-  /**
-   * What {@link assignFkValue} writes on a row of `entity` for a key as the
-   * database holds it. Each property takes its own form: one may be a
-   * `@Column` with a transformer while the others are not.
-   */
+  /** {@link foreignKeyValues} for a row of `entity`. */
   private carriedForeignKey(
     entity: ClazzType<any>,
     keys: FkWriteKeys,
     stored: unknown,
   ): Record<string, unknown> {
-    const values: Record<string, unknown> = {};
-    assignFkValue(values, keys, stored);
-    for (const property of Object.keys(values)) {
-      values[property] = this.carriedKey(entity, property, stored);
-    }
-    return values;
+    return foreignKeyValues(keys, (property) => this.carriedKey(entity, property, stored));
   }
 
   /**
@@ -855,11 +845,12 @@ export class CascadeHandler {
     to: ClazzType<any>,
     column: string,
   ): unknown {
-    const property = typeof held === "string" ? held : (held.propertyKey ?? held.name);
-    const value = row[property];
-    if (value === undefined || value === null) return value;
-    const toStored = buildWhereValueTransform(this.resolver.resolveEntityMetadata(from)?.columns);
-    return this.carriedKey(to, column, toStored ? toStored(property, value) : value);
+    const field = typeof held === "string" ? held : (held.propertyKey ?? held.name);
+    const convert = keyConversion(
+      { entity: from, columns: this.resolver.resolveEntityMetadata(from)?.columns, field },
+      { entity: to, columns: this.resolver.resolveEntityMetadata(to)?.columns, field: column },
+    );
+    return convert ? convert(row[field]) : row[field];
   }
 
   /** Issues the removal operation on the dependent rows `criteria` names. */

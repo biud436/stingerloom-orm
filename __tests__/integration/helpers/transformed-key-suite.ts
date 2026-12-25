@@ -403,5 +403,104 @@ export function defineTransformedKeySuite(label: string, type: string, options: 
       await buf.flush();
       expect(await rows("SELECT id, name FROM tk_owner")).toEqual([{ id: 1, name: "new" }]);
     }, 60000);
+
+    describe("a write buffer", () => {
+      const make = (Entity: any, values: any = {}) => Object.assign(new Entity(), values);
+      const open = () => em.buffer({ cascade: { persist: true, remove: true }, manyToManySync: true });
+
+      it("inserts rows and their relations", async () => {
+        const buf = open();
+        const bob = make(e.Owner, {
+          id: "U-2", name: "bob", items: [make(e.Item, { name: "a" })], badge: make(e.Badge), tags: [make(e.Tag, { id: "T-7" })],
+        });
+        buf.persist(bob);
+        buf.persist(make(e.Item, { name: "b", owner: bob }));
+        buf.persist(make(e.Order, { region: 3, no: "O-5", lines: [make(e.Line)] }));
+        buf.persist(make(e.Club, { id: 7, seats: [make(e.Seat)], pass: make(e.Pass) }));
+        const entries = await buf.preview();
+        expect(entries.find((entry: any) => entry.entity === "Badge")?.data).toMatchObject({ ownerId: "U-2" });
+        expect(entries.find((entry: any) => entry.entity === "tk_owner_tag")?.data).toEqual({ owner_id: 2, tag_id: 7 });
+        await buf.flush();
+        expect(await rows("SELECT name, owner_id FROM tk_item ORDER BY name")).toEqual([
+          { name: "a", owner_id: 2 }, { name: "b", owner_id: 2 },
+        ]);
+        expect(await rows("SELECT owner_ref FROM tk_badge")).toEqual([{ owner_ref: 2 }]);
+        expect(await rows("SELECT owner_id, tag_id FROM tk_owner_tag")).toEqual([{ owner_id: 2, tag_id: 7 }]);
+        expect(await rows("SELECT order_region, order_no FROM tk_line")).toEqual([{ order_region: 3, order_no: 5 }]);
+        expect(await rows("SELECT club_ref FROM tk_seat")).toEqual([{ club_ref: 7 }]);
+        expect(await rows("SELECT club_ref FROM tk_pass")).toEqual([{ club_ref: 7 }]);
+      }, 60000);
+
+      it("changes and clears relations", async () => {
+        await em.save(e.Owner, { id: "U-2", name: "bob", items: [{ name: "a" }], tags: [{ id: "T-7" }] });
+        const buf = open();
+        const ann = await buf.findOne(e.Owner, { where: { id: "U-1" }, relations: ["items"] });
+        ann.items.push(make(e.Item, { name: "b" }));
+        const bob = await buf.findOne(e.Owner, { where: { id: "U-2" }, relations: ["tags"] });
+        bob.tags = [make(e.Tag, { id: "T-8" })];
+        const item = await buf.findOne(e.Item, { where: { name: "a" }, relations: ["owner"] });
+        item.owner = ann;
+        await buf.flush();
+        expect(await rows("SELECT name, owner_id FROM tk_item ORDER BY name")).toEqual([
+          { name: "a", owner_id: 1 }, { name: "b", owner_id: 1 },
+        ]);
+        expect(await rows("SELECT owner_id, tag_id FROM tk_owner_tag")).toEqual([{ owner_id: 2, tag_id: 8 }]);
+        item.owner = 2;
+        await buf.flush();
+        expect(await rows("SELECT owner_id FROM tk_item WHERE name = 'a'")).toEqual([{ owner_id: 2 }]);
+      }, 60000);
+
+      it("a clean row is not written again", async () => {
+        await em.save(e.Owner, { id: "U-2", name: "bob", items: [{ name: "a" }], badge: {} });
+        const buf = open();
+        await buf.findOne(e.Owner, { where: { id: "U-2" }, relations: ["items", "badge"] });
+        await buf.find(e.Item, { relations: ["owner"] });
+        expect(await buf.flush()).toMatchObject({ inserts: 0, updates: 0, deletes: 0 });
+      }, 60000);
+
+      it("loads relations on access", async () => {
+        await em.save(e.Owner, { id: "U-2", name: "bob", items: [{ name: "a" }], badge: {}, tags: [{ id: "T-7" }] });
+        await em.save(e.Order, { region: 3, no: "O-5", lines: [{}] });
+        await em.save(e.Club, { id: 7, seats: [{}], pass: {} });
+        const buf = em.buffer({ lazy: true });
+        const bob = await buf.findOne(e.Owner, { where: { id: "U-2" } });
+        expect(await bob.items).toMatchObject([{ name: "a" }]);
+        expect(await bob.badge).toMatchObject({ ownerId: "U-2" });
+        expect(await bob.tags).toMatchObject([{ id: "T-7" }]);
+        const fresh = em.buffer({ lazy: true });
+        expect(await (await fresh.findOne(e.Item, { where: { name: "a" } })).owner).toMatchObject({ id: "U-2" });
+        const [badge] = await fresh.find(e.Badge);
+        expect(await badge.owner).toMatchObject({ id: "U-2" });
+        const [line] = await fresh.find(e.Line);
+        expect(await line.order).toMatchObject({ region: 3, no: "O-5" });
+        const order = await fresh.findOne(e.Order, { where: { region: 3 } });
+        expect(await order.lines).toHaveLength(1);
+        const [pass] = await fresh.find(e.Pass);
+        expect(await pass.club).toMatchObject({ id: 7 });
+        const club = await em.buffer({ lazy: true }).findOne(e.Club, { where: { id: 7 } });
+        expect(await club.seats).toMatchObject([{ clubRef: "C-7" }]);
+        expect(await club.pass).toMatchObject({ clubRef: "C-7" });
+        const [seat] = await em.buffer({ lazy: true }).find(e.Seat);
+        expect(await seat.club).toMatchObject({ id: 7 });
+      }, 60000);
+
+      it("removes a row with its children", async () => {
+        await em.save(e.Owner, { id: "U-2", name: "bob", items: [{ name: "a" }] });
+        await em.save(e.Item, { name: "kept", owner: { id: "U-1" } });
+        await em.save(e.Order, { region: 3, no: "O-5", lines: [{}] });
+        const buf = open();
+        buf.remove(await buf.findOne(e.Owner, { where: { id: "U-2" }, relations: ["items"] }));
+        buf.delete(e.Order, { region: 3, no: ["O-5"] });
+        await buf.flush();
+        expect(await rows("SELECT name FROM tk_item")).toEqual([{ name: "kept" }]);
+        expect(await rows("SELECT id FROM tk_line")).toEqual([]);
+        await em.save(e.Item, { name: "b", owner: { id: "U-1" } });
+        const other = open();
+        other.delete(e.Owner, { id: { in: ["U-1"] } });
+        await other.flush();
+        expect(await rows("SELECT id FROM tk_item")).toEqual([]);
+        expect(await rows("SELECT id FROM tk_owner")).toEqual([]);
+      }, 60000);
+    });
   });
 }

@@ -74,9 +74,41 @@ export function carriedKey(
   field: string,
   stored: unknown,
 ): unknown {
-  const column =
-    columns?.find((col) => col.propertyKey === field) ?? columns?.find((col) => col.name === field);
+  const column = columnNamed(columns, field);
   return column ? carriedKeyValue(Entity, column, stored) : stored;
+}
+
+/** A property or column of an entity that holds a key. */
+export interface KeyField {
+  entity: { name: string };
+  columns: readonly ColumnMetadata[] | undefined;
+  field: string;
+}
+
+/**
+ * What turns a key as a row holds it under `from` into the form another row
+ * holds the same key in under `to`. The two hold one value in the database,
+ * but only one of them may have a transformer. Undefined when the forms are
+ * the same.
+ */
+export function keyConversion(from: KeyField, to: KeyField): ((value: unknown) => unknown) | undefined {
+  const source = columnNamed(from.columns, from.field);
+  const target = columnNamed(to.columns, to.field);
+  const writes = !!source && !!writeTransformer(source);
+  const reads = !!target && !!writeTransformer(target) && hasCustomRead(target);
+  if (!writes && !reads) return undefined;
+  return (value) => {
+    if (value === undefined || value === null || isSqlFragment(value)) return value;
+    const stored = writes ? storedKeyValue(source, value) : value;
+    return reads ? carriedKeyValue(to.entity, target, stored) : stored;
+  };
+}
+
+function columnNamed(
+  columns: readonly ColumnMetadata[] | undefined,
+  field: string,
+): ColumnMetadata | undefined {
+  return columns?.find((col) => col.propertyKey === field) ?? columns?.find((col) => col.name === field);
 }
 
 function writeTransformer(column: ColumnMetadata): ((value: any) => unknown) | undefined {

@@ -28,6 +28,7 @@ import {
   sharedPrimaryKeyConflict,
 } from "../../entity-manager/CompositeKey";
 import { InvalidQueryError } from "../../../errors/InvalidQueryError";
+import { carriedKey, keyConversion, storedKeyValue } from "../../relationKeys";
 import { readLoadedRelationValue, type CounterpartRelation } from "./CollectionTracker";
 import { ONE_TO_ONE_TOKEN } from "../../../decorators/OneToOne";
 import { PluginContext } from "../PluginContext";
@@ -53,6 +54,8 @@ export type ColumnValueMap = Record<string, any>;
  * columns is one field per column.
  */
 export interface ForeignKeyField {
+  /** The entity whose rows hold the key. */
+  entity: ClazzType<any>;
   /** The relation property (`author`). */
   relation: string;
   /**
@@ -81,11 +84,24 @@ export interface ForeignKeyField {
   shared?: SharedJoinColumn;
 }
 
+/** One column of a parent's key that the rows of a OneToMany hold. */
+export interface OneToManyKeyPart {
+  childProperty: string;
+  /** The parent property whose value it holds. */
+  parentProperty: string;
+  /** Turns the parent's value into the child's, when they differ in form. */
+  convert?: (value: unknown) => unknown;
+}
+
 /** A foreign key whose target had no key yet when the flush reached the row. */
 export interface PendingForeignKey {
   field: ForeignKeyField;
   /** The related instance, keyless when it was read. */
   target: EntityInstance;
+}
+
+function columnsOf(entityClass: ClazzType<any>): readonly ColumnMetadata[] {
+  return Reflect.getMetadata(COLUMN_TOKEN, entityClass.prototype) ?? [];
 }
 
 /**
@@ -351,6 +367,7 @@ export class IdentityMapManager {
         for (const pair of pairs) {
           const backing = columns.find((c) => c.name === pair.joinColumn);
           fields.push({
+            entity: entityClass,
             relation: rel.propertyKey,
             property: backing ? (backing.propertyKey ?? backing.name) : pair.joinColumn,
             column: pair.joinColumn,
@@ -370,6 +387,7 @@ export class IdentityMapManager {
       // The key must never be written over the relation property itself.
       if (property === rel.propertyKey) continue;
       fields.push({
+        entity: entityClass,
         relation: rel.propertyKey,
         property,
         column: rel.joinColumn,
@@ -411,11 +429,44 @@ export class IdentityMapManager {
   /**
    * The key a related instance contributes to a foreign key: its value of
    * the referenced column (the primary key unless `references` names
-   * another). Undefined or null while the instance has none.
+   * another), in the form the row carries it under `field`. Undefined or
+   * null while the instance has none.
    */
   referencedKeyOf(target: EntityInstance, field: ForeignKeyField): unknown {
     const property = this.referencedProperty(field);
-    return property ? target[property] : undefined;
+    if (!property) return undefined;
+    const Target = field.getTarget() as ClazzType<any>;
+    const convert = this.keyConversion(Target, property, field.entity, field.property);
+    return convert ? convert(target[property]) : target[property];
+  }
+
+  /**
+   * What turns a key that a row of `from` holds under `fromField` into the
+   * form a row of `to` holds it in under `toField` (see `keyConversion` in
+   * relationKeys). Undefined when both hold the same value.
+   */
+  keyConversion(
+    from: ClazzType<any>,
+    fromField: string,
+    to: ClazzType<any>,
+    toField: string,
+  ): ((value: unknown) => unknown) | undefined {
+    return keyConversion(
+      { entity: from, columns: columnsOf(from), field: fromField },
+      { entity: to, columns: columnsOf(to), field: toField },
+    );
+  }
+
+  /** A key as the database holds it, in the form a row of `entityClass` carries it under `field`. */
+  carriedKey(entityClass: ClazzType<any>, field: string, stored: unknown): unknown {
+    return carriedKey(entityClass, columnsOf(entityClass), field, stored);
+  }
+
+  /** The single-column primary key of `instance` as the database holds it, which a join table takes. */
+  storedPkValue(instance: EntityInstance, entityClass: ClazzType<any>): unknown {
+    const value = this.getParentPkValue(instance, entityClass);
+    const keys = columnsOf(entityClass).filter((col) => col.options?.primary);
+    return keys.length === 1 ? storedKeyValue(keys[0], value) : value;
   }
 
   /**
@@ -467,8 +518,9 @@ export class IdentityMapManager {
             `Pass the related ${target.name} (an object with its key properties is enough), or null to clear the key.`,
           );
         }
-        this.assertSharedKeyAgrees(instance, field, own.value, stated);
-        values.set(field.property, own.value);
+        const key = this.carriedKey(entityClass, field.property, own.value);
+        this.assertSharedKeyAgrees(instance, field, key, stated);
+        values.set(field.property, key);
         continue;
       }
       const target = readLoadedRelationValue(instance, field.relation);
@@ -523,7 +575,9 @@ export class IdentityMapManager {
   private loadedKeyOf(instance: EntityInstance, field: ForeignKeyField): unknown {
     const own = Object.getOwnPropertyDescriptor(instance, field.relation);
     if (!own || !("value" in own) || own.value === undefined || own.value === null) return undefined;
-    if (typeof own.value !== "object") return field.keyColumns ? undefined : own.value;
+    if (typeof own.value !== "object") {
+      return field.keyColumns ? undefined : this.carriedKey(field.entity, field.property, own.value);
+    }
     const target = readLoadedRelationValue(instance, field.relation);
     if (!target || Array.isArray(target)) return undefined;
     return this.referencedKeyOf(target, field);
@@ -923,21 +977,23 @@ export class IdentityMapManager {
   /**
    * For a OneToMany whose rows hold a key of `entityClass` over several
    * columns: each child property that holds one column of it, with the
-   * parent property whose value it holds. Undefined for any other OneToMany.
+   * parent property it comes from. Undefined for any other OneToMany.
    */
   oneToManyKeyParts(
     entityClass: ClazzType<any>,
     ChildEntity: ClazzType<any>,
     mappedBy: string,
-  ): Array<{ childProperty: string; parentProperty: string }> | undefined {
+  ): OneToManyKeyPart[] | undefined {
     const owner = this.relations
       .resolveManyToOneMetadata(ChildEntity)
       .find((m) => m.columnName === mappedBy);
     if (!owner || !isCompositeJoin(owner)) return undefined;
-    return this.relations.resolveJoinColumnPairs(owner, entityClass)?.map((pair) => ({
-      childProperty: this.relations.joinColumnProperty(ChildEntity, pair.joinColumn),
-      parentProperty: pair.referenced.propertyKey ?? pair.referenced.name,
-    }));
+    return this.relations.resolveJoinColumnPairs(owner, entityClass)?.map((pair) => {
+      const childProperty = this.relations.joinColumnProperty(ChildEntity, pair.joinColumn);
+      const parentProperty = pair.referenced.propertyKey ?? pair.referenced.name;
+      const convert = this.keyConversion(entityClass, parentProperty, ChildEntity, childProperty);
+      return { childProperty, parentProperty, convert };
+    });
   }
 
   /**
@@ -947,13 +1003,13 @@ export class IdentityMapManager {
    */
   oneToManyCompositeKey(
     instance: EntityInstance,
-    parts: ReadonlyArray<{ childProperty: string; parentProperty: string }>,
+    parts: readonly OneToManyKeyPart[],
   ): ColumnValueMap | undefined {
     const key: ColumnValueMap = {};
-    for (const { childProperty, parentProperty } of parts) {
+    for (const { childProperty, parentProperty, convert } of parts) {
       const value = instance[parentProperty];
       if (value === undefined || value === null) return undefined;
-      key[childProperty] = value;
+      key[childProperty] = convert ? convert(value) : value;
     }
     return key;
   }
@@ -966,7 +1022,7 @@ export class IdentityMapManager {
   requireOneToManyCompositeKey(
     instance: EntityInstance,
     entityClass: ClazzType<any>,
-    parts: ReadonlyArray<{ childProperty: string; parentProperty: string }>,
+    parts: readonly OneToManyKeyPart[],
     relation: string,
   ): ColumnValueMap {
     const key = this.oneToManyCompositeKey(instance, parts);
@@ -1003,7 +1059,9 @@ export class IdentityMapManager {
   /**
    * The value of `instance` that the rows of its OneToMany hold in their
    * join column: the referenced column's value (see
-   * {@link oneToManyReferencedProperty}), otherwise the primary key.
+   * {@link oneToManyReferencedProperty}), otherwise the primary key. It is
+   * the value the database holds; {@link carriedKey} puts it in the form of a
+   * child's property.
    */
   oneToManyParentKey(
     instance: EntityInstance,
@@ -1012,7 +1070,9 @@ export class IdentityMapManager {
     mappedBy: string,
   ): any {
     const property = this.oneToManyReferencedProperty(entityClass, ChildEntity, mappedBy);
-    return property ? instance[property] : this.getParentPkValue(instance, entityClass);
+    if (!property) return this.storedPkValue(instance, entityClass);
+    const column = columnsOf(entityClass).find((col) => (col.propertyKey ?? col.name) === property);
+    return column ? storedKeyValue(column, instance[property]) : instance[property];
   }
 
   /**
@@ -1027,11 +1087,9 @@ export class IdentityMapManager {
     mappedBy: string,
     relation: string,
   ): any {
-    const property = this.oneToManyReferencedProperty(entityClass, ChildEntity, mappedBy);
-    const value = property
-      ? instance[property]
-      : this.getParentPkValue(instance, entityClass);
+    const value = this.oneToManyParentKey(instance, entityClass, ChildEntity, mappedBy);
     if (value === undefined || value === null) {
+      const property = this.oneToManyReferencedProperty(entityClass, ChildEntity, mappedBy);
       const referenced = property ?? this.getColumnInfo(entityClass).pkColumns[0];
       throw new OrmError(
         OrmErrorCode.INVALID_QUERY,
