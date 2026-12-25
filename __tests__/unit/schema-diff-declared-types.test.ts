@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import "reflect-metadata";
 import { SchemaDiff } from "../../src/core/generators/SchemaDiff";
+import { SchemaDiffMigrationGenerator } from "../../src/core/generators/SchemaDiffMigrationGenerator";
 import { SchemaGenerator } from "../../src/core/generators/SchemaGenerator";
 import { Entity } from "../../src/decorators/Entity";
 import { Column, COLUMN_TOKEN, ColumnType } from "../../src/decorators/Column";
@@ -176,6 +177,98 @@ describe("SchemaDiff — declared types come from the dialect column builder", (
         { columnBuilder: legacy },
       );
       expect(second.alterColumns).toHaveLength(0);
+    });
+  });
+
+  describe("MariaDB JSON, a longtext with a json_valid() CHECK", () => {
+    const longText = (name: string) => ({
+      column_name: name,
+      data_type: "longtext",
+      column_type: "longtext",
+      is_nullable: "NO",
+      character_maximum_length: 4294967295,
+    });
+
+    /** A server with a `payload` longtext, and the CHECK clauses of its table. */
+    function serverWith(version: string, checks: string[], more: object = {}) {
+      return {
+        query: jest.fn(async (input: any) => {
+          const text: string = typeof input === "string" ? input : input.sql;
+          if (text.startsWith("SELECT VERSION()")) return [{ version }];
+          if (/check_constraints/i.test(text)) return checks.map((c) => ({ check_clause: c }));
+          return [...existingIdOnly, { ...longText("payload"), ...more }];
+        }),
+      };
+    }
+
+    function entityWith(option: object): any {
+      @Entity({ name: "dt_json" })
+      class DtJson {
+        @PrimaryGeneratedColumn()
+        id!: number;
+
+        @Column({ nullable: false, ...option } as any)
+        payload!: any;
+      }
+      return DtJson;
+    }
+
+    const MARIADB = "11.4.2-MariaDB";
+    const CHECK = "json_valid(`payload`)";
+
+    it("matches a declared json, its default included", async () => {
+      const result = await new SchemaDiff().diff(
+        [entityWith({ type: "json", default: "{}" })],
+        serverWith(MARIADB, [CHECK], { column_default: "'{}'", extra: "" }),
+        "mysql",
+        undefined,
+        { detectDefaults: true },
+      );
+      expect(result.alterColumns).toEqual([]);
+      expect(result.alterDefaults).toEqual([]);
+    });
+
+    it("differs from a declared text or longtext, and down() restores JSON", async () => {
+      for (const type of ["text", "longtext"]) {
+        const result = await new SchemaDiff().diff(
+          [entityWith({ type })],
+          serverWith(MARIADB, [CHECK]),
+          "mysql",
+        );
+        expect(result.alterColumns).toEqual([
+          expect.objectContaining({ columnName: "payload", currentColumnType: "json" }),
+        ]);
+        const { up, down } = new SchemaDiffMigrationGenerator().dryRun(result, "mysql");
+        expect(up).toEqual([
+          `ALTER TABLE \`dt_json\` MODIFY COLUMN \`payload\` ${type.toUpperCase()} NOT NULL`,
+        ]);
+        expect(down).toEqual(["ALTER TABLE `dt_json` MODIFY COLUMN `payload` json NOT NULL"]);
+      }
+    });
+
+    it("stays a longtext without that CHECK", async () => {
+      const checks = ["json_valid(`other`)", "json_valid(`payload`) and `id` > 0"];
+      const declared = (type: string) =>
+        new SchemaDiff().diff([entityWith({ type })], serverWith(MARIADB, checks), "mysql");
+      expect((await declared("longtext")).alterColumns).toEqual([]);
+      expect((await declared("json")).alterColumns).toHaveLength(1);
+    });
+
+    it("asks MariaDB only, and only for a table with a longtext column", async () => {
+      const asked = (runner: { query: jest.Mock }) =>
+        runner.query.mock.calls.filter(([q]) => /check_constraints/i.test(q.sql ?? q)).length;
+
+      const mysql = serverWith("8.4.3", []);
+      await new SchemaDiff().diff([entityWith({ type: "longtext" })], mysql, "mysql");
+      expect(asked(mysql)).toBe(0);
+
+      const noLongText = serverWith(MARIADB, [], { data_type: "text", column_type: "text" });
+      await new SchemaDiff().diff([entityWith({ type: "text" })], noLongText, "mysql");
+      expect(asked(noLongText)).toBe(0);
+
+      const mariaDb = serverWith(MARIADB, [CHECK]);
+      await new SchemaDiff().diff([entityWith({ type: "json" })], mariaDb, "mysql");
+      expect(asked(mariaDb)).toBe(1);
     });
   });
 

@@ -308,6 +308,35 @@ function mysqlAction(value: unknown): ReferentialAction {
   }
 }
 
+/**
+ * The JSON columns of a MariaDB table. MariaDB has no JSON type of its own: a
+ * column declared `JSON` is a `longtext` with a `json_valid()` CHECK, and the
+ * catalog reports the `longtext`.
+ */
+export async function readMariaDbJsonColumns(
+  query: CatalogQueryFn,
+  table: string,
+): Promise<Set<string>> {
+  let rows: any[];
+  try {
+    rows = normalizeRows(
+      await query(
+        sql`SELECT CHECK_CLAUSE AS check_clause FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ${table}`,
+      ),
+    );
+  } catch {
+    // Servers before 10.2.22 have no CHECK_CONSTRAINTS view.
+    return new Set();
+  }
+  const columns = new Set<string>();
+  for (const row of rows) {
+    const clause = text(field(row, "check_clause")) ?? "";
+    const match = /^\s*json_valid\s*\(\s*`((?:[^`]|``)+)`\s*\)\s*$/i.exec(clause);
+    if (match) columns.add(match[1].replace(/``/g, "`"));
+  }
+  return columns;
+}
+
 /** Reads a MySQL / MariaDB database through `information_schema`. */
 export class MySqlCatalogReader implements CatalogReader {
   readonly types = mysqlTypes;
@@ -367,7 +396,7 @@ export class MySqlCatalogReader implements CatalogReader {
         sql`SELECT * FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${table} ORDER BY ORDINAL_POSITION`,
       ),
     );
-    const jsonColumns = flavor === "mariadb" ? await this.readMariaDbJsonColumns(table) : new Set<string>();
+    const jsonColumns = flavor === "mariadb" ? await readMariaDbJsonColumns(this.query, table) : new Set<string>();
 
     return rows.map((row): ColumnIR => {
       const name = String(field(row, "COLUMN_NAME"));
@@ -400,28 +429,6 @@ export class MySqlCatalogReader implements CatalogReader {
       if (onUpdate) column.onUpdate = canonicalTemporalFunction(onUpdate[1]);
       return column;
     });
-  }
-
-  /** Columns MariaDB constrains with `json_valid()` — its JSON columns. */
-  private async readMariaDbJsonColumns(table: string): Promise<Set<string>> {
-    let rows: any[];
-    try {
-      rows = normalizeRows(
-        await this.query(
-          sql`SELECT CHECK_CLAUSE AS check_clause FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ${table}`,
-        ),
-      );
-    } catch {
-      // Servers before 10.2.22 have no CHECK_CONSTRAINTS view.
-      return new Set();
-    }
-    const columns = new Set<string>();
-    for (const row of rows) {
-      const clause = text(field(row, "check_clause")) ?? "";
-      const match = /^\s*json_valid\s*\(\s*`((?:[^`]|``)+)`\s*\)\s*$/i.exec(clause);
-      if (match) columns.add(match[1].replace(/``/g, "`"));
-    }
-    return columns;
   }
 
   private async readPrimaryKey(table: string): Promise<string[]> {

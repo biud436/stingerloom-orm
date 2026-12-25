@@ -55,6 +55,7 @@ const TYPES: Array<[label: string, option: ColumnOption, design: unknown, value:
   ["enum", { type: "enum", enumValues: ["draft", "kept"] }, String, "kept"],
   ["uuid", { type: "uuid" }, String, "3f1b2c4d-0000-4000-8000-000000000001"],
   ["blob", { type: "blob" }, Buffer, Buffer.from("kept")],
+  ["json", { type: "json" }, Object, { kept: [1, "a"] }],
 ];
 
 export function defineColumnRenameSuite(
