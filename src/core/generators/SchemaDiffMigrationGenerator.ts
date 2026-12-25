@@ -14,6 +14,7 @@ import {
   alterSequenceSql,
   withDeclaredSize,
 } from "./SchemaDiff";
+import { dropColumnSql } from "./columnDropIndexes";
 import { valueAfter } from "./enumValueChange";
 import { mySqlModifyDefinition } from "./mySqlModifyColumn";
 import { postgresTypeActions } from "./postgresTypeChange";
@@ -1027,9 +1028,15 @@ export class SchemaDiffMigrationGenerator {
 
     // Drop columns (dangerous — commented out)
     for (const col of diff.dropColumns) {
-      stmts.push(
-        `// ${this.wrapSqlInQuery(`ALTER TABLE ${this.escapeTable(col.tableName, col.schema, dialect)} DROP COLUMN ${this.escapeId(col.columnName, dialect)}`)} // DANGEROUS: uncomment if sure`,
-      );
+      for (const sqlStr of dropColumnSql(
+        this.escapeTable(col.tableName, col.schema, dialect),
+        col.columnName,
+        col.blockingIndexes ?? [],
+        dialect,
+        (name) => this.escapeId(name, dialect),
+      )) {
+        stmts.push(`// ${this.wrapSqlInQuery(sqlStr)} // DANGEROUS: uncomment if sure`);
+      }
     }
 
     // Drop tables

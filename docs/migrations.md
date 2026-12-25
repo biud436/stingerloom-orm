@@ -931,7 +931,15 @@ An index or a constraint counts as present when the table has one with the same 
 - An index no entity declares is dropped only when its name is the one the naming strategy gives an index on its columns. Under the default strategy that is `INDEX_`, `idx_`, `uq_` or `fts_` followed by the table and column names. An index you created by hand under another name stays.
 - The generated `down()` creates each dropped index again from the definition the database reported.
 
-`synchronize` never drops an index.
+`synchronize` drops an index only together with a column that the entity no longer declares. Which ones go depends on the database:
+
+- PostgreSQL itself drops every index that uses the column.
+- SQLite refuses to drop a column that an index uses, so `synchronize` drops those indexes first.
+- On MySQL / MariaDB, `synchronize` drops the unique indexes over several columns, because the remaining columns need not be unique on their own. A foreign key left without an index gets one on its columns. Any other index stays, without the column.
+
+An index that the entity still declares is then created on its new columns.
+
+In a generated migration, the statements that drop these indexes are commented out like the `DROP COLUMN`. Uncomment them together. The `DROP INDEX` of an index that the naming strategy named is not commented out.
 
 `migrate:generate` also compares the default of each column that declares one with the default the database has:
 

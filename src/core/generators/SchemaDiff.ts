@@ -14,6 +14,7 @@ import {
   ManyToManyMetadata,
 } from "../../decorators/ManyToMany";
 import { SchemaDialect, SchemaGenerator, TableObjectDef } from "./SchemaGenerator";
+import { type BlockingIndex, indexesBlockingDrops } from "./columnDropIndexes";
 import { DefaultNamingStrategy, NamingStrategy } from "./NamingStrategy";
 import { tableIndexEntities } from "./tableIndexes";
 import { catalogName, fitGeneratedIndexName } from "./catalogName";
@@ -104,6 +105,12 @@ export interface ColumnChange {
    * declares, which MODIFY COLUMN has to repeat. Set on alterColumns.
    */
   currentExtras?: MySqlColumnExtras;
+  /**
+   * MySQL / MariaDB and SQLite: the indexes to drop with the column, which
+   * would keep it from going. An index of several dropped columns is listed
+   * with the first. Set on dropColumns.
+   */
+  blockingIndexes?: BlockingIndex[];
   /** Whether the entity declares the column auto-increment. */
   autoIncrement?: boolean;
   /**
@@ -614,6 +621,8 @@ interface DbForeignKey {
   onUpdate: ReferentialAction;
   /** `FOREIGN KEY (…) REFERENCES … ON DELETE … ON UPDATE …`. */
   definition: string;
+  /** The columns it holds. Set on MySQL / MariaDB. */
+  columns?: string[];
 }
 
 /** A SQLite identifier as a quoted PRAGMA argument; PRAGMA binds nothing. */
@@ -1325,6 +1334,9 @@ export class SchemaDiff {
       await compareRenamed.get(rename.tableName)?.(rename);
     }
 
+    // What is left in dropColumns now is really dropped.
+    result.dropColumns = await this.planColumnDrops(result, queryRunner, dialect);
+
     // Detect ENUM changes (PostgreSQL only), once renames are known: a renamed
     // column keeps the type named after its old name.
     if (dialect === "postgres") {
@@ -1671,6 +1683,65 @@ export class SchemaDiff {
     );
   }
 
+  /**
+   * The column drops of a diff, each with the indexes that would keep it from
+   * going (`blockingIndexes`), in an order that works: a column a constraint
+   * uses comes last. The server refuses to drop that one, and the indexes it
+   * shares with other columns have to go with those.
+   *
+   * @internal
+   */
+  async planColumnDrops(
+    diff: Pick<SchemaDiffResult, "dropColumns" | "renamedColumns" | "dropIndexes">,
+    queryRunner: QueryRunner,
+    dialect: SchemaDialect,
+  ): Promise<ColumnChange[]> {
+    if (dialect === "postgres") return diff.dropColumns;
+    const planned: ColumnChange[] = [];
+    for (const table of new Set(diff.dropColumns.map((change) => change.tableName))) {
+      // Columns are renamed, and indexes dropped, before any column is dropped.
+      const renamed = new Map(
+        (diff.renamedColumns ?? [])
+          .filter((rename) => rename.tableName === table)
+          .map((rename) => [rename.oldColumnName.toLowerCase(), rename.newColumnName]),
+      );
+      const now = (column: string) => renamed.get(column.toLowerCase()) ?? column;
+      const gone = new Set(
+        (diff.dropIndexes ?? [])
+          .filter((index) => index.tableName === table)
+          .map((index) => index.indexName),
+      );
+      const indexes = (await this.getDbIndexes(queryRunner, table, dialect))
+        .filter((index) => !gone.has(index.name))
+        .map((index) => ({ ...index, columns: index.columns?.map(now) ?? null }));
+      const foreignKeys: Array<{ name?: string; columns?: string[] }> =
+        dialect === "mysql"
+          ? await this.getDbForeignKeys(queryRunner, table, dialect)
+          : await this.getSqliteForeignKeys(queryRunner, table);
+      const held = new Set(
+        [
+          ...foreignKeys.flatMap((fk) => (fk.columns ?? []).map(now)),
+          ...indexes.flatMap((index) => (index.constraint ? (index.columns ?? []) : [])),
+        ].map((column) => column.toLowerCase()),
+      );
+      const isHeld = (change: ColumnChange) => held.has(change.columnName.toLowerCase());
+      const drops = diff.dropColumns.filter((change) => change.tableName === table);
+      const ordered = [...drops.filter((c) => !isHeld(c)), ...drops.filter(isHeld)];
+      const blocking = indexesBlockingDrops(
+        ordered.map((change) => change.columnName),
+        indexes,
+        foreignKeys.map((fk) => ({ name: fk.name ?? "", columns: (fk.columns ?? []).map(now) })),
+        dialect,
+      );
+      ordered.forEach(({ blockingIndexes: _, ...change }, i) =>
+        planned.push(
+          blocking[i].length > 0 ? { ...change, blockingIndexes: blocking[i] } : change,
+        ),
+      );
+    }
+    return planned;
+  }
+
   /** The indexes on a table, the primary key's included. */
   private async getDbIndexes(
     queryRunner: QueryRunner,
@@ -1827,6 +1898,7 @@ export class SchemaDiff {
           name: String(row.name),
           onDelete,
           onUpdate,
+          columns: String(row.columns ?? "").split(","),
           definition: `FOREIGN KEY (${list(row.columns)}) REFERENCES ${referenced} (${list(row.referenced_columns)}) ON DELETE ${onDelete} ON UPDATE ${onUpdate}`,
         };
       });
