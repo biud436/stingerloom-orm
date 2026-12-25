@@ -122,12 +122,27 @@ function translated<T>(run: () => T): T {
 }
 
 /**
+ * A BLOB as better-sqlite3 returns it. `node:sqlite` returns a `Uint8Array`,
+ * which entity hydration does not copy as it does a `Buffer`: the property
+ * came out as an empty array.
+ */
+function toBuffer(value: unknown): unknown {
+  return ArrayBuffer.isView(value) && !Buffer.isBuffer(value)
+    ? Buffer.from(value.buffer, value.byteOffset, value.byteLength)
+    : value;
+}
+
+/**
  * `node:sqlite` returns rows as objects without a prototype, so
  * `row.hasOwnProperty()` and similar calls would fail. better-sqlite3 rows
  * are plain objects; copying keeps both modules' rows alike.
  */
 function toPlainRow(row: any): any {
-  return Object.getPrototypeOf(row) === null ? Object.assign({}, row) : row;
+  const plain = Object.getPrototypeOf(row) === null ? Object.assign({}, row) : row;
+  for (const key in plain) {
+    if (typeof plain[key] === "object") plain[key] = toBuffer(plain[key]);
+  }
+  return plain;
 }
 
 /** A `node:sqlite` statement with the better-sqlite3 members the ORM uses. */
@@ -144,7 +159,9 @@ class NodeSqliteStatement implements SqliteStatementHandle {
 
   all(...params: any[]): any[] {
     const rows = translated(() => this.stmt.all(...params));
-    return this.returnsArrays ? rows : rows.map(toPlainRow);
+    return this.returnsArrays
+      ? rows.map((row: unknown[]) => row.map(toBuffer))
+      : rows.map(toPlainRow);
   }
 
   run(...params: any[]): { changes: number | bigint; lastInsertRowid: number | bigint } {
