@@ -726,12 +726,12 @@ export class RelationMetadataResolver {
   }
 
   /**
-   * Refuses `value`, as the database holds it, for column `part` of `rel`'s key when the column is
-   * shared (see {@link ForeignKeyRelation.sharedColumns}) and `row` gives it
-   * another value: through its primary key property, or through the related
-   * entity of another relation. Writing it would move the row to another
-   * primary key, or leave the other relation pointing at a row `row` did not
-   * name. A declared `@Column` that is neither is a copy of the key, which
+   * Refuses `value`, as the database holds it, for column `part` of `rel`'s
+   * key when the column is shared (see {@link ForeignKeyRelation.sharedColumns})
+   * and `row` gives it another value: through its primary key property, or
+   * through the related entity of another relation. Writing it would move the
+   * row to another primary key, or leave the other relation pointing at a row
+   * `row` did not name. A declared `@Column` that is neither is a copy of the key, which
    * the relation overrides, so it is not compared.
    *
    * `save()` and the write buffer check the key a related instance gives;
@@ -763,8 +763,8 @@ export class RelationMetadataResolver {
 
   /**
    * The value the related instance (or bare key) `row` states for `rel`
-   * gives column `part` of its key, as the database holds it. Undefined when `row` states no related
-   * entity, or one without that key property.
+   * gives column `part` of its key, as the database holds it. Undefined when
+   * `row` states no related entity, or one without that key property.
    */
   statedKeyPart(
     rel: ForeignKeyRelation,

@@ -25,6 +25,7 @@ import { restoreOnRollback } from "./entity-manager/rollback-restore";
 import {
   assignFkValue,
   fkWriteKeysFromManyToOne,
+  type FkWriteKeys,
 } from "./plugin/buffer/CollectionTracker";
 
 /**
@@ -293,8 +294,8 @@ export class CascadeHandler {
    * The value the children of a OneToMany write in their join column: the
    * saved parent's primary key, or — when the owning ManyToOne names another
    * column (`references`) — the parent's value of that column, as the
-   * database holds it. A key that only the database knows is refused: the children would be stored without
-   * their parent.
+   * database holds it. A key that only the database knows is refused: the
+   * children would be stored without their parent.
    */
   private referencedParentValue(
     entity: ClazzType<any>,
@@ -322,9 +323,9 @@ export class CascadeHandler {
   /**
    * The values the rows of a relation over several columns write in their
    * join columns: the saved parent's value of each column the key
-   * references, as the database holds it. The parent's first key column takes `savedParentId` when the
-   * item does not state it yet, since a generated key is written back onto
-   * the item only after the cascade.
+   * references, as the database holds it. The parent's first key column takes
+   * `savedParentId` when the item does not state it yet, since a generated
+   * key is written back onto the item only after the cascade.
    */
   private compositeParentKey(
     entity: ClazzType<any>,
@@ -428,10 +429,8 @@ export class CascadeHandler {
       } else {
         const fkKeys = fkWriteKeysFromManyToOne(matchingRelation, rel.mappedBy);
         const parentKey = this.referencedParentValue(entity, item, rel, matchingRelation?.references, savedParentId);
-        const carried = matchingRelation?.joinColumn
-          ? this.carriedKey(RelatedEntity, matchingRelation.joinColumn, parentKey)
-          : parentKey;
-        assignKey = (child) => assignFkValue(child, fkKeys, carried);
+        const carried = this.carriedForeignKey(RelatedEntity, fkKeys, parentKey);
+        assignKey = (child) => Object.assign(child, carried);
       }
 
       for (const child of children) {
@@ -479,8 +478,8 @@ export class CascadeHandler {
           fkPropertyKey: owner.option?.fkProperty,
         };
         const parentKey = this.referencedParentValue(entity, item, rel, undefined, savedParentId);
-        const carried = this.carriedKey(RelatedEntity, owner.joinColumn!, parentKey);
-        assignKey = () => assignFkValue(counterpart, fkKeys, carried);
+        const carried = this.carriedForeignKey(RelatedEntity, fkKeys, parentKey);
+        assignKey = () => Object.assign(counterpart, carried);
       }
       await restoreOnRollback(this.sessionOf(session), [counterpart], async () => {
         assignKey();
@@ -822,8 +821,26 @@ export class CascadeHandler {
   }
 
   /** {@link carriedKey} for a row of `entity`. */
-  private carriedKey(entity: ClazzType<any>, column: string, stored: unknown): unknown {
-    return carriedKey(entity, this.resolver.resolveEntityMetadata(entity)?.columns, column, stored);
+  private carriedKey(entity: ClazzType<any>, field: string, stored: unknown): unknown {
+    return carriedKey(entity, this.resolver.resolveEntityMetadata(entity)?.columns, field, stored);
+  }
+
+  /**
+   * What {@link assignFkValue} writes on a row of `entity` for a key as the
+   * database holds it. Each property takes its own form: one may be a
+   * `@Column` with a transformer while the others are not.
+   */
+  private carriedForeignKey(
+    entity: ClazzType<any>,
+    keys: FkWriteKeys,
+    stored: unknown,
+  ): Record<string, unknown> {
+    const values: Record<string, unknown> = {};
+    assignFkValue(values, keys, stored);
+    for (const property of Object.keys(values)) {
+      values[property] = this.carriedKey(entity, property, stored);
+    }
+    return values;
   }
 
   /**
@@ -933,10 +950,11 @@ export class CascadeHandler {
   /**
    * The parents a removal acts on, by property: their first primary key
    * column and each column a dependent's join column references
-   * (`keyColumns`). `softDelete` acts on live parents — the parent statement that follows only touches those; `delete`
-   * reads `withDeleted` because the hard delete removes trashed rows as
-   * well; `restore` reads `withDeleted` and keeps the soft-deleted parents,
-   * since a default read would return none of the rows being restored.
+   * (`keyColumns`). `softDelete` acts on live parents — the parent statement
+   * that follows only touches those; `delete` reads `withDeleted` because the
+   * hard delete removes trashed rows as well; `restore` reads `withDeleted`
+   * and keeps the soft-deleted parents, since a default read would return
+   * none of the rows being restored.
    */
   private async removedParentKeys<T>(
     entity: ClazzType<T>,

@@ -22,6 +22,7 @@ import {
   bufferPlugin,
 } from "../../../src";
 import { WriteExecutor } from "../../../src/core/entity-manager/WriteExecutor";
+import sql from "../../../src/utils/sqlTag";
 import { createTestConnection } from "./test-connection";
 
 /** Refuses a value of the other side, so a value converted twice or never fails. */
@@ -36,7 +37,7 @@ const prefixed = (prefix: string) => ({
   },
 });
 
-const TABLES = ["tk_card", "tk_badge", "tk_item", "tk_owner_tag", "tk_dog", "tk_animal", "tk_line", "tk_order", "tk_owner", "tk_tag", "tk_gen"];
+const TABLES = ["tk_pass", "tk_seat", "tk_club", "tk_entry", "tk_day", "tk_part", "tk_kit", "tk_card", "tk_badge", "tk_item", "tk_owner_tag", "tk_dog", "tk_animal", "tk_line", "tk_order", "tk_owner", "tk_tag", "tk_gen"];
 
 function define() {
   const user = prefixed("U-");
@@ -124,7 +125,66 @@ function define() {
     @Column({ type: "int" }) bark!: number;
   }
 
-  return { Owner, Tag, Item, Badge, Card, Order, Line, Generated, Animal, Dog };
+  /** Its key has no transformer, while the rows that refer to it declare one. */
+  @Entity({ name: "tk_club" })
+  class Club {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @OneToMany(() => Seat, { mappedBy: "club", cascade: ["insert", "delete"] }) seats!: any[];
+    @OneToOne(() => Pass, { inverseSide: "club", cascade: ["insert", "delete"] }) pass!: any;
+  }
+
+  @Entity({ name: "tk_seat" })
+  class Seat {
+    @PrimaryGeneratedColumn() id!: number;
+    @Column({ type: "int", name: "club_ref", transformer: prefixed("C-"), nullable: true }) clubRef!: any;
+    @ManyToOne(() => Club, (club) => club.seats)
+    @RelationColumn({ name: "club_ref" })
+    club!: Club;
+  }
+
+  /** The key of the club is also its own. */
+  @Entity({ name: "tk_pass" })
+  class Pass {
+    @PrimaryColumn({ type: "int", name: "club_ref", transformer: prefixed("C-") }) clubRef!: any;
+    @OneToOne(() => Club, { inverseSide: "pass", fkProperty: "clubRef" })
+    @RelationColumn({ name: "club_ref" })
+    club!: Club;
+  }
+
+  @Entity({ name: "tk_day" })
+  class Day {
+    @PrimaryColumn({ type: "date" }) day!: any;
+    @ManyToOne(() => Club, (club) => club.id, { eager: true })
+    @RelationColumn({ name: "club_id", nullable: true })
+    club!: Club;
+  }
+
+  @Entity({ name: "tk_entry" })
+  class Entry {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Column({ type: "date", name: "day_ref", nullable: true }) dayRef!: any;
+    @ManyToOne(() => Day, (day) => day.day)
+    @RelationColumn({ name: "day_ref" })
+    day!: Day;
+  }
+
+  /** Its key is converted on reads alone. */
+  @Entity({ name: "tk_kit" })
+  class Kit {
+    @PrimaryGeneratedColumn({ type: "int", transformer: { from: (value: any) => `K-${value}` } } as any) id!: any;
+    @Column({ type: "varchar", length: 20 }) name!: string;
+    @OneToMany(() => Part, { mappedBy: "kit", cascade: ["insert"] }) parts!: any[];
+  }
+
+  @Entity({ name: "tk_part" })
+  class Part {
+    @PrimaryGeneratedColumn() id!: number;
+    @ManyToOne(() => Kit, (kit) => kit.parts)
+    @RelationColumn({ name: "kit_id", nullable: true })
+    kit!: Kit;
+  }
+
+  return { Owner, Tag, Item, Badge, Card, Order, Line, Generated, Animal, Dog, Club, Seat, Pass, Day, Entry, Kit, Part };
 }
 
 export function defineTransformedKeySuite(label: string, type: string, options: () => Record<string, any>): void {
@@ -265,6 +325,52 @@ export function defineTransformedKeySuite(label: string, type: string, options: 
       await em.upsert(e.Badge, { id: 9, owner: { id: "U-1" } }, ["id"]);
       expect(await rows("SELECT owner_id FROM tk_item")).toEqual([{ owner_id: 1 }]);
       expect(await rows("SELECT owner_ref FROM tk_badge")).toEqual([{ owner_ref: 1 }]);
+    }, 60000);
+
+    it("a declared join column with a transformer refers to a key without one", async () => {
+      await em.save(e.Club, { id: 7, seats: [{}], pass: {} });
+      await em.saveMany(e.Club, [{ id: 8, seats: [{}] }]);
+      await em.save(e.Seat, { club: { id: 7 } });
+      await em.save(e.Seat, { clubId: 7 });
+      await em.save(e.Seat, { club: 7 });
+      await em.save(e.Pass, { club: { id: 8 } });
+      expect(await rows("SELECT club_ref FROM tk_seat ORDER BY club_ref")).toEqual([
+        { club_ref: 7 }, { club_ref: 7 }, { club_ref: 7 }, { club_ref: 7 }, { club_ref: 8 },
+      ]);
+      expect(await rows("SELECT club_ref FROM tk_pass ORDER BY club_ref")).toEqual([{ club_ref: 7 }, { club_ref: 8 }]);
+      expect((await em.delete(e.Club, { id: 7 })).affected).toBe(1);
+      expect(await rows("SELECT club_ref FROM tk_seat")).toEqual([{ club_ref: 8 }]);
+      expect(await rows("SELECT club_ref FROM tk_pass")).toEqual([{ club_ref: 8 }]);
+    }, 60000);
+
+    it("a declared join column takes an SQL fragment", async () => {
+      await em.save(e.Club, { id: 7 });
+      await em.save(e.Pass, { club: { id: sql`3 + 4` } });
+      expect(await rows("SELECT club_ref FROM tk_pass")).toEqual([{ club_ref: 7 }]);
+    }, 60000);
+
+    it("upsert() converts a bare key as the declared join column does", async () => {
+      await em.save(e.Club, { id: 7 });
+      await em.upsert(e.Badge, { id: 9, owner: "U-1" }, ["id"]);
+      await em.upsert(e.Seat, { id: 9, club: "C-7" }, ["id"]);
+      await em.upsert(e.Seat, { id: 10, clubId: "C-7" }, ["id"]);
+      await em.upsert(e.Seat, { id: 11, club: { id: 7 } }, ["id"]);
+      expect(await rows("SELECT owner_ref FROM tk_badge")).toEqual([{ owner_ref: 1 }]);
+      expect(await rows("SELECT club_ref FROM tk_seat")).toEqual([{ club_ref: 7 }, { club_ref: 7 }, { club_ref: 7 }]);
+    }, 60000);
+
+    it("a date key given as text is bound as it is", async () => {
+      expect(await em.save(e.Day, { day: "2026-12-25" })).toMatchObject({ day: expect.any(Date) });
+      await em.upsert(e.Entry, { id: 1, day: { day: "2026-12-25" } }, ["id"]);
+      expect(await rows("SELECT id FROM tk_entry WHERE day_ref = '2026-12-25'")).toEqual([{ id: 1 }]);
+    }, 60000);
+
+    it("a generated key converted on reads alone reaches the children", async () => {
+      const kit: any = { name: "a", parts: [{}] };
+      const saved = await em.save(e.Kit, kit);
+      const [{ id }] = await rows("SELECT id FROM tk_kit");
+      expect([saved.id, kit.id]).toEqual([`K-${id}`, `K-${id}`]);
+      expect(await rows("SELECT kit_id FROM tk_part")).toEqual([{ kit_id: id }]);
     }, 60000);
 
     it("a buffer updates a row", async () => {

@@ -49,8 +49,8 @@ import {
   joinedKeyCondition,
   joinedRootColumns,
 } from "../JoinedChildSource";
-import { columnMetadataRead } from "../ColumnReadTransform";
-import { relationKeyOf, storedKeyValue } from "../relationKeys";
+import { columnMetadataRead, hasCustomRead } from "../ColumnReadTransform";
+import { relationKeyOf, carriedKeyValue, storedKeyValue } from "../relationKeys";
 import { assertScalarBindValue } from "../BindValueGuard";
 import { assertKnownColumn, buildColumnNameScope, type IdentifierClause } from "../ColumnNameValidator";
 import { createDialectExpression } from "../../dialects/DialectExpression";
@@ -875,7 +875,7 @@ export class WriteExecutor {
       const where: Record<string, unknown> = {};
       for (const col of pkColumns) {
         where[this.ctx.propKey(col)] = pkValues
-          ? this.entityKey(entity, col, pkValues[col.name])
+          ? carriedKeyValue(entity, col, pkValues[col.name])
           : itemFields[this.ctx.propKey(col)];
       }
       return whereByProps<T>(where);
@@ -1067,7 +1067,7 @@ export class WriteExecutor {
         if (fkValue === undefined) continue;
         const keyColumn = op.pkColumns.find((col) => col.name === joinColumn);
         if (keyColumn && fkValue !== null) {
-          op.relatedKey.set(keyColumn, this.entityKey(entity, keyColumn, fkValue));
+          op.relatedKey.set(keyColumn, carriedKeyValue(entity, keyColumn, fkValue));
         }
 
         // A column another relation's key also holds is appended once.
@@ -1234,7 +1234,8 @@ export class WriteExecutor {
       session,
     );
 
-    await this.completeInsert(op, where[this.ctx.propKey(pk)], storedKey.has(pk));
+    const pkVal = storedKey.get(pk) ?? keyParam(pk, this.insertedKeyValue(op, pk));
+    await this.completeInsert(op, pkVal, storedKey.has(pk));
     return { result: result as T };
   }
 
@@ -1257,23 +1258,25 @@ export class WriteExecutor {
    * saves in the same session, writes the generated PK back onto `item`, then
    * fires the afterInsert hook/event/subscriber sequence.
    *
-   * `insertedKey` is the key as an entity holds it. The cascade takes it as
-   * the database does: a foreign key column need not have the transformer of
-   * the key it references.
+   * `storedKey` is the key as the database holds it, which is what the
+   * cascade takes: a foreign key column need not have the transformer of the
+   * key it references. The key an item states goes before it.
    *
-   * `reported` says whether the server gave `insertedKey`. A relation's key it
+   * `reported` says whether the server gave `storedKey`. A relation's key it
    * did not give stays off the item: saved again for another relation, the
    * item would move its row instead of adding one.
    */
   private async completeInsert<T>(
     op: SaveOperation<T>,
-    insertedKey: unknown,
+    storedKey: unknown,
     reported = true,
   ): Promise<void> {
     const { entity, item, session, pk } = op;
     const pkProp = this.ctx.propKey(pk);
-    const key = this.statesKey(op) ? op.itemFields[pkProp] : insertedKey;
-    await this.cascadeHandler.cascadeSaveOneToMany(entity, item, keyParam(pk, key), session);
+    const stated = this.statesKey(op);
+    const key = stated ? op.itemFields[pkProp] : this.entityKey(entity, pk, storedKey);
+    const cascadeId = !stated && hasCustomRead(pk) ? storedKey : keyParam(pk, key);
+    await this.cascadeHandler.cascadeSaveOneToMany(entity, item, cascadeId, session);
     if (reported || !op.relatedKey.has(pk)) this.assignGeneratedPk(item, pkProp, key);
     await this.emitAfterInsertEvents(op);
   }
@@ -1312,7 +1315,7 @@ export class WriteExecutor {
     // Drivers that support RETURNING *: deserialize directly from the returned row (when there are no eager relations)
     if (useReturning && returnedRows.length > 0) {
       const returnedRow = returnedRows[0];
-      await this.completeInsert(op, this.entityKey(entity, pk, returnedRow[pk.name]));
+      await this.completeInsert(op, returnedRow[pk.name]);
 
       const hasEagerRelations = this.ctx.hasEagerRelations(entity);
       if (!hasEagerRelations) {
@@ -1387,7 +1390,7 @@ export class WriteExecutor {
     const generated = this.generatedKey(op, unset, result);
     const key: Record<string, unknown> = {};
     if (generated) {
-      key[this.ctx.propKey(generated.column)] = this.entityKey(entity, generated.column, generated.value);
+      key[this.ctx.propKey(generated.column)] = carriedKeyValue(entity, generated.column, generated.value);
     } else {
       for (const col of pkColumns) {
         if (!unset.includes(col)) key[this.ctx.propKey(col)] = this.insertedKeyValue(op, col);
@@ -1424,8 +1427,8 @@ export class WriteExecutor {
     await this.completeInsert(
       op,
       generated?.column === pk
-        ? key[this.ctx.propKey(pk)]
-        : this.insertedKeyValue(op, pk) ?? fieldsOf(saved)[this.ctx.propKey(pk)],
+        ? generated.value
+        : keyParam(pk, this.insertedKeyValue(op, pk) ?? fieldsOf(saved)[this.ctx.propKey(pk)]),
       generated?.column === pk,
     );
     return saved;
@@ -2373,18 +2376,18 @@ export class WriteExecutor {
 
   /**
    * The foreign-key value an item states for one `@ManyToOne` or owning
-   * `@OneToOne`, as the database holds it, or `undefined` when it states nothing — the single-row
-   * INSERT leaves the column out entirely, the UPDATE leaves the stored key
-   * alone, the batch paths bind NULL.
+   * `@OneToOne`, as the database holds it, or `undefined` when it states
+   * nothing — the single-row INSERT leaves the column out entirely, the
+   * UPDATE leaves the stored key alone, the batch paths bind NULL.
    *
    * An explicit `null` means "no parent" and wins over a stale shadow
    * property. A related instance contributes the key the join column
    * references — its primary key unless the relation names another column
-   * (`references`). **A bare value
-   * is the key itself** — that case is why this lives in one place: every
-   * write path carried a near-copy of this chain, and three of them treated
-   * `{ author: 7 }` as nothing to write. Failing that, the `${property}Id`
-   * shadow (or an explicit `option.fkProperty`) is the fallback, mirroring
+   * (`references`). **A bare value is the key itself** — that case is why
+   * this lives in one place: every write path carried a near-copy of this
+   * chain, and three of them treated `{ author: 7 }` as nothing to write.
+   * Failing that, the `${property}Id` shadow (or an explicit
+   * `option.fkProperty`) is the fallback, mirroring
    * `collectFkPropertyMappings` on reads; a `null` there clears the key too.
    *
    * `part` picks the column of a key over several columns (see
@@ -4964,9 +4967,9 @@ export class WriteExecutor {
     );
   }
 
-  /** A key the driver gave, as an entity holds it. */
+  /** A key the driver gave, as an entity holds it; a raw `sql` fragment has no value to convert. */
   private entityKey(entity: ClazzType<any>, pk: ColumnMetadata, value: unknown): unknown {
-    if (value === undefined || value === null) return value;
+    if (value === undefined || value === null || isSqlFragment(value)) return value;
     // The range of keys a batch derives is counted in BigInt.
     const given =
       typeof value === "bigint" && pk.options?.type !== "bigint" ? Number(value) : value;
@@ -5547,7 +5550,11 @@ export class WriteExecutor {
         const key = this.ctx.propKey(column);
         if (row[key] !== undefined) continue;
         const fkValue = this.resolveFkValue(rel, row, part);
-        if (fkValue !== undefined) row[key] = this.entityKey(entity, column, fkValue);
+        if (fkValue === undefined) continue;
+        // The statement converts a declared column's value. A key given
+        // bare, or under the relation's shadow property, takes that as it is.
+        const stated = row[rel.propertyKey];
+        row[key] = stated && typeof stated === "object" ? carriedKeyValue(entity, column, fkValue) : fkValue;
       }
       return row as Partial<T>;
     });
