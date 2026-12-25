@@ -27,6 +27,23 @@ import {
 import { newSelectQueryBuilder } from "./builderFactory";
 
 /**
+ * The column a relation joins on. `joinColumn` is a database name, and is
+ * taken as one before anything else: another column's property may have the
+ * same name.
+ */
+function joinColumnIn(
+  propertyToColumn: ReadonlyMap<string, string>,
+  rel: { columnName: string; joinColumn?: string },
+): string {
+  const { joinColumn } = rel;
+  if (!joinColumn) return propertyToColumn.get(`${rel.columnName}Id`) ?? `${rel.columnName}_id`;
+  for (const column of propertyToColumn.values()) {
+    if (column === joinColumn) return joinColumn;
+  }
+  return propertyToColumn.get(joinColumn) ?? joinColumn;
+}
+
+/**
  * The resolvers and identifier wrappers a JOINED hierarchy's derived table
  * is built with — undefined on an EntityManager double that lacks them
  * (query-builder unit tests).
@@ -336,7 +353,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     // FK column on source entity
     const sourceEntry = this.aliasRegistry.get(sourceAlias);
     const joinColumn = sourceEntry
-      ? (sourceEntry.propertyToColumnMap.get(rel.joinColumn ?? `${rel.columnName}Id`) ?? rel.joinColumn ?? `${rel.columnName}_id`)
+      ? joinColumnIn(sourceEntry.propertyToColumnMap, rel)
       : (rel.joinColumn ?? `${rel.columnName}_id`);
 
     // PK column on related entity
@@ -557,7 +574,9 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
   ): Array<[sourceColumn: string, relatedColumn: string]> {
     const sourceEntry = this.aliasRegistry.get(sourceAlias);
     if (rel.joinColumn) {
-      const joinColumn = sourceEntry?.propertyToColumnMap.get(rel.joinColumn) ?? rel.joinColumn;
+      const joinColumn = sourceEntry
+        ? joinColumnIn(sourceEntry.propertyToColumnMap, { columnName: rel.propertyKey, joinColumn: rel.joinColumn })
+        : rel.joinColumn;
       const referencedColumn = this.findPrimaryColumn(relatedMeta) ?? "id";
       return this.relationColumnPairs(resolver, rel, RelatedEntity, [joinColumn, referencedColumn]);
     }
@@ -690,7 +709,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
 
     const sourceEntry = this.aliasRegistry.get(sourceAlias);
     const joinColumn = sourceEntry
-      ? (sourceEntry.propertyToColumnMap.get(rel.joinColumn ?? `${rel.columnName}Id`) ?? rel.joinColumn ?? `${rel.columnName}_id`)
+      ? joinColumnIn(sourceEntry.propertyToColumnMap, rel)
       : (rel.joinColumn ?? `${rel.columnName}_id`);
     const referencedColumn = this.keyColumnIn(relatedMeta, rel.references);
 

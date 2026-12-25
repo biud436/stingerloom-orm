@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { columnsOf } from "../../relationKeys";
 import { ClazzType } from "../../../utils";
 import { ONE_TO_MANY_TOKEN, OneToManyMetadata } from "../../../decorators/OneToMany";
 import { MANY_TO_MANY_TOKEN, JoinTableOption, ManyToManyMetadata } from "../../../decorators/ManyToMany";
@@ -340,6 +341,10 @@ export function resolveFkWriteKeys(
   mappedBy: string,
   ChildEntity: ClazzType<any>,
 ): FkWriteKeys {
+  // A @Column on the relation property itself: the key goes nowhere else.
+  if (columnsOf(ChildEntity).some((col) => col.propertyKey === mappedBy)) {
+    return { fkColumn: mappedBy, shadowKey: mappedBy };
+  }
   const manyToOneMeta: any[] =
     Reflect.getMetadata(MANY_TO_ONE_TOKEN, ChildEntity) ?? [];
   const match = manyToOneMeta.find((m: any) => m.columnName === mappedBy);

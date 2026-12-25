@@ -28,7 +28,7 @@ import {
   sharedPrimaryKeyConflict,
 } from "../../entity-manager/CompositeKey";
 import { InvalidQueryError } from "../../../errors/InvalidQueryError";
-import { carriedKey, keyConversion, storedKeyValue } from "../../relationKeys";
+import { carriedKey, columnsOf, isOtherProperty, keyConversion, storedKeyValue } from "../../relationKeys";
 import { readLoadedRelationValue, type CounterpartRelation } from "./CollectionTracker";
 import { ONE_TO_ONE_TOKEN } from "../../../decorators/OneToOne";
 import { PluginContext } from "../PluginContext";
@@ -99,10 +99,6 @@ export interface PendingForeignKey {
   field: ForeignKeyField;
   /** The related instance, keyless when it was read. */
   target: EntityInstance;
-}
-
-function columnsOf(entityClass: ClazzType<any>): readonly ColumnMetadata[] {
-  return Reflect.getMetadata(COLUMN_TOKEN, entityClass.prototype) ?? [];
 }
 
 /**
@@ -384,7 +380,7 @@ export class IdentityMapManager {
       const backing = columns.find((c) => c.name === rel.joinColumn);
       const property = backing
         ? (backing.propertyKey ?? backing.name)
-        : (rel.fkProperty ?? `${rel.propertyKey}Id`);
+        : (rel.fkProperty ?? rel.keyProperty);
       // The key must never be written over the relation property itself.
       if (property === rel.propertyKey) continue;
       fields.push({
@@ -399,6 +395,12 @@ export class IdentityMapManager {
     }
     this.foreignKeyFieldCache.set(entityClass, fields);
     return fields;
+  }
+
+  /** What names the column of `field` in criteria: its name, or the property when that name is ambiguous. */
+  criteriaField(field: ForeignKeyField): string {
+    const byProperty = field.declared || isOtherProperty(columnsOf(field.entity), field.column);
+    return byProperty ? field.property : field.column;
   }
 
   /**

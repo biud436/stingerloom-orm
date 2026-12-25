@@ -75,6 +75,7 @@ function createMockResolver(
     resolveJoinColumnsFromColumnMetaForOneToOne: jest.fn((_, rels) => rels),
     // Derived lookups run the real implementation over the mocked reads.
     resolveReferencedColumn: RelationMetadataResolver.prototype.resolveReferencedColumn,
+    relationKeyProperty: RelationMetadataResolver.prototype.relationKeyProperty,
     resolveOneToManyParentKey: RelationMetadataResolver.prototype.resolveOneToManyParentKey,
     resolveManyToManyJoinTable: jest.fn().mockReturnValue(null),
     ...overrides,

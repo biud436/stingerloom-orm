@@ -47,7 +47,7 @@ import {
 } from "../PagePagination";
 import { EntityManagerInternals } from "../EntityManagerInternals";
 import { RelationMetadataResolver, isCompositeJoin } from "../RelationMetadataResolver";
-import { keyConversion } from "../relationKeys";
+import { byRowClass, columnsOf, keyConversion, relationKeyProperties, rowPropertyOf } from "../relationKeys";
 import { relationJoinColumns } from "../../decorators/RelationColumn";
 import {
   requestedRelationNames,
@@ -1676,18 +1676,12 @@ export class ReadExecutor {
 
     for (const rel of lazyRelations) {
       const RelatedEntity = rel.getMappingEntity() as ClazzType<any>;
-      // By the row's own class: a subclass may declare a join column that its
-      // SINGLE_TABLE root and siblings do not.
-      const partsOf = new Map<unknown, ReturnType<typeof this.lazyKeyParts>>();
+      const partsOf = byRowClass(op.entity, (rowClass) =>
+        this.lazyKeyParts(rowClass, rel, RelatedEntity),
+      );
 
       for (const item of entities) {
-        const rowClass = (item as any).constructor;
-        let parts = partsOf.get(rowClass);
-        if (!parts) {
-          const known = rowClass !== op.entity && this.resolver.resolveEntityMetadata(rowClass);
-          parts = this.lazyKeyParts(known ? rowClass : op.entity, rel, RelatedEntity);
-          partsOf.set(rowClass, parts);
-        }
+        const parts = partsOf(item as any);
         if (parts.length === 0) continue;
         const where: Record<string, unknown> = {};
         for (const { target, sources } of parts) {
@@ -1730,7 +1724,7 @@ export class ReadExecutor {
     target: string;
     sources: Array<{ property: string; convert?: (value: unknown) => unknown }>;
   }> {
-    const columns = this.resolver.resolveEntityMetadata(entity)?.columns;
+    const columns = columnsOf(entity);
     const targetColumns = this.resolver.resolveEntityMetadata(RelatedEntity)?.columns;
     const part = (properties: string[], referenced: ColumnMetadata) => {
       const target = this.ctx.propKey(referenced);
@@ -1746,19 +1740,12 @@ export class ReadExecutor {
     if (isCompositeJoin(rel)) {
       return (this.resolver.resolveJoinColumnPairs(rel, RelatedEntity) ?? []).map(
         ({ joinColumn, referenced }) =>
-          part([this.resolver.joinColumnProperty(entity, joinColumn)], referenced),
+          part([rowPropertyOf(entity, joinColumn)], referenced),
       );
     }
     const referenced = this.resolver.resolveReferencedColumn(rel.references, RelatedEntity);
     if (!referenced) return [];
-    // ResultTransformer remaps an @RelationColumn / snake_case FK column onto
-    // its shadow property (e.g. user_id -> userId), so a row carries the key
-    // there unless a @Column declares the join column under another name. A
-    // plain @ManyToOne keeps it under the DB column name.
-    const joinColumn = rel.joinColumn ?? rel.columnName;
-    const shadow = rel.option?.fkProperty ?? `${rel.columnName}Id`;
-    const property = rel.joinColumn ? this.resolver.joinColumnProperty(entity, rel.joinColumn) : joinColumn;
-    return [part(property !== joinColumn ? [property] : [shadow, joinColumn], referenced)];
+    return [part(relationKeyProperties(entity, rel.columnName, rel), referenced)];
   }
 
   /** Notifies subscribers of the afterLoad event, once per hydrated entity. */

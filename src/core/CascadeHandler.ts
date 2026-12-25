@@ -19,11 +19,20 @@ import { EntityManagerInternals } from "./EntityManagerInternals";
 import { EntityMetadataNotFoundError } from "../errors/EntityMetadataNotFoundError";
 import { TransactionSessionManager } from "../dialects/TransactionSessionManager";
 import { runScopeExempt } from "./entity-manager/scope-exemption";
-import { carriedKey, keyConversion, storedKeyValue } from "./relationKeys";
+import {
+  byRowClass,
+  carriedKey,
+  columnsOf,
+  isOtherProperty,
+  joinColumnField,
+  keyConversion,
+  relationKeyProperties,
+  rowPropertyOf,
+  storedKeyValue,
+} from "./relationKeys";
 import { restoreOnRollback } from "./entity-manager/rollback-restore";
 import {
   foreignKeyValues,
-  fkWriteKeysFromManyToOne,
   type FkWriteKeys,
 } from "./plugin/buffer/CollectionTracker";
 
@@ -426,7 +435,7 @@ export class CascadeHandler {
         const key = this.compositeParentKey(entity, item, rel.propertyKey, pairs, savedParentId);
         assignKey = (child) => this.assignCompositeKey(child, RelatedEntity, key, rel.mappedBy);
       } else {
-        const fkKeys = fkWriteKeysFromManyToOne(matchingRelation, rel.mappedBy);
+        const fkKeys = this.writeKeysOf(RelatedEntity, rel.mappedBy, matchingRelation);
         const parentKey = this.referencedParentValue(entity, item, rel, matchingRelation?.references, savedParentId);
         const carried = this.carriedForeignKey(RelatedEntity, fkKeys, parentKey);
         assignKey = (child) => Object.assign(child, carried);
@@ -471,11 +480,7 @@ export class CascadeHandler {
         const key = this.compositeParentKey(entity, item, rel.propertyKey, pairs, savedParentId);
         assignKey = () => this.assignCompositeKey(counterpart, RelatedEntity, key, owner.propertyKey);
       } else {
-        const fkKeys = {
-          fkColumn: owner.joinColumn,
-          shadowKey: `${owner.propertyKey}Id`,
-          fkPropertyKey: owner.option?.fkProperty,
-        };
+        const fkKeys = this.writeKeysOf(RelatedEntity, owner.propertyKey, owner);
         const parentKey = this.referencedParentValue(entity, item, rel, undefined, savedParentId);
         const carried = this.carriedForeignKey(RelatedEntity, fkKeys, parentKey);
         assignKey = () => Object.assign(counterpart, carried);
@@ -623,9 +628,10 @@ export class CascadeHandler {
         if (relatedPk.options?.primary) {
           this.assertSavedKey(entity, rel.columnName, RelatedEntity, relatedPk, relatedValue[property]);
         }
-        (item as any)[rel.joinColumn] = this.carriedKey(
+        const field = this.joinColumnField(entity, rel.columnName, rel);
+        (item as any)[field] = this.carriedKey(
           entity,
-          rel.joinColumn,
+          field,
           storedKeyValue(relatedPk, (saved as any)[property]),
         );
       }
@@ -791,10 +797,10 @@ export class CascadeHandler {
     for (const { RelatedEntity, fkColumn, parentKey, pairs } of dependents) {
       if (pairs) {
         const childCriteria = CascadeHandler.compositeCriteria(
-          pairs.map((pair) => pair.joinColumn),
+          pairs.map((pair) => this.criteriaField(RelatedEntity, pair.joinColumn)),
           removed.map((row) =>
             pairs.map(({ joinColumn, referenced }) =>
-              this.keyInColumn(entity, referenced, row, RelatedEntity, joinColumn),
+              this.keyInColumn(entity, referenced, row, RelatedEntity, this.criteriaField(RelatedEntity, joinColumn)),
             ),
           ),
         );
@@ -847,10 +853,43 @@ export class CascadeHandler {
   ): unknown {
     const field = typeof held === "string" ? held : (held.propertyKey ?? held.name);
     const convert = keyConversion(
-      { entity: from, columns: this.resolver.resolveEntityMetadata(from)?.columns, field },
+      { entity: from, columns: columnsOf(from), field },
       { entity: to, columns: this.resolver.resolveEntityMetadata(to)?.columns, field: column },
     );
     return convert ? convert(row[field]) : row[field];
+  }
+
+  /**
+   * `joinColumnField()` for a relation of `entity`. A relation whose join
+   * column is not resolved keeps its key under its own name.
+   */
+  private joinColumnField(
+    entity: ClazzType<any>,
+    relation: string,
+    rel: { joinColumn?: string; option?: { fkProperty?: string } } | undefined,
+  ): string {
+    if (!rel?.joinColumn) return relation;
+    const columns = this.resolver.resolveEntityMetadata(entity)?.columns;
+    return joinColumnField(relation, { ...rel, joinColumn: rel.joinColumn }, columns);
+  }
+
+  /** The fields of a row of `entity` that a cascade writes the key of `relation` to. */
+  private writeKeysOf(
+    entity: ClazzType<any>,
+    relation: string,
+    rel: { joinColumn?: string; option?: { fkProperty?: string } } | undefined,
+  ): FkWriteKeys {
+    return {
+      fkColumn: this.joinColumnField(entity, relation, rel),
+      shadowKey: this.resolver.relationKeyProperty(entity, relation, rel),
+      fkPropertyKey: rel?.option?.fkProperty,
+    };
+  }
+
+  /** `joinColumnField()` for one column of a key over several, which only its `@Column` can name otherwise. */
+  private criteriaField(entity: ClazzType<any>, joinColumn: string): string {
+    const taken = isOtherProperty(this.resolver.resolveEntityMetadata(entity)?.columns, joinColumn);
+    return taken ? this.resolver.joinColumnProperty(entity, joinColumn) : joinColumn;
   }
 
   /** Issues the removal operation on the dependent rows `criteria` names. */
@@ -908,7 +947,7 @@ export class CascadeHandler {
       }
       dependents.push({
         RelatedEntity,
-        fkColumn: matchingRelation?.joinColumn ?? rel.mappedBy,
+        fkColumn: this.joinColumnField(RelatedEntity, rel.mappedBy, matchingRelation),
         parentKey: this.resolver.resolveReferencedColumn(matchingRelation?.references, entity),
       });
     }
@@ -923,7 +962,7 @@ export class CascadeHandler {
         if (pairs) dependents.push({ RelatedEntity, fkColumn: pairs[0].joinColumn, pairs });
         continue;
       }
-      dependents.push({ RelatedEntity, fkColumn: owner.joinColumn });
+      dependents.push({ RelatedEntity, fkColumn: this.joinColumnField(RelatedEntity, owner.propertyKey, owner) });
     }
     return dependents;
   }
@@ -1020,7 +1059,11 @@ export class CascadeHandler {
     const select: Record<string, true> = {};
     if (pk) select[pk.name] = true;
     for (const rel of owning) {
-      for (const ref of relationJoinColumns(rel)) select[ref.name] = true;
+      if (isCompositeJoin(rel)) {
+        for (const ref of relationJoinColumns(rel)) select[this.criteriaField(entity, ref.name)] = true;
+      } else {
+        select[this.joinColumnField(entity, rel.propertyKey, rel)] = true;
+      }
     }
     if (parentDeletedAt) select[parentDeletedAt] = true;
     const rows = await this.ctx.find(entity, {
@@ -1040,13 +1083,15 @@ export class CascadeHandler {
       if (isCompositeJoin(rel)) {
         const pairs = this.resolver.resolveJoinColumnPairs(rel, RelatedEntity);
         if (!pairs) continue;
-        const readers = pairs.map(({ joinColumn, referenced }) => {
-          const key = this.resolver.joinColumnProperty(entity, joinColumn);
-          return (row: any) => this.keyInColumn(entity, key, row, RelatedEntity, referenced.name);
-        });
+        const readersOf = byRowClass(entity, (rowClass) =>
+          pairs.map(({ joinColumn, referenced }) => {
+            const key = rowPropertyOf(rowClass, joinColumn);
+            return (row: any) => this.keyInColumn(rowClass, key, row, RelatedEntity, referenced.name);
+          }),
+        );
         const targetCriteria = CascadeHandler.compositeCriteria(
           pairs.map((pair) => pair.referenced.propertyKey ?? pair.referenced.name),
-          rowArray.map((row: any) => readers.map((read) => read(row))),
+          rowArray.map((row: any) => readersOf(row).map((read) => read(row))),
         );
         if (targetCriteria) owned.push({ RelatedEntity, criteria: targetCriteria });
         continue;
@@ -1055,17 +1100,17 @@ export class CascadeHandler {
         .resolveEntityMetadata(RelatedEntity)
         ?.columns.find((col: any) => col.options?.primary);
       if (!relatedPk) continue;
-      // A read row carries the key under the FK shadow (or the configured
-      // fkProperty); a join column without a shadow mapping keeps its name.
-      const keysOf = [rel.option?.fkProperty, `${rel.propertyKey}Id`, rel.joinColumn!].filter(
-        (key): key is string => !!key,
+      const readersOf = byRowClass(entity, (rowClass) =>
+        relationKeyProperties(rowClass, rel.propertyKey, rel).map(
+          (key) => (row: any) => this.keyInColumn(rowClass, key, row, RelatedEntity, relatedPk.name),
+        ),
       );
       const ids = [
         ...new Set(
           rowArray
             .map((row: any) =>
-              keysOf
-                .map((key) => this.keyInColumn(entity, key, row, RelatedEntity, relatedPk.name))
+              readersOf(row)
+                .map((read) => read(row))
                 .find((v) => v !== undefined && v !== null),
             )
             .filter((id: unknown) => id !== undefined && id !== null),

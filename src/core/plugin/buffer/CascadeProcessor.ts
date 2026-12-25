@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { columnsOf, isOtherProperty } from "../../relationKeys";
 import { ClazzType } from "../../../utils";
 import { ONE_TO_MANY_TOKEN, OneToManyMetadata } from "../../../decorators/OneToMany";
 import { ONE_TO_ONE_TOKEN } from "../../../decorators/OneToOne";
@@ -392,7 +393,9 @@ export class CascadeProcessor {
     // would always compare as changed. save() reads the key from the others.
     const relationKey = values[keys.fkColumn];
     const read = Object.fromEntries(
-      Object.entries(values).filter(([property]) => property === keys.shadowKey || property === keys.fkPropertyKey),
+      Object.entries(values).filter(
+        ([property]) => property !== mappedBy && (property === keys.shadowKey || property === keys.fkPropertyKey),
+      ),
     );
     return (child) => {
       const changed = this.assignKeyDetectingChange(child, read);
@@ -1306,12 +1309,14 @@ export class CascadeProcessor {
       const relatedPkCols = this.idMap.getColumnInfo(RelatedEntity).pkColumns;
 
       // If we have the FK value, build criteria for the related entity
-      if (rel.joinColumn && criteria[rel.joinColumn] != null) {
+      const [field] = this.keyFieldsOf(entityClass, rel.propertyKey);
+      const stated = isOtherProperty(columnsOf(entityClass), rel.joinColumn) ? field?.property : rel.joinColumn;
+      if (stated && criteria[stated] != null) {
         const relCriteria: ColumnValueMap = {};
         if (relatedPkCols.length === 1) {
-          const convert = this.idMap.keyConversion(entityClass, rel.joinColumn, RelatedEntity, relatedPkCols[0]);
-          const property = this.keyFieldsOf(entityClass, rel.propertyKey)[0]?.property ?? rel.joinColumn;
-          const keys = await this.matchedKeys(txEm, entityClass, criteria, rel.joinColumn, property, convert);
+          const convert = this.idMap.keyConversion(entityClass, stated, RelatedEntity, relatedPkCols[0]);
+          const property = field?.property ?? stated;
+          const keys = await this.matchedKeys(txEm, entityClass, criteria, stated, property, convert);
           if (keys != null) relCriteria[relatedPkCols[0]] = keys;
         }
         if (Object.keys(relCriteria).length > 0) {

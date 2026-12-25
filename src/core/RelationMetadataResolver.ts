@@ -41,7 +41,7 @@ import {
   sharedColumnConflict,
   sharedPrimaryKeyConflict,
 } from "./entity-manager/CompositeKey";
-import { storedKeyValue } from "./relationKeys";
+import { relationKeyProperty, storedKeyValue } from "./relationKeys";
 import { buildWhereValueTransform, type WhereValueTransform } from "./WhereValueTransform";
 
 /** The relation kinds {@link RelationMetadataResolver} caches lookups for. */
@@ -67,7 +67,9 @@ export interface ForeignKeyRelation {
    * columns lists each, and `joinColumn` is its first.
    */
   joinColumns: readonly JoinColumnRef[];
-  /** An explicit FK property (`option.fkProperty`), besides `${propertyKey}Id`. */
+  /** The property a row states a single-column key under (see `relationKeyProperty`). */
+  keyProperty: string;
+  /** An explicit FK property (`option.fkProperty`), besides `keyProperty`. */
   fkProperty?: string;
   /**
    * For a key over several columns: its join columns that the entity's
@@ -799,6 +801,16 @@ export class RelationMetadataResolver {
     return declared ? (declared.propertyKey ?? declared.name) : joinColumn;
   }
 
+  /** `relationKeyProperty` for a relation of `entity`. */
+  relationKeyProperty(
+    entity: ClazzType<any>,
+    relation: string,
+    rel: { joinColumn?: string; option?: { fkProperty?: string } } | undefined,
+  ): string {
+    const columns = this.resolveEntityMetadata(entity)?.columns;
+    return relationKeyProperty(relation, rel?.joinColumn, columns, rel?.option?.fkProperty);
+  }
+
   /**
    * The column of `RelatedEntity` a join column holds the value of: the one
    * the relation's `references` names (by DB column or property), otherwise
@@ -836,13 +848,15 @@ export class RelationMetadataResolver {
    */
   resolveForeignKeyRelations<T>(entity: ClazzType<T>): ForeignKeyRelation[] {
     const relations: ForeignKeyRelation[] = [];
-    const toStored = buildWhereValueTransform(this.resolveEntityMetadata(entity)?.columns);
+    const columns = this.resolveEntityMetadata(entity)?.columns;
+    const toStored = buildWhereValueTransform(columns);
     for (const rel of this.resolveManyToOneMetadata(entity)) {
       if (!rel.joinColumn) continue;
       relations.push({
         propertyKey: rel.columnName,
         joinColumn: rel.joinColumn,
         getRelatedEntity: () => rel.getMappingEntity() as ClazzType<unknown>,
+        keyProperty: relationKeyProperty(rel.columnName, rel.joinColumn, columns, rel.option?.fkProperty),
         fkProperty: rel.option?.fkProperty,
         references: rel.references,
         joinColumns: relationJoinColumns(rel),
@@ -855,13 +869,14 @@ export class RelationMetadataResolver {
         propertyKey: rel.propertyKey,
         joinColumn: rel.joinColumn,
         getRelatedEntity: rel.getRelatedEntity as () => ClazzType<unknown>,
+        keyProperty: relationKeyProperty(rel.propertyKey, rel.joinColumn, columns, rel.option?.fkProperty),
         fkProperty: rel.option?.fkProperty,
         joinColumns: relationJoinColumns(rel),
         toStored,
       });
     }
     if (relations.some(isCompositeJoin)) {
-      markSharedColumns(relations, this.resolveEntityMetadata(entity)?.columns ?? []);
+      markSharedColumns(relations, columns ?? []);
     }
     return relations;
   }
@@ -908,7 +923,7 @@ export class RelationMetadataResolver {
         compositeColumns(relationJoinColumns(rel));
         continue;
       }
-      map.set(`${rel.columnName}Id`, rel.joinColumn);
+      map.set(this.relationKeyProperty(entity, rel.columnName, rel), rel.joinColumn);
       const fkProperty = rel.option?.fkProperty;
       if (fkProperty) map.set(fkProperty, rel.joinColumn);
     }
@@ -919,7 +934,7 @@ export class RelationMetadataResolver {
         compositeColumns(relationJoinColumns(rel));
         continue;
       }
-      map.set(`${rel.propertyKey}Id`, rel.joinColumn);
+      map.set(this.relationKeyProperty(entity, rel.propertyKey, rel), rel.joinColumn);
       const fkProperty = rel.option?.fkProperty;
       if (fkProperty) map.set(fkProperty, rel.joinColumn);
     }

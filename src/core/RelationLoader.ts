@@ -13,7 +13,15 @@ import {
   type JoinColumnPair,
 } from "./RelationMetadataResolver";
 import type { JoinColumnRef } from "../decorators/RelationColumn";
-import { type RelationKey, relationKeyOf, storedKeyValue } from "./relationKeys";
+import {
+  type RelationKey,
+  byRowClass,
+  columnsOf,
+  relationKeyOf,
+  relationKeyProperties,
+  rowPropertyOf,
+  storedKeyValue,
+} from "./relationKeys";
 import { keyIn } from "./entity-manager/CompositeKey";
 import { EntityManagerInternals } from "./EntityManagerInternals";
 import { Conditions } from "./Conditions";
@@ -632,8 +640,8 @@ export class RelationLoader {
 
     const targets: Array<{
       propertyKey: string;
-      /** For each column of the key, the parent properties it may be read from, in order. */
-      fkKeys: string[][];
+      /** For each column of the key, the properties a parent of `rowClass` may hold it under, in order. */
+      fkKeys: (rowClass: ClazzType<any>) => string[][];
       joinColumns: string[];
       RelatedEntity: ClazzType<any>;
       /** The target column the join column holds, when not the primary key. */
@@ -652,7 +660,7 @@ export class RelationLoader {
       if (!pairs) return;
       targets.push({
         propertyKey,
-        fkKeys: pairs.map((pair) => [this.resolver.joinColumnProperty(entity, pair.joinColumn)]),
+        fkKeys: (rowClass) => pairs.map((pair) => [rowPropertyOf(rowClass, pair.joinColumn)]),
         joinColumns: pairs.map((pair) => pair.joinColumn),
         RelatedEntity,
         pairs,
@@ -664,13 +672,9 @@ export class RelationLoader {
         continue;
       }
       const joinColumn = rel.joinColumn ?? rel.columnName;
-      // ResultTransformer remaps the FK column onto its shadow property
-      // (e.g. author_id -> authorId); a plain @ManyToOne keeps it under
-      // the DB column name. Read the shadow first, then the join column.
-      const fkShadow = rel.option?.fkProperty ?? `${rel.columnName}Id`;
       targets.push({
         propertyKey: rel.columnName,
-        fkKeys: [[fkShadow, joinColumn]],
+        fkKeys: (rowClass) => [relationKeyProperties(rowClass, rel.columnName, rel)],
         joinColumns: [joinColumn],
         RelatedEntity: rel.getMappingEntity() as ClazzType<any>,
         references: rel.references,
@@ -682,18 +686,14 @@ export class RelationLoader {
         compositeTarget(rel.propertyKey, rel, rel.getRelatedEntity() as ClazzType<any>);
         continue;
       }
-      const fkShadow = rel.option?.fkProperty ?? `${rel.propertyKey}Id`;
       targets.push({
         propertyKey: rel.propertyKey,
-        fkKeys: [[fkShadow, rel.joinColumn]],
+        fkKeys: (rowClass) => [relationKeyProperties(rowClass, rel.propertyKey, rel)],
         joinColumns: [rel.joinColumn],
         RelatedEntity: rel.getRelatedEntity() as ClazzType<any>,
       });
     }
 
-    const declaredColumns = new Map(
-      this.resolver.resolveEntityMetadata(entity)?.columns.map((col: ColumnMetadata) => [col.name, col]),
-    );
     for (const target of targets) {
       const { RelatedEntity, propertyKey, fkKeys } = target;
       const relationWithDeleted =
@@ -710,13 +710,17 @@ export class RelationLoader {
       const keyAlias = single && !single.options?.primary ? "__stg_ref_key" : undefined;
 
       // A join column that no @Column declares holds what the driver gave.
-      const joinColumns = target.joinColumns.map((name) => declaredColumns.get(name));
+      const keyPartsOf = byRowClass(entity, (rowClass) =>
+        fkKeys(rowClass).map((keys, i) => ({
+          keys,
+          column: columnsOf(rowClass).find((col) => col.name === target.joinColumns[i]),
+        })),
+      );
       const fkOf = (parent: EntityRecord): unknown[] =>
-        fkKeys.map((keys, i) => {
+        keyPartsOf(parent).map(({ keys, column }) => {
           for (const key of keys) {
             const value = parent[key];
             if (value === undefined || value === null) continue;
-            const column = joinColumns[i];
             return column ? storedKeyValue(column, value) : value;
           }
           return null;

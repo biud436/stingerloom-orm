@@ -22,6 +22,7 @@ import { ClazzType } from "../utils";
 import { ColumnMetadata } from "../scanner/ColumnScanner";
 import { resolveOneToOneJoinColumns } from "./RelationMetadataResolver";
 import { columnMetadataRead } from "./ColumnReadTransform";
+import { isOtherProperty, relationKeyProperty } from "./relationKeys";
 
 export type ForeignObject<T = any> = { [key: string]: T };
 
@@ -182,14 +183,13 @@ function getCachedColumnInfo(entityClass: MyClassConstructor<any>): CachedColumn
   const relationColumns: RelationColumnMetadata[] | undefined =
     Reflect.getMetadata(RELATION_COLUMN_TOKEN, entityClass) ??
     Reflect.getMetadata(RELATION_COLUMN_TOKEN, entityClass.prototype);
+  const m2oRelations: ManyToOneMetadata<any>[] | undefined =
+    Reflect.getMetadata(MANY_TO_ONE_TOKEN, entityClass) ??
+    Reflect.getMetadata(MANY_TO_ONE_TOKEN, entityClass.prototype);
+  const o2oRelations: OneToOneMetadata<any>[] | undefined =
+    Reflect.getMetadata(ONE_TO_ONE_TOKEN, entityClass) ??
+    Reflect.getMetadata(ONE_TO_ONE_TOKEN, entityClass.prototype);
   if (relationColumns) {
-    const m2oRelations: ManyToOneMetadata<any>[] | undefined =
-      Reflect.getMetadata(MANY_TO_ONE_TOKEN, entityClass) ??
-      Reflect.getMetadata(MANY_TO_ONE_TOKEN, entityClass.prototype);
-    const o2oRelations: OneToOneMetadata<any>[] | undefined =
-      Reflect.getMetadata(ONE_TO_ONE_TOKEN, entityClass) ??
-      Reflect.getMetadata(ONE_TO_ONE_TOKEN, entityClass.prototype);
-
     const fkPropertyByRelationProp = new Map<string, string>();
     if (m2oRelations) {
       for (const r of m2oRelations) {
@@ -221,7 +221,7 @@ function getCachedColumnInfo(entityClass: MyClassConstructor<any>): CachedColumn
       if (!rel.name || !rel.propertyKey) continue;
       const shadow =
         fkPropertyByRelationProp.get(rel.propertyKey) ??
-        `${rel.propertyKey}Id`;
+        relationKeyProperty(rel.propertyKey, rel.name, columns);
       if (rel.name === shadow) continue;
       if (!remapMap) remapMap = new Map();
       // Don't clobber an explicit @Column remap entry.
@@ -229,6 +229,19 @@ function getCachedColumnInfo(entityClass: MyClassConstructor<any>): CachedColumn
         remapMap.set(rel.name, shadow);
       }
     }
+  }
+
+  // A join column given by the `joinColumn` option keeps its own name, unless
+  // that is another column's property: the key would overwrite its value.
+  const optionRelations = [
+    ...(m2oRelations ?? []).map((rel) => ({ relation: rel.columnName, rel })),
+    ...(o2oRelations ?? []).map((rel) => ({ relation: rel.propertyKey, rel })),
+  ];
+  for (const { relation, rel } of optionRelations) {
+    const { joinColumn } = rel;
+    if (!joinColumn || remapMap?.has(joinColumn) || !isOtherProperty(columns, joinColumn)) continue;
+    if (!remapMap) remapMap = new Map();
+    remapMap.set(joinColumn, rel.option?.fkProperty ?? relationKeyProperty(relation, joinColumn, columns));
   }
 
   // Build transform list
