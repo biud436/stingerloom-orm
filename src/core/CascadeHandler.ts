@@ -23,6 +23,7 @@ import {
   byRowClass,
   carriedKey,
   columnsOf,
+  convertsOnReadOnly,
   isOtherProperty,
   joinColumnField,
   keyConversion,
@@ -82,6 +83,15 @@ export interface UnwrittenRelationPayload {
  * the cascade leaves it to that caller.
  */
 const cascadeChain = new AsyncLocalStorage<ReadonlySet<object>>();
+
+/**
+ * The items of the bulk INSERTs whose cascades the current call runs in,
+ * each with the row it was stored as. A row that refers to one of them takes
+ * the key from there and does not save it again, which would leave the
+ * version and the result the caller gets behind the row. A child of a
+ * collection is still updated, since it takes the key of its parent.
+ */
+const storedBatch = new AsyncLocalStorage<ReadonlyMap<object, unknown>>();
 
 /** Whether a relation's cascade saves the related row ("insert" | "update"). */
 function savesThrough(cascade: Parameters<typeof hasCascade>[0]): boolean {
@@ -298,6 +308,29 @@ export class CascadeHandler {
     return !!value && typeof value === "object" && cascadeChain.getStore()?.has(value) === true;
   }
 
+  /** Runs `run`, the cascades of `items`, which one INSERT just stored as `rows` — see {@link storedBatch}. */
+  async withinStoredBatch<R>(
+    entity: ClazzType<any>,
+    items: readonly unknown[],
+    rows: readonly unknown[],
+    run: () => Promise<R>,
+  ): Promise<R> {
+    if (!this.savesDependentRows(entity)) return run();
+    const stored = new Map(storedBatch.getStore());
+    items.forEach((item, i) => stored.set(item as object, rows[i]));
+    try {
+      return await storedBatch.run(stored, run);
+    } finally {
+      // Work a hook started without awaiting it keeps the context.
+      stored.clear();
+    }
+  }
+
+  /** Whether `value` is saved up the stack or stored already, so a cascade that reaches it leaves it alone. */
+  private static isSavedElsewhere(value: object): boolean {
+    return CascadeHandler.isAncestor(value) || storedBatch.getStore()?.has(value) === true;
+  }
+
   /**
    * The value the children of a OneToMany write in their join column: the
    * saved parent's primary key, or — when the owning ManyToOne names another
@@ -333,7 +366,8 @@ export class CascadeHandler {
    * join columns: the saved parent's value of each column the key
    * references, as the database holds it. The parent's first key column takes
    * `savedParentId` when the item does not state it yet, since a generated
-   * key is written back onto the item only after the cascade.
+   * key that a `from` transformer alone changes is written back onto the
+   * item after the cascade.
    */
   private compositeParentKey(
     entity: ClazzType<any>,
@@ -531,9 +565,9 @@ export class CascadeHandler {
 
       for (const row of rows) {
         if (row !== null && typeof row === "object") {
-          // A row saved up the stack has no key yet; its own cascade links
-          // it once it has one.
-          if (!CascadeHandler.isAncestor(row)) {
+          // A row saved up the stack may have no key yet; its own cascade
+          // then links it once it has one.
+          if (!CascadeHandler.isSavedElsewhere(row)) {
             await restoreOnRollback(this.sessionOf(session), [row], async () => {
               const saved = session
                 ? await this.ctx.saveWithSession(RelatedEntity, row, session)
@@ -603,7 +637,9 @@ export class CascadeHandler {
         continue;
 
       const RelatedEntity = rel.getMappingEntity() as ClazzType<any>;
-      const saved = await this.saveReferenced(RelatedEntity, relatedValue);
+      const saved =
+        storedBatch.getStore()?.get(relatedValue) ??
+        (await this.saveReferenced(RelatedEntity, relatedValue));
 
       // Assign the saved parent's key — the column the join column
       // references — to the FK column.
@@ -628,12 +664,16 @@ export class CascadeHandler {
         if (relatedPk.options?.primary) {
           this.assertSavedKey(entity, rel.columnName, RelatedEntity, relatedPk, relatedValue[property]);
         }
-        const field = this.joinColumnField(entity, rel.columnName, rel);
-        (item as any)[field] = this.carriedKey(
-          entity,
-          field,
-          storedKeyValue(relatedPk, (saved as any)[property]),
-        );
+        const key = storedKeyValue(relatedPk, (saved as any)[property]);
+        const fkKeys = this.writeKeysOf(entity, rel.columnName, rel);
+        const stated = relatedValue[property] !== undefined && relatedValue[property] !== null;
+        if (!stated && !convertsOnReadOnly(relatedPk)) {
+          // A referenced column the database filled, such as a default. The
+          // parent does not state it, so the write reads it from the row.
+          Object.assign(item as object, this.carriedForeignKey(entity, fkKeys, key));
+        } else {
+          (item as any)[fkKeys.fkColumn] = this.carriedKey(entity, fkKeys.fkColumn, key);
+        }
       }
     }
 
@@ -648,7 +688,7 @@ export class CascadeHandler {
         continue;
       const target = (item as any)[rel.propertyKey];
       if (!target || typeof target !== "object") continue;
-      if (CascadeHandler.isAncestor(target)) continue;
+      if (CascadeHandler.isSavedElsewhere(target)) continue;
 
       const RelatedEntity = rel.getRelatedEntity() as ClazzType<any>;
       await this.saveReferenced(RelatedEntity, target);

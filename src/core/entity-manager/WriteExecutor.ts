@@ -120,6 +120,16 @@ function keyParam(col: ColumnMetadata, value: unknown): unknown {
   return isSqlFragment(value) ? value : storedKeyValue(col, value);
 }
 
+/**
+ * Whether the generated key `stored`, which reads give as `read`, goes onto
+ * its item only after the cascade. A `from` transformer alone cannot be
+ * undone, so a cascaded row that holds the item would store the converted key.
+ */
+function keyWaitsForCascade(pk: ColumnMetadata, stored: unknown, read: unknown): boolean {
+  if (!convertsOnReadOnly(pk)) return false;
+  return typeof read === "object" || String(read) !== String(stored);
+}
+
 /** `key`, by property, as a where clause. There a bare `sql` fragment is a whole condition, not a value. */
 function whereKey<T>(key: Record<string, unknown>): WhereClause<T> {
   const where: Record<string, unknown> = {};
@@ -1245,7 +1255,8 @@ export class WriteExecutor {
       where[prop] = given == null ? this.insertedKeyValue(op, col) : carriedKeyValue(entity, col, given);
       // The rows it cascades to may refer to it through another relation too.
       if (stored != null && !this.statesKey(op, col) && itemFields[prop] !== stored) {
-        itemFields[prop] = stored;
+        const keyWaits = col === pk && keyWaitsForCascade(pk, given, stored);
+        itemFields[prop] = keyWaits ? undefined : stored;
       }
     }
     const result = await this.findInserted(entity, pkColumns, where, session);
@@ -1270,9 +1281,9 @@ export class WriteExecutor {
   }
 
   /**
-   * Completes a saveInternal INSERT once the PK is known: cascades O2M child
-   * saves in the same session, writes the generated PK back onto `item`, then
-   * fires the afterInsert hook/event/subscriber sequence.
+   * Completes a saveInternal INSERT once the PK is known: writes the
+   * generated PK back onto `item`, cascades O2M child saves in the same
+   * session, then fires the afterInsert hook/event/subscriber sequence.
    *
    * `storedKey` is the key as the database holds it, which is what the
    * cascade takes: a foreign key column need not have the transformer of the
@@ -1292,8 +1303,15 @@ export class WriteExecutor {
     const stated = this.statesKey(op);
     const key = stated ? op.itemFields[pkProp] : this.entityKey(entity, pk, storedKey);
     const cascadeId = stated ? keyParam(pk, key) : hasCustomRead(pk) ? storedKey : key;
+    const assignKey = () => {
+      if (reported || !op.relatedKey.has(pk)) this.assignGeneratedPk(item, pkProp, key);
+    };
+    // Before the cascade: the rows it saves may refer to the item through
+    // another relation too.
+    const keyWaits = keyWaitsForCascade(pk, storedKey, key);
+    if (!keyWaits) assignKey();
     await this.cascadeHandler.cascadeSaveOneToMany(entity, item, cascadeId, session);
-    if (reported || !op.relatedKey.has(pk)) this.assignGeneratedPk(item, pkProp, key);
+    if (keyWaits) assignKey();
     await this.emitAfterInsertEvents(op);
   }
 
@@ -2511,9 +2529,9 @@ export class WriteExecutor {
           ? fieldsOf(relatedValue)[this.ctx.propKey(relatedKey)]
           : undefined;
         if (key !== undefined && key !== null) return keyParam(relatedKey!, key);
-        // An object without its key yet — the parent a cascade is saving
-        // up the stack, which a child or counterpart points back at — takes
-        // the shadow key the cascade wrote for it.
+        // An object without its key yet, such as the parent a cascade is
+        // saving up the stack (see keyWaitsForCascade), takes the shadow key
+        // the cascade wrote for it.
         return this.shadowFkValue(rel, itemFields);
       }
       return relatedValue;
@@ -3073,15 +3091,27 @@ export class WriteExecutor {
       session,
     );
 
-    // Per item, as save() does: the OneToMany cascade, then the generated
-    // key written back onto the caller's object before afterInsert runs.
-    for (let i = 0; i < items.length; i++) {
-      const cascadeId = results[i] ? fieldsOf(results[i])[this.ctx.propKey(pk)] : undefined;
-      if (cascadeId !== undefined) {
-        const stored = hasCustomRead(pk) ? keys[i] : keyParam(pk, cascadeId);
-        await this.cascadeHandler.cascadeSaveOneToMany(entity, items[i], stored, session);
+    // As save() does: the generated keys are written back onto the caller's
+    // objects, then the OneToMany cascade runs, then afterInsert. A cascaded
+    // row may refer to any of the items.
+    const pkProp = this.ctx.propKey(pk);
+    const givenKeys = items.map((_, i) => (results[i] ? fieldsOf(results[i])[pkProp] : undefined));
+    const assignKey = (i: number) => this.assignGeneratedPk(items[i], pkProp, givenKeys[i]);
+    const cascade = async (i: number) => {
+      if (givenKeys[i] === undefined) return;
+      const stored = hasCustomRead(pk) ? keys[i] : keyParam(pk, givenKeys[i]);
+      await this.cascadeHandler.cascadeSaveOneToMany(entity, items[i], stored, session);
+    };
+    if (givenKeys.some((key, i) => keyWaitsForCascade(pk, keys[i], key))) {
+      for (let i = 0; i < items.length; i++) {
+        await cascade(i);
+        assignKey(i);
       }
-      this.assignGeneratedPk(items[i], this.ctx.propKey(pk), cascadeId);
+    } else {
+      items.forEach((_, i) => assignKey(i));
+      await this.cascadeHandler.withinStoredBatch(entity, items, results, async () => {
+        for (let i = 0; i < items.length; i++) await cascade(i);
+      });
     }
 
     await this.emitBatchAfterInsert(entity, items);
