@@ -1750,7 +1750,7 @@ export class ReadExecutor {
     const shadow = rel.option?.fkProperty ?? `${rel.columnName}Id`;
     const declared = columns?.some((col) => col.name === joinColumn);
     const property = this.resolver.joinColumnProperty(entity, joinColumn);
-    return [part(declared ? [property, shadow] : [shadow, joinColumn], referenced)];
+    return [part(declared ? [property] : [shadow, joinColumn], referenced)];
   }
 
   /** Notifies subscribers of the afterLoad event, once per hydrated entity. */

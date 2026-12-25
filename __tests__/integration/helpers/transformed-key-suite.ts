@@ -180,10 +180,13 @@ function define() {
   class Locker {
     @PrimaryColumn({ type: "int" }) id!: number;
     @Column({ type: "int" }) clubId!: number;
-    @Column({ type: "int", name: "club_ref" }) clubRef!: number;
+    @Column({ type: "int", name: "club_ref", nullable: true }) clubRef!: number | null;
     @ManyToOne(() => Club, (club) => club.id)
-    @RelationColumn({ name: "club_ref" })
+    @RelationColumn({ name: "club_ref", nullable: true })
     club!: any;
+    @ManyToOne(() => Club, (club) => club.id, { lazy: true })
+    @RelationColumn({ name: "club_ref", nullable: true })
+    lazyClub!: any;
   }
 
   /** Its relations are read on access, outside a write buffer. */
@@ -210,7 +213,7 @@ function define() {
   class Wide {
     @PrimaryColumn({ type: "bigint" }) id!: number;
     @Column({ type: "varchar", length: 20 }) name!: string;
-    @OneToMany(() => WideItem, { mappedBy: "wide", cascade: ["insert", "update"] }) items!: any[];
+    @OneToMany(() => WideItem, { mappedBy: "wide", cascade: ["insert", "update", "delete"] }) items!: any[];
   }
 
   @Entity({ name: "tk_wide_item" })
@@ -533,6 +536,9 @@ export function defineTransformedKeySuite(label: string, type: string, options: 
         wide.name = "new";
         expect(await wides.flush()).toMatchObject({ updates: 1 });
         expect(await rows("SELECT version FROM tk_wide_item")).toEqual([{ version: 1 }, { version: 1 }]);
+        wides.remove(wide);
+        await wides.flush();
+        expect(await wides.findOne(e.WideItem, { where: { id: 1 } })).toBeNull();
       }, 60000);
 
       it("loads relations on access", async () => {
@@ -562,6 +568,12 @@ export function defineTransformedKeySuite(label: string, type: string, options: 
         expect(await seat.club).toMatchObject({ id: 7 });
         const [locker] = await em.buffer({ lazy: true }).find(e.Locker);
         expect(await locker.club).toMatchObject({ id: 7 });
+        expect(await locker.lazyClub).toMatchObject({ id: 7 });
+        await em.save(e.Club, { id: 99 });
+        await em.query("UPDATE tk_locker SET club_ref = NULL");
+        const [empty] = await em.buffer({ lazy: true }).find(e.Locker);
+        expect(await empty.club).toBeUndefined();
+        expect(await empty.lazyClub).toBeUndefined();
       }, 60000);
 
       it("removes a row with its children", async () => {

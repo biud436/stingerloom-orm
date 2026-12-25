@@ -582,7 +582,7 @@ export class FlushExecutor {
     const synced: TrackedEntry[] = [];
     for (const tracked of trackedEntries.values()) {
       if (tracked.entity !== entry.entity) continue;
-      if (!this.idMap.matchesWhere(tracked.instance, entry.where)) continue;
+      if (!this.idMap.matchesWhere(tracked.instance, entry.where, tracked.entity)) continue;
       for (const [col, val] of Object.entries(entry.set)) {
         tracked.instance[col] = val;
       }
@@ -665,7 +665,7 @@ export class FlushExecutor {
     const toEvict: EntityInstance[] = [];
     for (const tracked of trackedEntries.values()) {
       if (tracked.entity !== entity) continue;
-      if (!this.idMap.matchesWhere(tracked.instance, where)) continue;
+      if (!this.idMap.matchesWhere(tracked.instance, where, tracked.entity)) continue;
       toEvict.push(tracked.instance);
     }
     for (const instance of toEvict) {

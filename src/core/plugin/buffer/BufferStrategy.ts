@@ -70,13 +70,15 @@ export function deepEquals(a: any, b: any): boolean {
 /**
  * Whether a foreign key property already holds `key`. A driver, an entity and
  * a transformer give one key in several forms, such as a bigint as `"7"` and
- * 7, or a new Buffer each time, and none of them makes the row dirty.
+ * 7, or a new Buffer each time, and none of them makes the row dirty. Two
+ * objects without a field to compare, as with `#private` ones, do not count.
  */
 export function holdsSameKey(held: unknown, key: unknown): boolean {
   if (held === key) return true;
   if (held === null || held === undefined || key === null || key === undefined) return false;
   const isObject = typeof held === "object" && !(held instanceof Date) && !Buffer.isBuffer(held);
-  return isObject ? deepEquals(held, key) : sameKeyValue(held, key);
+  if (!isObject) return sameKeyValue(held, key);
+  return Object.keys(held).length > 0 && deepEquals(held, key);
 }
 
 /**

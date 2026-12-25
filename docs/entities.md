@@ -333,7 +333,7 @@ The database stores the encrypted ciphertext. Your application code works with t
 |------|----------|
 | `save` / `insertMany` / `upsert` family / `updateMany` data | `to` |
 | Join column value of a related object (`author: { id }`): `save` and its cascades, `insertMany`, `upsert` family | `to` of the column it references |
-| A bare key (`author: 7`), an undeclared `authorId`, the keys of `attachRelation` / `detachRelation` | Not applied. Give the stored value. In the `upsert` family, `updateMany` data and a [write buffer](./write-buffer.md), a join column you declare as a `@Column` applies its own `to` |
+| A bare key (`author: 7`), an undeclared `authorId`, the keys of `attachRelation` / `detachRelation` | Not applied. Give the stored value. In the `upsert` family, `updateMany` data and an instance a [write buffer](./write-buffer.md) tracks or persists, a join column you declare as a `@Column` applies its own `to` |
 | Hydration (`find`, `findOne`, `pluck`, query builder `getMany`) | `from` |
 | Where: equality, `eq` / `ne` / `not`, `gt` / `gte` / `lt` / `lte`, `in` / `notIn`, array shorthand, `between` | `to`, per element |
 | Where: `like` / `notLike` / `ilike` / `contains` / `startsWith` / `endsWith` / `search` | Not applied. Write the pattern in the stored representation |

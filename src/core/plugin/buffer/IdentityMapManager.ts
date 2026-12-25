@@ -1178,10 +1178,15 @@ export class IdentityMapManager {
    * Only meaningful for a plain equality map — guard with
    * {@link isPureEqualityWhere} before calling for a WHERE that may contain
    * operator objects or AND/OR/NOT combinators.
+   *
+   * With `entityClass`, a foreign key matches in any form it is held in: the
+   * row may have the `"7"` its driver gave where the clause has 7.
    */
-  matchesWhere(instance: EntityInstance, where: ColumnValueMap): boolean {
+  matchesWhere(instance: EntityInstance, where: ColumnValueMap, entityClass?: ClazzType<any>): boolean {
     for (const [col, val] of Object.entries(where)) {
-      if (instance[col] !== val) return false;
+      if (instance[col] === val) continue;
+      const isKey = !!entityClass && this.foreignKeyFields(entityClass).some((field) => field.property === col);
+      if (!isKey || !holdsSameKey(instance[col], val)) return false;
     }
     return true;
   }
