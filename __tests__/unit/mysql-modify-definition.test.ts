@@ -169,3 +169,22 @@ describe("alterSequenceSql", () => {
     expect(alterSequenceSql(change({}), "BIGINT")).toEqual([]);
   });
 });
+
+describe("mySqlModifyDefinition: the default a column had", () => {
+  const declared = { defaultValue: "x", currentColumnType: "varchar(20)", currentNullable: false };
+
+  it("is none in down() when the column had none", () => {
+    const col = change({ ...declared, currentDefault: null });
+    expect(mySqlModifyDefinition(col, "VARCHAR(40)", "down")).toBe("varchar(20) NOT NULL");
+    expect(mySqlModifyDefinition(col, "VARCHAR(40)", "up")).toBe("VARCHAR(40) NOT NULL DEFAULT 'x'");
+  });
+
+  it("comes back from previousDefault, which up() leaves out", () => {
+    const col = change({ currentColumnType: "int(11)", currentNullable: false, previousDefault: "7" });
+    expect(mySqlModifyDefinition(col, "VARCHAR(40)", "up")).toBe("VARCHAR(40) NOT NULL");
+    expect(mySqlModifyDefinition(col, "VARCHAR(40)", "down")).toBe("int(11) NOT NULL DEFAULT 7");
+    expect(mySqlModifyDefinition({ ...col, previousDefault: null }, "VARCHAR(40)", "down")).toBe(
+      "int(11) NOT NULL",
+    );
+  });
+});

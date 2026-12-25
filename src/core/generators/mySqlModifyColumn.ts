@@ -84,17 +84,22 @@ export function mySqlModifyDefinition(
   const time = TIME_TYPE.exec(type);
   const currentTime = `CURRENT_TIMESTAMP${time?.[2] ?? ""}`;
 
+  // A null currentDefault says that the column has no default.
+  const current =
+    direction === "up" || col.currentDefault !== undefined
+      ? col.currentDefault
+      : col.previousDefault;
   const keepsDefault =
     direction === "up"
-      ? col.defaultValue === undefined && Boolean(col.currentDefault)
-      : col.currentDefault !== undefined;
+      ? col.defaultValue === undefined && Boolean(current)
+      : current !== undefined;
   const defaultClause = !keepsDefault
     ? addColumnDefaultClause(col.defaultValue, "mysql")
-    : !col.currentDefault
+    : !current
       ? ""
-      : time && CURRENT_TIME_DEFAULT.test(col.currentDefault)
+      : time && CURRENT_TIME_DEFAULT.test(current)
         ? ` DEFAULT ${currentTime}`
-        : ` DEFAULT ${col.currentDefault}`;
+        : ` DEFAULT ${current}`;
 
   const collate =
     extras.collation && TEXT_TYPE.test(type) ? ` COLLATE ${extras.collation}` : "";

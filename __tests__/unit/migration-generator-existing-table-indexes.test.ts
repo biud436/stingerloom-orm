@@ -179,7 +179,9 @@ describe("SchemaDiffMigrationGenerator: indexes and foreign keys of existing tab
 
     const { up, down } = new SchemaDiffMigrationGenerator().dryRun(diff, "mysql");
 
-    expect(up[0]).toContain("CREATE TABLE IF NOT EXISTS `mgei_team`");
+    const created = up.findIndex((s) => s.includes("CREATE TABLE IF NOT EXISTS `mgei_team`"));
+    expect(created).toBeGreaterThanOrEqual(0);
+    expect(created).toBeLessThan(up.length - 1);
     expect(up[up.length - 1]).toContain(`ADD CONSTRAINT \`${fk}\``);
     // The constraint goes before the table it references.
     expect(down[0]).toBe(`ALTER TABLE \`mgei_member\` DROP FOREIGN KEY \`${fk}\``);

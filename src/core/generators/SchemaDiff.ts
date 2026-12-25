@@ -15,6 +15,11 @@ import {
 } from "../../decorators/ManyToMany";
 import { SchemaDialect, SchemaGenerator, TableObjectDef } from "./SchemaGenerator";
 import { type BlockingIndex, indexesBlockingDrops } from "./columnDropIndexes";
+import {
+  type JoinedForeignKey,
+  type LinkedColumnChanges,
+  linkColumnChanges,
+} from "./linkedColumnChanges";
 import { DefaultNamingStrategy, NamingStrategy } from "./NamingStrategy";
 import { tableIndexEntities } from "./tableIndexes";
 import { catalogName, fitGeneratedIndexName } from "./catalogName";
@@ -90,6 +95,11 @@ export interface ColumnChange {
    * with `USING`, which needs the default dropped and set again.
    */
   currentDefault?: string | null;
+  /**
+   * MySQL / MariaDB: the current default when `currentDefault` leaves it out
+   * because the new type may not accept it. Putting the column back needs it.
+   */
+  previousDefault?: string | null;
   currentType?: string;
   /**
    * The column's whole current type as the server reports it, where
@@ -408,6 +418,11 @@ export interface SchemaDiffResult {
   addColumns: ColumnChange[];
   dropColumns: ColumnChange[];
   alterColumns: ColumnChange[];
+  /**
+   * MySQL / MariaDB: the changes in `alterColumns` that foreign keys join, to
+   * be made together while those constraints are off.
+   */
+  linkedColumns?: LinkedColumnChanges[];
   renamedColumns?: RenamedColumn[];
   /**
    * Add/drop pairs that look like they *could* be renames but were not
@@ -1162,8 +1177,12 @@ export class SchemaDiff {
             ? { currentDefault: dbCol.column_default ?? null }
             : currentDefault
               ? { currentDefault: currentDefault.sql ?? null }
-              : dialect === "mysql" && (!typeChanged || sameKindOfType(actualType, expectedType))
-                ? { currentDefault: (await readDefault(dbCol)).sql ?? null }
+              : dialect === "mysql"
+                ? {
+                    [!typeChanged || sameKindOfType(actualType, expectedType)
+                      ? "currentDefault"
+                      : "previousDefault"]: (await readDefault(dbCol)).sql ?? null,
+                  }
                 : {}),
           ...(dialect === "mysql"
             ? {
@@ -1332,6 +1351,14 @@ export class SchemaDiff {
     // nullability, its default. Those changes run on its new name.
     for (const rename of result.renamedColumns ?? []) {
       await compareRenamed.get(rename.tableName)?.(rename);
+    }
+
+    if (dialect === "mysql" && result.alterColumns.some((c) => c.typeChanged !== false)) {
+      const linked = linkColumnChanges(
+        result.alterColumns,
+        await this.getJoinedForeignKeys(queryRunner, result.renamedColumns ?? []),
+      );
+      if (linked.length > 0) result.linkedColumns = linked;
     }
 
     // What is left in dropColumns now is really dropped.
@@ -1914,6 +1941,50 @@ export class SchemaDiff {
       onUpdate: PG_ACTIONS[String(row.update_action)] ?? "NO ACTION",
       definition: String(row.definition),
     }));
+  }
+
+  /**
+   * MySQL / MariaDB: every foreign key from or to a table of the database,
+   * with the types of its columns. Columns have the names `renames` gives
+   * them.
+   */
+  private async getJoinedForeignKeys(
+    queryRunner: QueryRunner,
+    renames: RenamedColumn[],
+  ): Promise<JoinedForeignKey[]> {
+    const rows = this.normalizeRows(
+      await queryRunner.query(
+        sql`SELECT k.CONSTRAINT_NAME AS name, k.TABLE_NAME AS table_name, k.COLUMN_NAME AS column_name, k.REFERENCED_TABLE_NAME AS referenced_table, k.REFERENCED_COLUMN_NAME AS referenced_column, r.DELETE_RULE AS delete_rule, r.UPDATE_RULE AS update_rule, c.COLUMN_TYPE AS column_type, p.COLUMN_TYPE AS referenced_type FROM information_schema.KEY_COLUMN_USAGE k JOIN information_schema.REFERENTIAL_CONSTRAINTS r ON r.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND r.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND r.TABLE_NAME = k.TABLE_NAME LEFT JOIN information_schema.COLUMNS c ON c.TABLE_SCHEMA = DATABASE() AND k.TABLE_SCHEMA = DATABASE() AND c.TABLE_NAME = k.TABLE_NAME AND c.COLUMN_NAME = k.COLUMN_NAME LEFT JOIN information_schema.COLUMNS p ON p.TABLE_SCHEMA = DATABASE() AND k.REFERENCED_TABLE_SCHEMA = DATABASE() AND p.TABLE_NAME = k.REFERENCED_TABLE_NAME AND p.COLUMN_NAME = k.REFERENCED_COLUMN_NAME WHERE k.REFERENCED_TABLE_NAME IS NOT NULL AND (k.TABLE_SCHEMA = DATABASE() OR k.REFERENCED_TABLE_SCHEMA = DATABASE()) ORDER BY k.TABLE_SCHEMA, k.TABLE_NAME, k.CONSTRAINT_NAME, k.ORDINAL_POSITION`,
+      ),
+    ) as any[];
+    const now = (table: string, column: string) =>
+      renames.find(
+        (rename) =>
+          rename.tableName.toLowerCase() === table.toLowerCase() &&
+          rename.oldColumnName.toLowerCase() === column.toLowerCase(),
+      )?.newColumnName ?? column;
+    const byName = new Map<string, JoinedForeignKey>();
+    for (const row of rows) {
+      const tableName = String(row.table_name);
+      const referencedTable = String(row.referenced_table);
+      const key = `${tableName}\0${row.name}\0${referencedTable}`;
+      const fk = byName.get(key) ?? {
+        name: String(row.name),
+        tableName,
+        referencedTable,
+        onDelete: mySqlAction(row.delete_rule),
+        onUpdate: mySqlAction(row.update_rule),
+        pairs: [],
+      };
+      byName.set(key, fk);
+      fk.pairs.push({
+        column: now(tableName, String(row.column_name)),
+        type: row.column_type == null ? null : String(row.column_type),
+        referencedColumn: now(referencedTable, String(row.referenced_column)),
+        referencedType: row.referenced_type == null ? null : String(row.referenced_type),
+      });
+    }
+    return [...byName.values()];
   }
 
   /**
