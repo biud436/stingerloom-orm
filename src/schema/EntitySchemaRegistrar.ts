@@ -118,6 +118,11 @@ function resolveColumnOption(
   };
 }
 
+/** The inherited declarations that a new one of `property` leaves, as in the decorators. */
+function withoutProperty<M>(existing: M[], field: keyof M & string, property: string): M[] {
+  return existing.filter((entry) => entry[field] !== property);
+}
+
 /**
  * Registers EntitySchema definitions into the same metadata stores
  * used by decorators, so the rest of the ORM (EntityManager, SchemaGenerator, etc.)
@@ -155,7 +160,7 @@ export class EntitySchemaRegistrar {
 
       // Store in Reflect (same as @Column)
       const existing = Reflect.getMetadata(COLUMN_TOKEN, proto) || [];
-      Reflect.defineMetadata(COLUMN_TOKEN, [...existing, metadata], proto);
+      Reflect.defineMetadata(COLUMN_TOKEN, [...withoutProperty(existing, "propertyKey", key), metadata], proto);
 
       // Store in Scanner (same as @Column)
       const uniqueKey = columnScanner.createUniqueKey();
@@ -227,7 +232,7 @@ export class EntitySchemaRegistrar {
     };
 
     const existing = Reflect.getMetadata(MANY_TO_ONE_TOKEN, cls) || [];
-    Reflect.defineMetadata(MANY_TO_ONE_TOKEN, [...existing, metadata], cls);
+    Reflect.defineMetadata(MANY_TO_ONE_TOKEN, [...withoutProperty(existing, "columnName", propertyKey), metadata], cls);
 
     const uniqueKey = scanner.createUniqueKey();
     scanner.setOnPublic<ManyToOneMetadata<any>>(uniqueKey, metadata);
@@ -249,7 +254,7 @@ export class EntitySchemaRegistrar {
     };
 
     const existing = Reflect.getMetadata(ONE_TO_MANY_TOKEN, cls) || [];
-    Reflect.defineMetadata(ONE_TO_MANY_TOKEN, [...existing, metadata], cls);
+    Reflect.defineMetadata(ONE_TO_MANY_TOKEN, [...withoutProperty(existing, "propertyKey", propertyKey), metadata], cls);
 
     const uniqueKey = scanner.createUniqueKey();
     scanner.setOnPublic<OneToManyMetadata<any>>(uniqueKey, metadata);
@@ -286,7 +291,7 @@ export class EntitySchemaRegistrar {
     };
 
     const existing = Reflect.getMetadata(ONE_TO_ONE_TOKEN, cls) || [];
-    Reflect.defineMetadata(ONE_TO_ONE_TOKEN, [...existing, metadata], cls);
+    Reflect.defineMetadata(ONE_TO_ONE_TOKEN, [...withoutProperty(existing, "propertyKey", propertyKey), metadata], cls);
 
     const uniqueKey = scanner.createUniqueKey();
     scanner.setOnPublic<OneToOneMetadata<any>>(uniqueKey, metadata);
@@ -313,7 +318,7 @@ export class EntitySchemaRegistrar {
     };
 
     const existing = Reflect.getMetadata(MANY_TO_MANY_TOKEN, cls) || [];
-    Reflect.defineMetadata(MANY_TO_MANY_TOKEN, [...existing, metadata], cls);
+    Reflect.defineMetadata(MANY_TO_MANY_TOKEN, [...withoutProperty(existing, "propertyKey", propertyKey), metadata], cls);
 
     const uniqueKey = scanner.createUniqueKey();
     scanner.setOnPublic<ManyToManyMetadata<any>>(uniqueKey, metadata);
@@ -384,7 +389,7 @@ export class EntitySchemaRegistrar {
         const existing = Reflect.getMetadata(INDEX_TOKEN, proto) || [];
         Reflect.defineMetadata(
           INDEX_TOKEN,
-          [...existing, { target: proto, name: key, type: designType }],
+          [...withoutProperty(existing, "name", key), { target: proto, name: key, type: designType }],
           proto,
         );
       }

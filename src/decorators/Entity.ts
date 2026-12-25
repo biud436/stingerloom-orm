@@ -3,7 +3,7 @@ import { getScannerInstance } from "../scanner/ScannerContainer";
 import { ColumnScanner, EntityScanner, ManyToOneScanner, OneToManyScanner, ManyToManyScanner } from "../scanner";
 import { OneToOneScanner } from "../scanner/OneToOneScanner";
 import { createEntityKey } from "../utils/scanner";
-import { ColumnOption } from "./Column";
+import { COLUMN_TOKEN, ColumnOption } from "./Column";
 import { ClazzType } from "../utils";
 import { ManyToOneMetadata } from "./ManyToOne";
 import { OneToManyMetadata } from "./OneToMany";
@@ -13,6 +13,7 @@ import { ColumnMetadata } from "../scanner/ColumnScanner";
 import { camelToSnakeCase } from "../utils/camelToSnakeCase";
 import { INHERITANCE_TOKEN, InheritanceStrategy } from "./Inheritance";
 import { DISCRIMINATOR_COLUMN_TOKEN } from "./DiscriminatorColumn";
+import { TENANT_COLUMN_TOKEN, type TenantColumnMetadata } from "./TenantColumn";
 import { DISCRIMINATOR_VALUE_TOKEN } from "./DiscriminatorValue";
 import { KnownColumnType } from "./Column";
 import { Logger } from "../utils/Logger";
@@ -145,9 +146,15 @@ export function registerEntityMetadata(
     declaration,
   );
 
-  const columns = columnScanner
-    .allMetadata<ColumnMetadata>()
-    .filter((c) => protoChain.includes(c.target as object));
+  const columns = closestDeclarations(
+    columnScanner
+      .allMetadata<ColumnMetadata>()
+      .filter((c) => protoChain.includes(c.target as object)),
+    protoChain,
+  );
+  if (inheritance.inheritanceRoot) {
+    keepHierarchyColumnNames(target, constructorChain, inheritance.inheritanceRoot, columns, declaration.logger);
+  }
   const manyToOnes = manyToOneScanner
     .allMetadata<ManyToOneMetadata<unknown>>()
     .filter((m) => constructorChain.includes(m.target as Function));
@@ -186,6 +193,75 @@ export function registerEntityMetadata(
   scanner.setOnPublic(scannerKey, metadata);
 
   Reflect.defineMetadata(ENTITY_TOKEN, metadata, target);
+}
+
+/**
+ * One declaration for each property. A subclass that declares an inherited
+ * column again replaces it, as `COLUMN_TOKEN` does, and the column keeps its
+ * place in the table. Of two decorators on one property of a class, the one
+ * that makes it the primary key stands, otherwise the last one applied.
+ * `protoChain` starts at the entity's own prototype.
+ */
+function closestDeclarations(columns: ColumnMetadata[], protoChain: object[]): ColumnMetadata[] {
+  const closest = new Map<string, ColumnMetadata>();
+  const distance = (column: ColumnMetadata) => protoChain.indexOf(column.target as object);
+  for (const column of columns) {
+    const key = column.propertyKey ?? column.name;
+    const held = closest.get(key);
+    const nearer = held ? distance(held) - distance(column) : 1;
+    if (nearer > 0 || (nearer === 0 && (column.options?.primary || !held?.options?.primary))) {
+      closest.set(key, column);
+    }
+  }
+  return [...closest.values()];
+}
+
+/**
+ * Gives a column that a subclass declares again the name it has in the first
+ * class of the hierarchy, from the root down, that declares it.
+ *
+ * SINGLE_TABLE and JOINED classes store a column of the root in the root's
+ * table, and a query through the root reads the column of one name from every
+ * class. Another name would be a second column that such a query never reads.
+ */
+function keepHierarchyColumnNames(
+  target: ClazzType<any>,
+  constructorChain: Function[],
+  root: ClazzType<any>,
+  columns: ColumnMetadata[],
+  logger: Logger,
+): void {
+  const fromRoot = constructorChain.slice(1, constructorChain.indexOf(root) + 1).reverse();
+  for (const column of columns) {
+    // A column of the root, or of a class the root extends, is not declared again.
+    if (column.target === root.prototype || Object.prototype.isPrototypeOf.call(column.target, root.prototype)) continue;
+    const declared = fromRoot
+      .map((cls) =>
+        ((Reflect.getMetadata(COLUMN_TOKEN, cls.prototype) ?? []) as ColumnMetadata[]).find(
+          (c) => c.propertyKey === column.propertyKey,
+        ),
+      )
+      .find((c) => c !== undefined);
+    if (!declared || declared === column) continue;
+    if (declared.name === column.name && declared.nameExplicit === column.nameExplicit) continue;
+    if (column.nameExplicit && declared.name !== column.name) {
+      logger.warn(
+        `The column name "${column.name}" of ${target.name}.${column.propertyKey} is ignored: ` +
+          `the classes of the ${root.name} hierarchy share the name of the first declaration, "${declared.name}".`,
+      );
+    }
+    // `COLUMN_TOKEN` and the scanner hold the same object.
+    column.name = declared.name;
+    column.nameExplicit = declared.nameExplicit;
+    const tenant = Reflect.getMetadata(TENANT_COLUMN_TOKEN, target) as TenantColumnMetadata | undefined;
+    if (tenant?.propertyKey === column.propertyKey) {
+      Reflect.defineMetadata(
+        TENANT_COLUMN_TOKEN,
+        { ...tenant, name: declared.nameExplicit ? declared.name : undefined },
+        target,
+      );
+    }
+  }
 }
 
 type ResolvedInheritance = Pick<

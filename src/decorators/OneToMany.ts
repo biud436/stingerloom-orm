@@ -66,11 +66,12 @@ export function OneToMany<T>(
       cascade: option.cascade,
     } as OneToManyMetadata<T>;
 
-    const columns = Reflect.getMetadata(ONE_TO_MANY_TOKEN, cls);
+    const existing: OneToManyMetadata<T>[] = Reflect.getMetadata(ONE_TO_MANY_TOKEN, cls) || [];
+    const filtered = existing.filter((r) => r.propertyKey !== metadata.propertyKey);
 
     Reflect.defineMetadata(
       ONE_TO_MANY_TOKEN,
-      [...(columns || []), metadata],
+      [...filtered, metadata],
       cls,
     );
 

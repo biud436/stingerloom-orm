@@ -55,15 +55,19 @@ function ownTableIndexes<M>(
   return declared.filter((entry) => !inherited.has(entry));
 }
 
-/** The property-level `@Index()` declarations on `entity`'s table. */
+/**
+ * The property-level `@Index()` declarations on `entity`'s table. A JOINED
+ * child may declare an indexed property of the root again: the column and its
+ * index stay on the root's table.
+ */
 export function tableSingleIndexes(entity: ClazzType<any>): IndexMetadata[] {
-  return ownTableIndexes(
-    entity,
-    (target) =>
-      Reflect.getMetadata(INDEX_TOKEN, target.prototype) as
-        | IndexMetadata[]
-        | undefined,
-  );
+  const read = (target: ClazzType<any>) =>
+    Reflect.getMetadata(INDEX_TOKEN, target.prototype) as IndexMetadata[] | undefined;
+  const own = ownTableIndexes(entity, read);
+  const root = INHERITANCE.getRoot(entity);
+  if (!root || root === entity || INHERITANCE.getStrategy(entity) !== "JOINED") return own;
+  const ofRoot = new Set((read(root) ?? []).map((index) => index.name));
+  return own.filter((index) => !ofRoot.has(index.name));
 }
 
 /** The class-level `@Index([...])` declarations on `entity`'s table. */

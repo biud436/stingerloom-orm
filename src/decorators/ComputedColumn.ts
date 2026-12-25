@@ -107,6 +107,7 @@ export function ComputedColumn(option: ComputedColumnOption): PropertyDecorator 
     };
     const existing: ComputedColumnMetadata[] =
       Reflect.getMetadata(COMPUTED_COLUMN_TOKEN, target) ?? [];
-    Reflect.defineMetadata(COMPUTED_COLUMN_TOKEN, [...existing, metadata], target);
+    const filtered = existing.filter((c) => c.propertyKey !== key);
+    Reflect.defineMetadata(COMPUTED_COLUMN_TOKEN, [...filtered, metadata], target);
   };
 }
