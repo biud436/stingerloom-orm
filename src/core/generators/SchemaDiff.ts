@@ -24,6 +24,7 @@ import { DefaultNamingStrategy, NamingStrategy } from "./NamingStrategy";
 import { tableIndexEntities } from "./tableIndexes";
 import { catalogName, fitGeneratedIndexName } from "./catalogName";
 import {
+  collectEntityColumns,
   collectTableColumns,
   collectTableComputedColumns,
   type EntityColumnDef,
@@ -545,7 +546,8 @@ export interface SchemaDiffOptions {
   /**
    * If true, report the `@ManyToMany` join tables missing from the database
    * in `addJoinTables`. `migrate:generate` turns it on; `synchronize` creates
-   * its join tables in a pass of its own and leaves it off.
+   * its join tables in a pass of its own and leaves it off. The columns of an
+   * existing join table are compared with the keys they reference either way.
    */
   detectJoinTables?: boolean;
 
@@ -783,6 +785,51 @@ export function alterSequenceSql(col: ColumnChange, type: string): string[] {
   return col.currentSequence && /^(SMALLINT|INTEGER|BIGINT)$/i.test(type)
     ? [`ALTER SEQUENCE ${col.currentSequence} AS ${type}`]
     : [];
+}
+
+/**
+ * A join table's column, declared with the type of the primary key it
+ * references, as CREATE TABLE writes it. None for an enum key, whose type
+ * would be named after the column.
+ */
+function joinTableColumn(name: string, referenced: ClazzType<any>): EntityColumnDef[] {
+  const key = collectEntityColumns(referenced).find((c) => c.options.primary)?.options;
+  if (!key?.type || key.type === "enum" || key.type === "array") return [];
+  const { type, length, precision, scale } = key;
+  const sized = type === "varchar" || type === "char";
+  return [
+    {
+      name,
+      options: { type, ...(sized ? { length } : {}), precision, scale, primary: true } as ColumnOption,
+    },
+  ];
+}
+
+const POSTGRES_INTEGERS = ["SMALLINT", "INTEGER", "BIGINT"];
+
+/**
+ * Whether a join column that is wider than its key can stay as it is. Both
+ * servers let a longer string reference a shorter one; PostgreSQL also takes
+ * `text` for a string, and a wider integer.
+ */
+function holdsEveryKey(
+  dbCol: DbColumnInfo,
+  keyType: string,
+  keyLength: number | null,
+  dialect: SchemaDialect,
+): boolean {
+  const type = dbCol.data_type
+    .toUpperCase()
+    .replace(/^CHARACTER VARYING$/, "VARCHAR")
+    .replace(/^CHARACTER$/, "CHAR");
+  if (dialect === "postgres") {
+    const width = POSTGRES_INTEGERS.indexOf(keyType);
+    if (width >= 0) return POSTGRES_INTEGERS.indexOf(type) >= width;
+    if (keyType === "VARCHAR" && type === "TEXT") return true;
+  }
+  const length = dbCol.character_maximum_length;
+  const sameKind = type === keyType || (keyType === "CHAR" && type === "VARCHAR");
+  return sameKind && keyLength !== null && length != null && Number(length) >= keyLength;
 }
 
 /** The sequence in a PostgreSQL default `nextval('…'::regclass)`. */
@@ -1027,58 +1074,8 @@ export class SchemaDiff {
     // Compares a renamed column with what the database has under its old name.
     const compareRenamed = new Map<string, (rename: RenamedColumn) => Promise<void>>();
 
-    // PostgreSQL: by table, the type of each column that is not built in.
-    const namedTypes = new Map<string, Map<string, string>>();
-    const existingSqliteTables = new Map<
-      string,
-      { entity: ClazzType<any>; dbColumns: DbColumnInfo[] }
-    >();
-    for (const entity of entities) {
-      const tableName = this.getTableName(entity);
-      entityTableNames.add(tableName.toLowerCase());
-      const entityColumns = this.getEntityColumns(entity);
-      // An entity pinned via `@Entity({ schema })` is introspected in its own
-      // schema, and every change on it carries that schema so
-      // migrate:generate can qualify the ALTER/DROP the way CREATE TABLE
-      // already is. Enum types stay in the default schema (see
-      // the column builder's schema). PostgreSQL only — the other dialects
-      // have no schema.
-      const pinnedSchema =
-        dialect === "postgres" ? getEntitySchema(entity) : undefined;
-      const pin = pinnedSchema ? { schema: pinnedSchema } : {};
-      const dbColumns = await this.getDbColumns(
-        queryRunner,
-        tableName,
-        dialect,
-        pinnedSchema ?? schema,
-      );
-
-      if (dbColumns.length === 0) {
-        // Table does not exist in DB — needs to be created
-        result.addTables.push(tableName);
-        if (!result.addTableEntityMap) result.addTableEntityMap = {};
-        result.addTableEntityMap[tableName] = entity;
-        continue;
-      }
-
-      const dbColumnMap = new Map<string, DbColumnInfo>();
-      for (const col of dbColumns) {
-        dbColumnMap.set(nameKey(col.column_name), col);
-      }
-      if (sqliteRebuilds) existingSqliteTables.set(tableName, { entity, dbColumns });
-      if (dialect === "postgres") {
-        namedTypes.set(
-          tableName,
-          new Map(
-            dbColumns
-              .filter((c) => c.udt_name && c.udt_schema === (schema ?? "public"))
-              .map((c) => [c.column_name, c.udt_name!]),
-          ),
-        );
-      }
-
-      const entityColumnNames = new Set<string>();
-
+    /** What compares the columns of one table, for which it keeps what it has read. */
+    const columnComparison = (tableName: string, pin: { schema?: string }) => {
       /** What the entity declares for a column, in the diff's terms. */
       const declare = (col: EntityColumnDef) => {
         const declared = this.declareColumnType(
@@ -1258,6 +1255,62 @@ export class SchemaDiff {
         }
       };
 
+      return { declare, compareColumn };
+    };
+
+    // PostgreSQL: by table, the type of each column that is not built in.
+    const namedTypes = new Map<string, Map<string, string>>();
+    const existingSqliteTables = new Map<
+      string,
+      { entity: ClazzType<any>; dbColumns: DbColumnInfo[] }
+    >();
+    for (const entity of entities) {
+      const tableName = this.getTableName(entity);
+      entityTableNames.add(tableName.toLowerCase());
+      const entityColumns = this.getEntityColumns(entity);
+      // An entity pinned via `@Entity({ schema })` is introspected in its own
+      // schema, and every change on it carries that schema so
+      // migrate:generate can qualify the ALTER/DROP the way CREATE TABLE
+      // already is. Enum types stay in the default schema (see
+      // the column builder's schema). PostgreSQL only — the other dialects
+      // have no schema.
+      const pinnedSchema =
+        dialect === "postgres" ? getEntitySchema(entity) : undefined;
+      const pin = pinnedSchema ? { schema: pinnedSchema } : {};
+      const dbColumns = await this.getDbColumns(
+        queryRunner,
+        tableName,
+        dialect,
+        pinnedSchema ?? schema,
+      );
+
+      if (dbColumns.length === 0) {
+        // Table does not exist in DB — needs to be created
+        result.addTables.push(tableName);
+        if (!result.addTableEntityMap) result.addTableEntityMap = {};
+        result.addTableEntityMap[tableName] = entity;
+        continue;
+      }
+
+      const dbColumnMap = new Map<string, DbColumnInfo>();
+      for (const col of dbColumns) {
+        dbColumnMap.set(nameKey(col.column_name), col);
+      }
+      if (sqliteRebuilds) existingSqliteTables.set(tableName, { entity, dbColumns });
+      if (dialect === "postgres") {
+        namedTypes.set(
+          tableName,
+          new Map(
+            dbColumns
+              .filter((c) => c.udt_name && c.udt_schema === (schema ?? "public"))
+              .map((c) => [c.column_name, c.udt_name!]),
+          ),
+        );
+      }
+
+      const entityColumnNames = new Set<string>();
+
+      const { declare, compareColumn } = columnComparison(tableName, pin);
       for (const col of entityColumns) {
         const colName = col.name ?? "unknown";
         entityColumnNames.add(nameKey(colName));
@@ -1335,14 +1388,39 @@ export class SchemaDiff {
       }
     }
 
-    if (options?.detectJoinTables) {
-      result.addJoinTables = await this.detectMissingJoinTables(
-        declaredEntities,
-        new Set(result.addTables),
-        queryRunner,
-        dialect,
-        schema,
-      );
+    // SQLite changes a type only by recreating the table, which is done for
+    // the tables of entities alone.
+    if (options?.detectJoinTables || dialect !== "sqlite") {
+      const missing: JoinTableChange[] = [];
+      for (const joinTable of this.declaredJoinTables(declaredEntities, dialect)) {
+        const { tableName, ownerEntity, pin, columns } = joinTable;
+        // Of a table that is an entity's too, the entity declares the columns.
+        const isEntityTable = entityTableNames.has(tableName.toLowerCase());
+        const ownerIsNew = result.addTables.includes(
+          this.getTableName(tableOwnerEntity(ownerEntity)),
+        );
+        if (isEntityTable && !options?.detectJoinTables) continue;
+        const dbColumns = ownerIsNew
+          ? []
+          : await this.getDbColumns(queryRunner, tableName, dialect, pin.schema ?? schema);
+        if (dbColumns.length === 0) {
+          missing.push({ tableName, ownerEntity });
+          continue;
+        }
+        if (isEntityTable || dialect === "sqlite") continue;
+        const { declare, compareColumn } = columnComparison(tableName, pin);
+        for (const { name, options: declared } of columns) {
+          const dbCol = dbColumns.find((c) => nameKey(c.column_name) === nameKey(name));
+          if (!dbCol) continue;
+          const key = declare({ name, options: declared });
+          if (holdsEveryKey(dbCol, key.declared.compare, key.expectedLength, dialect)) continue;
+          // The key decides the type only: whether a table the ORM did not
+          // create takes NULL stays as it is.
+          const nullable = String(dbCol.is_nullable).toUpperCase() === "YES";
+          await compareColumn({ name, options: { ...declared, nullable } }, dbCol);
+        }
+      }
+      if (options?.detectJoinTables) result.addJoinTables = missing;
     }
 
     // Detect column renames: match 1:1 add/drop pairs with same type per table
@@ -1988,45 +2066,37 @@ export class SchemaDiff {
   }
 
   /**
-   * The join tables the entities' owning `@ManyToMany` sides declare that the
-   * database does not have. One whose owner's table is itself new is taken
-   * as missing without a query.
+   * The join tables that the entities' owning `@ManyToMany` sides declare, each
+   * with its two columns, which have the types of the keys they reference. A
+   * table lives in the schema of its owner.
    */
-  private async detectMissingJoinTables(
+  private declaredJoinTables(
     entities: ClazzType<any>[],
-    newTables: ReadonlySet<string>,
-    queryRunner: QueryRunner,
     dialect: SchemaDialect,
-    schema?: string,
-  ): Promise<JoinTableChange[]> {
-    const missing: JoinTableChange[] = [];
-    const seen = new Set<string>();
+  ): Array<JoinTableChange & { pin: { schema?: string }; columns: EntityColumnDef[] }> {
+    const tables = new Map<
+      string,
+      JoinTableChange & { pin: { schema?: string }; columns: EntityColumnDef[] }
+    >();
     for (const entity of entities) {
       const relations = (Reflect.getMetadata(MANY_TO_MANY_TOKEN, entity) ??
         []) as ManyToManyMetadata<any>[];
       for (const rel of relations) {
-        const tableName = rel.joinTable?.name;
-        if (!tableName || seen.has(tableName)) continue;
-        seen.add(tableName);
-        const ownerIsNew = newTables.has(
-          this.getTableName(tableOwnerEntity(entity)),
-        );
-        if (!ownerIsNew) {
-          // The join table lives in its owner's schema.
-          const pinnedSchema =
-            dialect === "postgres" ? getEntitySchema(entity) : undefined;
-          const dbColumns = await this.getDbColumns(
-            queryRunner,
-            tableName,
-            dialect,
-            pinnedSchema ?? schema,
-          );
-          if (dbColumns.length > 0) continue;
-        }
-        missing.push({ tableName, ownerEntity: entity });
+        if (!rel.joinTable?.name || tables.has(rel.joinTable.name)) continue;
+        const { name: tableName, joinColumn, inverseJoinColumn } = rel.joinTable;
+        const pinnedSchema = dialect === "postgres" ? getEntitySchema(entity) : undefined;
+        tables.set(tableName, {
+          tableName,
+          ownerEntity: entity,
+          pin: pinnedSchema ? { schema: pinnedSchema } : {},
+          columns: [
+            ...joinTableColumn(joinColumn, entity),
+            ...joinTableColumn(inverseJoinColumn, rel.getRelatedEntity() as ClazzType<any>),
+          ],
+        });
       }
     }
-    return missing;
+    return [...tables.values()];
   }
 
   private getTableName<T>(entity: ClazzType<T>): string {

@@ -18,6 +18,7 @@ import * as path from "path";
 import {
   Column,
   Entity,
+  ManyToMany,
   ManyToOne,
   PrimaryColumn,
   PrimaryGeneratedColumn,
@@ -34,7 +35,10 @@ const drivers = process.env.INTEGRATION_TEST === "true" ? getTestDrivers() : [];
 const PARENT = "fkt_parent";
 const CHILD = "fkt_child";
 const GRANDCHILD = "fkt_grandchild";
-const TABLES = [GRANDCHILD, CHILD, PARENT];
+const POST = "fkt_post";
+const TAG = "fkt_tag";
+const POST_TAG = "fkt_post_tag";
+const TABLES = [GRANDCHILD, CHILD, PARENT, POST_TAG, POST, TAG];
 
 describe.each(drivers)(
   "[Integration][$label] the type of a column that a foreign key uses",
@@ -242,6 +246,162 @@ describe.each(drivers)(
       expect(await typeOf(PARENT, "id")).toBe(mysql ? "int" : "integer");
       expect(await foreignKeys()).toHaveLength(2);
     }, 60000);
+
+    /** Two entities that a join table links, in `schema` when given. */
+    const linked = (key: ColumnOption, joinTableEntity?: ColumnOption, schema?: string) => () => {
+      class Tag {
+        id!: unknown;
+      }
+      PrimaryColumn(key)(Tag.prototype, "id");
+      Entity({ name: TAG, schema })(Tag);
+      class Post {
+        id!: unknown;
+        tags!: Tag[];
+      }
+      PrimaryColumn(key)(Post.prototype, "id");
+      ManyToMany(() => Tag, {
+        joinTable: { name: POST_TAG, joinColumn: "post_id", inverseJoinColumn: "tag_id" },
+      })(Post.prototype, "tags");
+      Entity({ name: POST, schema })(Post);
+      if (!joinTableEntity) return [Tag, Post];
+      class PostTag {
+        postId!: unknown;
+        tagId!: unknown;
+      }
+      PrimaryColumn({ ...joinTableEntity, name: "post_id" })(PostTag.prototype, "postId");
+      PrimaryColumn({ ...joinTableEntity, name: "tag_id" })(PostTag.prototype, "tagId");
+      Entity({ name: POST_TAG, schema })(PostTag);
+      return [Tag, Post, PostTag];
+    };
+    const linkTypes = async () => [
+      await typeOf(POST_TAG, "post_id"),
+      await typeOf(POST_TAG, "tag_id"),
+    ];
+
+    it("changes the columns of a join table with the keys it references", async () => {
+      await boot(true, linked({ type: "int" }));
+      const before = await foreignKeys();
+      expect(before).toHaveLength(2);
+      await run(
+        `INSERT INTO ${POST} (id) VALUES (1)`,
+        `INSERT INTO ${TAG} (id) VALUES (1)`,
+        `INSERT INTO ${POST_TAG} (post_id, tag_id) VALUES (1, 1)`,
+      );
+
+      expect((await boot(true, linked({ type: "bigint" }))).filter((line) => /Failed/.test(line))).toEqual([]);
+      expect(await linkTypes()).toEqual(["bigint", "bigint"]);
+      expect(await foreignKeys()).toEqual(before);
+      await run(
+        `INSERT INTO ${POST} (id) VALUES (5000000000)`,
+        `INSERT INTO ${POST_TAG} (post_id, tag_id) VALUES (5000000000, 1)`,
+      );
+      expect(await refused(run(`INSERT INTO ${POST_TAG} (post_id, tag_id) VALUES (77, 1)`))).toBe(true);
+      expect(await run(`SELECT * FROM ${POST_TAG}`)).toHaveLength(2);
+      expect(await boot("dry-run", linked({ type: "bigint" }))).toEqual([]);
+    }, 60000);
+
+    it("changes a join table with a generated migration, and back", async () => {
+      await boot(true, linked({ type: "varchar", length: 10 }));
+      const before = await foreignKeys();
+      const lengths = async () =>
+        (
+          await run(
+            `SELECT column_name AS c, character_maximum_length AS n FROM information_schema.columns WHERE table_name = '${POST_TAG}' AND table_schema = ${mysql ? "DATABASE()" : "'public'"} ORDER BY column_name`,
+          )
+        ).map((row: any) => Number(row.n));
+      const { up, down } = await generate(linked({ type: "varchar", length: 30 }));
+      await run(...up);
+      expect(await lengths()).toEqual([30, 30]);
+      expect(await foreignKeys()).toEqual(before);
+      await run(...down);
+      expect(await lengths()).toEqual([10, 10]);
+      expect(await foreignKeys()).toEqual(before);
+    }, 60000);
+
+    it.each<ColumnOption>([
+      { type: "int" },
+      { type: "bigint" },
+      { type: "uuid" },
+      { type: "char", length: 26 },
+      { type: "varchar", length: 40 },
+    ])("finds nothing to change in a join table it created with a $type key", async (key) => {
+      await boot(true, linked(key));
+      expect(await boot("dry-run", linked(key))).toEqual([]);
+      const { up } = await generate(linked(key));
+      expect(up ?? []).toEqual([]);
+    }, 60000);
+
+    /** The tables of `linked()` by hand, with a constraint on both columns. */
+    const linkTables = (key: string, postId: string, tagId: string) =>
+      run(
+        `CREATE TABLE ${POST} (id ${key} PRIMARY KEY)`,
+        `CREATE TABLE ${TAG} (id ${key} PRIMARY KEY)`,
+        `CREATE TABLE ${POST_TAG} (post_id ${postId} NOT NULL REFERENCES ${POST} (id), tag_id ${tagId} NULL REFERENCES ${TAG} (id))`,
+      );
+
+    it.each<[string, ColumnOption, string, string]>([
+      ["varchar(36)", { type: "varchar", length: 36 }, "varchar(255)", mysql ? "varchar(60)" : "text"],
+      ["char(26)", { type: "char", length: 26 }, "char(40)", "varchar(60)"],
+      ...(mysql
+        ? []
+        : ([["int", { type: "int" }, "bigint", "bigint"]] as Array<[string, ColumnOption, string, string]>)),
+    ])("leaves join columns wider than a %s key", async (key, option, postId, tagId) => {
+      await linkTables(key, postId, tagId);
+      const lines = await boot({ mode: true, failOnDestructiveChange: true }, linked(option));
+      expect(lines.filter((line) => /Alter/.test(line))).toEqual([]);
+    }, 60000);
+
+    it("changes only the join column that cannot hold a longer key", async () => {
+      await linkTables("varchar(36)", "varchar(255)", mysql ? "varchar(60)" : "text");
+      const changed = (await boot("dry-run", linked({ type: "varchar", length: 100 })))
+        .filter((line) => new RegExp(`ALTER TABLE .${POST_TAG}`).test(line))
+        .flatMap((line) => /(?:MODIFY|ALTER) COLUMN .(\w+)/.exec(line)?.[1] ?? []);
+      expect(changed).toEqual(mysql ? ["tag_id"] : []);
+    }, 60000);
+
+    it("leaves a join table that is an entity's too to that entity", async () => {
+      await boot(true, linked({ type: "varchar", length: 10 }, { type: "varchar", length: 20 }));
+      expect(
+        await boot("dry-run", linked({ type: "varchar", length: 10 }, { type: "varchar", length: 20 })),
+      ).toEqual([]);
+    }, 60000);
+
+    if (!mysql) {
+      it("corrects a join table that an earlier key change left behind", async () => {
+        await boot(true, linked({ type: "int" }));
+        await run(
+          `ALTER TABLE ${POST} ALTER COLUMN id TYPE bigint`,
+          `ALTER TABLE ${TAG} ALTER COLUMN id TYPE bigint`,
+        );
+        await boot("safe", linked({ type: "bigint" }));
+        expect(await linkTypes()).toEqual(["integer", "integer"]);
+        await boot(true, linked({ type: "bigint" }));
+        expect(await linkTypes()).toEqual(["bigint", "bigint"]);
+      }, 60000);
+
+      it("changes a join table in the schema of its owner", async () => {
+        const schema = "fkt_other";
+        const types = async () =>
+          (
+            await run(
+              `SELECT data_type AS t FROM information_schema.columns WHERE table_schema = '${schema}' AND table_name = '${POST_TAG}'`,
+            )
+          ).map((row: any) => row.t);
+        await run(`DROP SCHEMA IF EXISTS ${schema} CASCADE`, `CREATE SCHEMA ${schema}`);
+        try {
+          await boot(true, linked({ type: "int" }, undefined, schema));
+          expect(await types()).toEqual(["integer", "integer"]);
+          const { up, down } = await generate(linked({ type: "bigint" }, undefined, schema));
+          await run(...up);
+          expect(await types()).toEqual(["bigint", "bigint"]);
+          await run(...down);
+          await boot(true, linked({ type: "bigint" }, undefined, schema));
+          expect(await types()).toEqual(["bigint", "bigint"]);
+        } finally {
+          await run(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);
+        }
+      }, 60000);
+    }
 
     /** Entities over a table of each kind, whose columns the test creates. */
     const columnsOnly = (parent: ColumnOption, child: ColumnOption) => () => {
