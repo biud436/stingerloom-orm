@@ -35,7 +35,7 @@ import {
 } from "./IdentityMapManager";
 import type { EntityManager } from "../../EntityManager";
 import type { FlushEventType } from "./BufferPreview";
-import { compositeKeyOf, renderKeyValue } from "../../entity-manager/CompositeKey";
+import { compositeKeyOf, renderCriteria, renderKeyValue } from "../../entity-manager/CompositeKey";
 
 /**
  * Flush-time collaborators supplied by WriteBuffer after construction —
@@ -1241,7 +1241,7 @@ export class CascadeProcessor {
     out: DeleteEntry[],
     visited: Set<string>,
   ): Promise<void> {
-    const key = `${entityClass.name}:${JSON.stringify(criteria)}`;
+    const key = `${entityClass.name}:${renderCriteria(criteria)}`;
     if (visited.has(key)) return;
     visited.add(key);
 

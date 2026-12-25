@@ -89,6 +89,11 @@ export function compositeKeyOf(values: readonly unknown[]): string | undefined {
   return JSON.stringify(parts);
 }
 
+/** Criteria as JSON text, for a message, a log or a Set: a `BigInt`, which JSON has no form for, as `7n`. */
+export function renderCriteria(criteria: unknown): string {
+  return JSON.stringify(criteria, (_key, value) => (typeof value === "bigint" ? `${value}n` : value));
+}
+
 /**
  * A non-null value of a key column as a string that is equal for the same
  * key: a Date by its instant, a Buffer by its bytes, anything else by its

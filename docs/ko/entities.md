@@ -1730,7 +1730,7 @@ export class Account {
 }
 ```
 
-이 모드는 `find*`, `findWithCursor`, `stream`, RETURNING 행 같은 읽기에 적용됩니다. `saveMany()` / `insertManyAndReturn()`가 배치에서 유도하는 기본 키에도 적용됩니다. 쓰기는 어느 모드에서든 number, 숫자 문자열, `BigInt`를 모두 받습니다. 모든 드라이버가 `BigInt` 파라미터를 네이티브로 바인딩하므로 `where: { snowflakeId: 9007199254740993n }`도 캐스팅 없이 동작합니다. `` sql`... WHERE snowflake_id = ${id}` ``나 `join([...])`처럼 `sql` 조각에 넣는 `BigInt` 값도 마찬가지입니다.
+이 모드는 `find*`, `findWithCursor`, `stream`, RETURNING 행 같은 읽기에 적용됩니다. `save()`가 생성된 기본 키를 전달받은 객체에 채울 때도 이 모드를 따릅니다. `saveMany()` / `insertManyAndReturn()`가 배치에서 유도하는 기본 키에도 적용됩니다. 쓰기는 어느 모드에서든 number, 숫자 문자열, `BigInt`를 모두 받습니다. 모든 드라이버가 `BigInt` 파라미터를 네이티브로 바인딩하므로 `where: { snowflakeId: 9007199254740993n }`도 캐스팅 없이 동작합니다. `` sql`... WHERE snowflake_id = ${id}` ``나 `join([...])`처럼 `sql` 조각에 넣는 `BigInt` 값도 마찬가지입니다.
 
 집계는 `number` 반환 타입을 유지합니다. `sum()` / `min()` / `max()`와 `SelectQueryBuilder`의 대응 메서드는 ±2^53을 넘는 정수 결과를 반올림하지 않고 `BIGINT_PRECISION_LOSS`를 던집니다. 그런 값은 `getRawOne()`에 `coerce: { total: "bigint" }`를 넘겨 읽으세요. 커서 페이지네이션은 `BigInt` 정렬 값과 키 값을 인코딩합니다. `logging: true`는 `BigInt` 파라미터를 숫자 문자열로 출력합니다.
 

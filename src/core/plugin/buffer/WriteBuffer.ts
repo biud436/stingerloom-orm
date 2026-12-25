@@ -37,6 +37,7 @@ import { OrmError } from "../../../errors/OrmError";
 import { OrmErrorCode } from "../../../errors/OrmErrorCode";
 import { LazyRelationInjector } from "./LazyRelationInjector";
 import { ambientSessionFor } from "../../../decorators/Transactional";
+import { renderCriteria } from "../../entity-manager/CompositeKey";
 import { runInternalQuery } from "../../entity-manager/internal-query";
 import { savepointRollbackFailure } from "../../../dialects/rollbackFailure";
 import type { EntityManager } from "../../EntityManager";
@@ -460,7 +461,7 @@ export class WriteBuffer {
       if (!loaded) {
         throw new EntityNotFoundError(
           entityClass.name,
-          `getReference(${JSON.stringify(where)}) points at a row that does not exist.`,
+          `getReference(${renderCriteria(where)}) points at a row that does not exist.`,
         );
       }
       this.resolveIdentity(entityClass, loaded);
@@ -969,7 +970,7 @@ export class WriteBuffer {
     if (!fresh) {
       throw new EntityNotFoundError(
         entry.entity.name,
-        `refresh() found no row for ${JSON.stringify(where)}.`,
+        `refresh() found no row for ${renderCriteria(where)}.`,
       );
     }
 
@@ -1442,7 +1443,7 @@ export class WriteBuffer {
           if (!loaded) {
             throw new EntityNotFoundError(
               entry.entity.name,
-              `getReference(${JSON.stringify(where)}) wrote to a row that does not exist; the flush was rolled back.`,
+              `getReference(${renderCriteria(where)}) wrote to a row that does not exist; the flush was rolled back.`,
             );
           }
           this.hydrateReference(entry.entity, entry.instance, loaded);
@@ -2237,7 +2238,7 @@ export class WriteBuffer {
 
   /** Structured log for buffer lifecycle events, routed through {@link Logger}. */
   private log(action: string, detail?: Record<string, any>): void {
-    const extra = detail ? " " + JSON.stringify(detail) : "";
+    const extra = detail ? " " + renderCriteria(detail) : "";
     WriteBuffer.logger.info(`${action}${extra}`);
   }
 }
