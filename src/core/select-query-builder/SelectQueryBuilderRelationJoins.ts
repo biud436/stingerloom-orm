@@ -27,9 +27,9 @@ import {
 import { newSelectQueryBuilder } from "./builderFactory";
 
 /**
- * The column a relation joins on. `joinColumn` is a database name, or a
- * property when a relation option gives it that way. The database name comes
- * first: another column's property may have the same name.
+ * The column a relation joins on. `joinColumn` is a database name, and is
+ * taken as one before anything else: another column's property may have the
+ * same name.
  */
 function joinColumnIn(
   propertyToColumn: ReadonlyMap<string, string>,

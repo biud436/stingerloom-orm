@@ -528,10 +528,12 @@ export function defineTransformedKeySuite(label: string, type: string, options: 
       await em.save(e.Club, { id: 7 });
       await em.save(e.Lion, { id: 1, club: { id: 7 } });
       await em.save(e.Bear, { id: 2, club: { id: 7 } });
-      const [lion, bear] = await em.find(e.Beast, { orderBy: { id: "ASC" } });
+      await em.save(e.Beast, { id: 3, club: { id: 7 } });
+      const [lion, bear, beast] = await em.find(e.Beast, { orderBy: { id: "ASC" } });
       expect(lion).toBeInstanceOf(e.Lion);
       expect(await lion.club).toMatchObject({ id: 7 });
       expect(await bear.club).toMatchObject({ id: 7 });
+      expect(await beast.club).toMatchObject({ id: 7 });
       expect(await (await em.findOne(e.Lion, { where: { id: 1 } })).club).toMatchObject({ id: 7 });
     }, 60000);
 

@@ -5,7 +5,7 @@ import { ONE_TO_MANY_TOKEN, OneToManyMetadata } from "../../../decorators/OneToM
 import { ONE_TO_ONE_TOKEN } from "../../../decorators/OneToOne";
 import { MANY_TO_MANY_TOKEN } from "../../../decorators/ManyToMany";
 import { PluginContext } from "../PluginContext";
-import { IdentityMapManager, EntityInstance, columnsOf, type ForeignKeyField } from "./IdentityMapManager";
+import { IdentityMapManager, EntityInstance, type ForeignKeyField } from "./IdentityMapManager";
 import { joinTableOf, resolveFkColumn } from "./CollectionTracker";
 import { injectLazyProxy, suppressUnhandledRejection } from "../../LazyLoader";
 import { relationKeyProperties } from "../../relationKeys";
@@ -50,6 +50,27 @@ function isRelationOccupied(instance: any, propertyKey: string): boolean {
   if (!desc) return instance[propertyKey] !== undefined;
   if (!("value" in desc)) return true;
   return desc.value !== undefined;
+}
+
+/**
+ * Reads the key `instance` holds for `relation`, with the property it is
+ * under. The relation property itself is left out: the proxy sits there once
+ * injected, and reading it would re-enter the getter.
+ */
+function heldKeyReader(
+  instance: EntityInstance,
+  entityClass: ClazzType<any>,
+  relation: string,
+  rel: Parameters<typeof relationKeyProperties>[2],
+): () => { property: string; value: unknown } | undefined {
+  const properties = relationKeyProperties(entityClass, relation, rel).filter((property) => property !== relation);
+  return () => {
+    for (const property of properties) {
+      const value = instance[property];
+      if (value !== undefined && value !== null) return { property, value };
+    }
+    return undefined;
+  };
 }
 
 /**
@@ -129,18 +150,8 @@ export class LazyRelationInjector {
       const field = this.idMap
         .foreignKeyFields(entityClass)
         .find((f) => f.relation === rel.columnName);
-      // The relation property itself is left out: the proxy sits there once
-      // injected, and reading it would re-enter the getter.
-      const fkProperties = relationKeyProperties(
-        rel.columnName, field?.column ?? rel.joinColumn, columnsOf(entityClass), rel.option?.fkProperty,
-      ).filter((property) => property !== rel.columnName);
-      const readFk = (): { property: string; value: unknown } | undefined => {
-        for (const property of fkProperties) {
-          const value = instance[property];
-          if (value !== undefined && value !== null) return { property, value };
-        }
-        return undefined;
-      };
+      const joinColumn = field?.column ?? rel.joinColumn;
+      const readFk = heldKeyReader(instance, entityClass, rel.columnName, { ...rel, joinColumn });
       const hydratedFk = readFk();
       // A PK-only stub has no FK yet — inject anyway when it can hydrate
       // itself on first access.
@@ -275,10 +286,8 @@ export class LazyRelationInjector {
         continue;
       }
 
-      // By property when a @Column declares the key: another column's
-      // property may have the name of the join column.
       const field = this.idMap.foreignKeyFields(ChildEntity).find((f) => f.relation === rel.mappedBy);
-      const fkColumn = field?.declared ? field.property : resolveFkColumn(rel, ChildEntity);
+      const fkColumn = field ? this.idMap.criteriaField(field) : resolveFkColumn(rel, ChildEntity);
       const parentPk = this.idMap.oneToManyParentKey(instance, entityClass, ChildEntity, rel.mappedBy);
       if (parentPk === undefined || parentPk === null) continue;
 
@@ -324,8 +333,7 @@ export class LazyRelationInjector {
 
   /**
    * The owning side of a OneToOne: the target is looked up by the key this
-   * instance holds, read from the FK property (`userId`, or the `@Column` on
-   * the join column) or else the join column itself.
+   * instance holds.
    */
   private injectLazyOwningOneToOne(
     instance: EntityInstance,
@@ -337,30 +345,22 @@ export class LazyRelationInjector {
     const refProperty = this.idMap.referencedProperty(field);
     if (!refProperty) return;
 
-    // The join column is read only when it is not the relation property
-    // itself: the proxy sits there once injected, and reading it would
-    // re-enter the getter.
-    const readFk = (): any => {
-      const held = instance[field.property];
-      if (held !== undefined && held !== null) return held;
-      return field.column !== rel.propertyKey ? instance[field.column] : undefined;
-    };
+    const readFk = heldKeyReader(instance, field.entity, rel.propertyKey, { ...rel, joinColumn: field.column });
     // A PK-only stub has no FK yet — inject anyway when it can hydrate
     // itself on first access.
-    const fkValue = readFk();
-    if ((fkValue === undefined || fkValue === null) && !hydrateStub) return;
+    if (!readFk() && !hydrateStub) return;
 
     const hydrationContext = MetadataContext.capture();
     injectLazyProxy(instance, rel.propertyKey, async () =>
       MetadataContext.runCaptured(hydrationContext, async () => {
         let fk = readFk();
-        if ((fk === undefined || fk === null) && hydrateStub) {
+        if (!fk && hydrateStub) {
           await hydrateStub();
           fk = readFk();
         }
-        if (fk === undefined || fk === null) return undefined;
+        if (!fk) return undefined;
         const result = await this.ctx.em.findOne(RelatedEntity, {
-          where: { [refProperty]: this.targetKey(field.entity, field.property, fk, RelatedEntity, refProperty) } as any,
+          where: { [refProperty]: this.targetKey(field.entity, fk.property, fk.value, RelatedEntity, refProperty) } as any,
         });
         if (result) return this.resolveIdentity(RelatedEntity, result);
         return undefined;
@@ -387,7 +387,7 @@ export class LazyRelationInjector {
     for (const field of owningFields) {
       const value = this.idMap.referencedKeyOf(instance, field);
       if (value === undefined || value === null) return;
-      where[field.column] = value;
+      where[this.idMap.criteriaField(field)] = value;
     }
 
     const hydrationContext = MetadataContext.capture();

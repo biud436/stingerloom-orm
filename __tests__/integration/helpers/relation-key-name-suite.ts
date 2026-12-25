@@ -23,7 +23,7 @@ import {
 import { createTestConnection } from "./test-connection";
 
 const TABLES = [
-  "rk_locker", "rk_badge", "rk_tag", "rk_leg", "rk_seat", "rk_cell", "rk_van", "rk_car", "rk_beast", "rk_swap", "rk_note", "rk_club",
+  "rk_locker", "rk_badge", "rk_tag", "rk_leg", "rk_seat", "rk_cell", "rk_van", "rk_car", "rk_beast", "rk_swap", "rk_trade", "rk_note", "rk_club",
 ];
 
 /** `locker` is the entity under test, `key` the property that holds its foreign key. */
@@ -41,6 +41,9 @@ function define() {
     @OneToMany(() => Badge, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) badges!: any[];
     @OneToMany(() => Tag, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) tags!: any[];
     @OneToMany(() => Swap, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) swaps!: any[];
+    @OneToMany(() => Trade, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) trades!: any[];
+    @OneToOne(() => Swap, { inverseSide: "host", cascade: ["insert", "update"] }) swap!: any;
+    @OneToOne(() => Trade, { inverseSide: "host", cascade: ["insert", "update"] }) trade!: any;
     @OneToMany(() => Note, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) notes!: any[];
   }
 
@@ -143,15 +146,34 @@ function define() {
     @Column({ type: "int", nullable: true }) weight!: number | null;
   }
 
-  /** The join column is `spare`, the name of another column's property. */
+  /** The join columns are `spare` and `extra`, the names of other columns' properties. */
   @Entity({ name: "rk_swap" })
   class Swap {
     @PrimaryColumn({ type: "int" }) id!: number;
     @Column({ type: "int", name: "spare", nullable: true }) clubRef!: number | null;
     @Column({ type: "int", name: "old_spare", nullable: true }) spare!: number | null;
-    @ManyToOne(() => Club, (club) => club.swaps)
+    @ManyToOne(() => Club, (club) => club.swaps, { cascade: ["insert"] })
     @RelationColumn({ name: "spare", nullable: true })
     club!: any;
+    @Column({ type: "int", name: "extra", nullable: true }) hostRef!: number | null;
+    @Column({ type: "int", name: "old_extra", nullable: true }) extra!: number | null;
+    @OneToOne(() => Club, { cascade: ["delete"] })
+    @RelationColumn({ name: "extra", nullable: true })
+    host!: any;
+  }
+
+  /** The same without a `@Column` for the join columns. */
+  @Entity({ name: "rk_trade" })
+  class Trade {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Column({ type: "int", name: "old_spare", nullable: true }) spare!: number | null;
+    @ManyToOne(() => Club, (club) => club.trades, { cascade: ["insert"] })
+    @RelationColumn({ name: "spare", nullable: true })
+    club!: any;
+    @Column({ type: "int", name: "old_extra", nullable: true }) extra!: number | null;
+    @OneToOne(() => Club, { cascade: ["delete"] })
+    @RelationColumn({ name: "extra", nullable: true })
+    host!: any;
   }
 
   /** The relation property itself declares the join column. */
@@ -165,7 +187,7 @@ function define() {
     club!: any;
   }
 
-  return { Club, Locker, Badge, Tag, Seat, Leg, Cell, Car, Van, Beast, Lion, Bear, Swap, Note };
+  return { Club, Locker, Badge, Tag, Seat, Leg, Cell, Car, Van, Beast, Lion, Bear, Swap, Trade, Note };
 }
 
 export function defineRelationKeyNameSuite(label: string, options: () => Record<string, any>): void {
@@ -287,7 +309,8 @@ export function defineRelationKeyNameSuite(label: string, options: () => Record<
 
       await em.save(e.Lion, { id: 1, club: { id: 7 } });
       await em.save(e.Bear, { id: 2, club: { id: 8 } });
-      expect(await clubsOf(e.Beast)).toEqual([7, 8]);
+      await em.save(e.Beast, { id: 3, club: { id: 99 } });
+      expect(await clubsOf(e.Beast)).toEqual([7, 8, 99]);
     }, 60000);
 
     it("delete() cascades to the row a declared join column names", async () => {
@@ -296,23 +319,75 @@ export function defineRelationKeyNameSuite(label: string, options: () => Record<
       expect(await em.query("SELECT id FROM rk_club ORDER BY id")).toEqual([{ id: 7 }, { id: 99 }]);
     }, 60000);
 
-    it("a join column named like another property is still the key", async () => {
-      await em.query("INSERT INTO rk_swap (id, spare, old_spare) VALUES (1, 7, 99), (2, 99, 7)");
-      const clubs = async (read: Promise<any[]>) => (await read).map((item) => [item.id, item.club.id]).sort();
-      expect(await clubs(em.find(e.Swap, { relations: ["club"] }))).toEqual([[1, 7], [2, 99]]);
-      expect(await clubs(em.createQueryBuilder(e.Swap, "s").leftJoinRelationAndSelect("club", "c").getMany())).toEqual([[1, 7], [2, 99]]);
-      expect(await em.createQueryBuilder(e.Swap, "s").whereHas("club", (qb: any) => qb.where("id", 7)).getMany()).toMatchObject([{ id: 1 }]);
-      const club = await em.buffer({ lazy: true }).findOne(e.Club, { where: { id: 7 } });
-      expect(await club.swaps).toMatchObject([{ id: 1 }]);
-      await em.delete(e.Club, { id: 7 });
-      expect(await em.query("SELECT id FROM rk_swap")).toEqual([{ id: 2 }]);
-    }, 60000);
+    describe.each([
+      { shape: "declared", entity: "Swap", table: "rk_swap", children: "swaps", hosted: "swap" },
+      { shape: "undeclared", entity: "Trade", table: "rk_trade", children: "trades", hosted: "trade" },
+    ] as const)("join columns named like other properties, $shape", ({ entity, table, children, hosted }) => {
+      const rows = () => em.query(`SELECT id, spare, old_spare, extra, old_extra FROM ${table} ORDER BY id`);
+      const row = (id: number, spare: any, old_spare: any, extra: any = null, old_extra: any = null) => ({
+        id, spare, old_spare, extra, old_extra,
+      });
+      const insert = (...values: Parameters<typeof row>) => {
+        const literals = Object.values(row(...values)).map((value) => value ?? "NULL");
+        return em.query(`INSERT INTO ${table} (id, spare, old_spare, extra, old_extra) VALUES (${literals.join(", ")})`);
+      };
+
+      it("reads and joins", async () => {
+        await insert(1, 7, 99, 8, 99);
+        await insert(2, 99, 7, null, 8);
+        const clubs = async (read: Promise<any[]>) =>
+          (await read).map((item) => [item.id, item.club.id]).sort((a, b) => a[0] - b[0]);
+        const expected = [[1, 7], [2, 99]];
+        expect(await clubs(em.find(e[entity], { relations: ["club"] }))).toEqual(expected);
+        expect(await clubs(em.findWithCursor(e[entity], { relations: ["club"], take: 9 }).then((r: any) => r.data))).toEqual(expected);
+        expect(await clubs(em.createQueryBuilder(e[entity], "s").leftJoinRelationAndSelect("club", "c").getMany())).toEqual(expected);
+        const having = em.createQueryBuilder(e[entity], "s").whereHas("club", (qb: any) => qb.where("id", 7));
+        expect(await having.getMany()).toMatchObject([{ id: 1 }]);
+      }, 60000);
+
+      it("a null key loads nothing", async () => {
+        await insert(1, null, 99, null, 99);
+        expect((await em.findWithCursor(e[entity], { relations: ["club", "host"], take: 9 })).data).toMatchObject([{ club: null, host: null }]);
+        const item = await em.buffer({ lazy: true }).findOne(e[entity], { where: { id: 1 } });
+        expect(await item.club).toBeUndefined();
+        expect(await item.host).toBeUndefined();
+      }, 60000);
+
+      it("a write buffer loads relations on access", async () => {
+        await insert(1, 7, 99, 8, 99);
+        await insert(2, 99, 7, null, 8);
+        const buf = em.buffer({ lazy: true });
+        expect(await (await buf.findOne(e.Club, { where: { id: 7 } }))[children]).toMatchObject([{ id: 1 }]);
+        expect(await (await buf.findOne(e.Club, { where: { id: 8 } }))[hosted]).toMatchObject({ id: 1 });
+        const item = await em.buffer({ lazy: true }).findOne(e[entity], { where: { id: 1 } });
+        expect(await item.club).toMatchObject({ id: 7 });
+        expect(await item.host).toMatchObject({ id: 8 });
+      }, 60000);
+
+      it("save() cascades leave the other columns alone", async () => {
+        await em.save(e.Club, { id: 7, [children]: [{ id: 1, spare: 99 }], [hosted]: { id: 2, extra: 99 } });
+        await em.save(e[entity], { id: 3, spare: 99, club: { id: 55 } });
+        expect(await rows()).toEqual([row(1, 7, 99), row(2, null, null, 7, 99), row(3, 55, 99)]);
+        expect(await em.query("SELECT id FROM rk_club WHERE id = 55")).toEqual([{ id: 55 }]);
+      }, 60000);
+
+      it("delete() cascades to the rows the key names", async () => {
+        await insert(1, 7, 99);
+        await insert(2, 99, 7);
+        await insert(3, null, null, 8, 99);
+        await em.delete(e.Club, { id: 7 });
+        expect(await rows()).toEqual([row(2, 99, 7), row(3, null, null, 8, 99)]);
+        await em.delete(e[entity], { id: 3 });
+        expect(await em.query("SELECT id FROM rk_club ORDER BY id")).toEqual([{ id: 99 }]);
+      }, 60000);
+    });
 
     it("a cascade writes a key the relation property itself declares", async () => {
       await em.save(e.Club, { id: 7, notes: [{ id: 1, clubId: 99 }] });
       const buf = em.buffer();
       const club = await buf.findOne(e.Club, { where: { id: 7 }, relations: ["notes"] });
       club.notes.push(Object.assign(new e.Note(), { id: 2, clubId: 99 }));
+      expect(JSON.stringify(buf.preview())).toContain('"clubId":99');
       await buf.flush();
       expect(await em.query("SELECT id, old_club, club_ref FROM rk_note ORDER BY id")).toEqual([
         { id: 1, old_club: 99, club_ref: 7 }, { id: 2, old_club: 99, club_ref: 7 },

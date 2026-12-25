@@ -41,7 +41,7 @@ import {
   sharedColumnConflict,
   sharedPrimaryKeyConflict,
 } from "./entity-manager/CompositeKey";
-import { relationKeyProperties, relationKeyProperty, storedKeyValue } from "./relationKeys";
+import { relationKeyProperty, storedKeyValue } from "./relationKeys";
 import { buildWhereValueTransform, type WhereValueTransform } from "./WhereValueTransform";
 
 /** The relation kinds {@link RelationMetadataResolver} caches lookups for. */
@@ -809,36 +809,6 @@ export class RelationMetadataResolver {
   ): string {
     const columns = this.resolveEntityMetadata(entity)?.columns;
     return relationKeyProperty(relation, rel?.joinColumn, columns, rel?.option?.fkProperty);
-  }
-
-  /** `relationKeyProperties` for a relation of `entity`, whose rows are of that very class (see {@link byRowClass}). */
-  relationKeyProperties(
-    entity: ClazzType<any>,
-    relation: string,
-    rel: { joinColumn?: string; option?: { fkProperty?: string } },
-  ): string[] {
-    const columns = this.resolveEntityMetadata(entity)?.columns;
-    return relationKeyProperties(relation, rel.joinColumn, columns, rel.option?.fkProperty);
-  }
-
-  /**
-   * What `make` gives for the class of a row that a read of `entity` returned,
-   * made once per class. A SINGLE_TABLE root lists the columns of all its
-   * subclasses, so where a row holds a column depends on its own class: only
-   * one of them may declare the join column of a relation they share.
-   */
-  byRowClass<T>(entity: ClazzType<any>, make: (rowClass: ClazzType<any>) => T): (row: object) => T {
-    const made = new Map<ClazzType<any>, T>();
-    return (row) => {
-      const own = row.constructor as ClazzType<any> | undefined;
-      const rowClass = own?.prototype instanceof entity ? own : entity;
-      let result = made.get(rowClass);
-      if (result === undefined) {
-        result = make(rowClass);
-        made.set(rowClass, result);
-      }
-      return result;
-    };
   }
 
   /**

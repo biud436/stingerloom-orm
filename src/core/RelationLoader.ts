@@ -13,7 +13,15 @@ import {
   type JoinColumnPair,
 } from "./RelationMetadataResolver";
 import type { JoinColumnRef } from "../decorators/RelationColumn";
-import { type RelationKey, relationKeyOf, storedKeyValue } from "./relationKeys";
+import {
+  type RelationKey,
+  byRowClass,
+  columnsOf,
+  relationKeyOf,
+  relationKeyProperties,
+  rowPropertyOf,
+  storedKeyValue,
+} from "./relationKeys";
 import { keyIn } from "./entity-manager/CompositeKey";
 import { EntityManagerInternals } from "./EntityManagerInternals";
 import { Conditions } from "./Conditions";
@@ -652,7 +660,7 @@ export class RelationLoader {
       if (!pairs) return;
       targets.push({
         propertyKey,
-        fkKeys: (rowClass) => pairs.map((pair) => [this.resolver.joinColumnProperty(rowClass, pair.joinColumn)]),
+        fkKeys: (rowClass) => pairs.map((pair) => [rowPropertyOf(rowClass, pair.joinColumn)]),
         joinColumns: pairs.map((pair) => pair.joinColumn),
         RelatedEntity,
         pairs,
@@ -666,7 +674,7 @@ export class RelationLoader {
       const joinColumn = rel.joinColumn ?? rel.columnName;
       targets.push({
         propertyKey: rel.columnName,
-        fkKeys: (rowClass) => [this.resolver.relationKeyProperties(rowClass, rel.columnName, rel)],
+        fkKeys: (rowClass) => [relationKeyProperties(rowClass, rel.columnName, rel)],
         joinColumns: [joinColumn],
         RelatedEntity: rel.getMappingEntity() as ClazzType<any>,
         references: rel.references,
@@ -680,7 +688,7 @@ export class RelationLoader {
       }
       targets.push({
         propertyKey: rel.propertyKey,
-        fkKeys: (rowClass) => [this.resolver.relationKeyProperties(rowClass, rel.propertyKey, rel)],
+        fkKeys: (rowClass) => [relationKeyProperties(rowClass, rel.propertyKey, rel)],
         joinColumns: [rel.joinColumn],
         RelatedEntity: rel.getRelatedEntity() as ClazzType<any>,
       });
@@ -702,13 +710,12 @@ export class RelationLoader {
       const keyAlias = single && !single.options?.primary ? "__stg_ref_key" : undefined;
 
       // A join column that no @Column declares holds what the driver gave.
-      const keyPartsOf = this.resolver.byRowClass(entity, (rowClass) => {
-        const columns = this.resolver.resolveEntityMetadata(rowClass)?.columns;
-        return fkKeys(rowClass).map((keys, i) => ({
+      const keyPartsOf = byRowClass(entity, (rowClass) =>
+        fkKeys(rowClass).map((keys, i) => ({
           keys,
-          column: columns?.find((col: ColumnMetadata) => col.name === target.joinColumns[i]),
-        }));
-      });
+          column: columnsOf(rowClass).find((col) => col.name === target.joinColumns[i]),
+        })),
+      );
       const fkOf = (parent: EntityRecord): unknown[] =>
         keyPartsOf(parent).map(({ keys, column }) => {
           for (const key of keys) {

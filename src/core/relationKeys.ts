@@ -1,4 +1,6 @@
+import { COLUMN_TOKEN } from "../decorators/Column";
 import type { ColumnMetadata } from "../scanner/ColumnScanner";
+import type { ClazzType } from "../utils/types";
 import { isSqlFragment } from "../utils/sqlTag";
 import { columnMetadataRead, hasCustomRead } from "./ColumnReadTransform";
 import { ColumnTypeRegistry } from "./ColumnTypeRegistry";
@@ -97,9 +99,52 @@ export function relationKeyProperty(
   return declared ? (declared.propertyKey ?? declared.name) : (fkProperty ?? property);
 }
 
+/** A `@ManyToOne` or owning `@OneToOne` with a single-column key, its join column resolved. */
+interface KeyedRelation {
+  joinColumn?: string;
+  option?: { fkProperty?: string };
+}
+
 /**
- * The properties a row that was read may hold the single-column key of
- * `relation` under; the first one with a value counts.
+ * What names the join column of `relation` in criteria, a `select` or the
+ * fields of a row to save: its database name. These are resolved by property
+ * first, so when another column's property has that name, it is the property
+ * that holds the key instead.
+ */
+export function joinColumnField(
+  relation: string,
+  rel: KeyedRelation & { joinColumn: string },
+  columns: readonly ColumnMetadata[] | undefined,
+): string {
+  const { joinColumn, option } = rel;
+  if (!isOtherProperty(columns, joinColumn)) return joinColumn;
+  const declared = columns?.find((col) => col.name === joinColumn);
+  return declared?.propertyKey ?? relationKeyProperty(relation, joinColumn, columns, option?.fkProperty);
+}
+
+/** Whether `name` is the property of a column whose database name is another. */
+export function isOtherProperty(columns: readonly ColumnMetadata[] | undefined, name: string): boolean {
+  return !!columns?.some((col) => col.propertyKey === name && col.name !== name);
+}
+
+/**
+ * The columns a row of `entityClass` holds under their properties: those the
+ * class itself declares or inherits. The registered metadata of a SINGLE_TABLE
+ * root also lists the columns of its subclasses, which rows of the root and
+ * of the other subclasses do not have.
+ */
+export function columnsOf(entityClass: ClazzType<any>): readonly ColumnMetadata[] {
+  return Reflect.getMetadata(COLUMN_TOKEN, entityClass.prototype) ?? [];
+}
+
+/** The property a row of `rowClass` holds `column` under, or the column's name when none declares it. */
+export function rowPropertyOf(rowClass: ClazzType<any>, column: string): string {
+  return columnsOf(rowClass).find((col) => col.name === column)?.propertyKey ?? column;
+}
+
+/**
+ * The properties a row of `rowClass` that was read may hold the single-column
+ * key of `relation` under; the first one with a value counts.
  *
  * A read puts the key under the property that declares the join column. When
  * that property has the column's own name, or no `@Column` declares the
@@ -107,17 +152,36 @@ export function relationKeyProperty(
  * under the column's name for a relation without `@RelationColumn`. Without a
  * join column the relation's own name stands for it.
  */
-export function relationKeyProperties(
-  relation: string,
-  joinColumn: string | undefined,
-  columns: readonly ColumnMetadata[] | undefined,
-  fkProperty?: string,
-): string[] {
-  if (!joinColumn) return [fkProperty ?? `${relation}Id`, relation];
-  const declared = columns?.find((col) => col.name === joinColumn);
-  const property = declared?.propertyKey ?? joinColumn;
+export function relationKeyProperties(rowClass: ClazzType<any>, relation: string, rel: KeyedRelation): string[] {
+  const { joinColumn, option } = rel;
+  if (!joinColumn) return [option?.fkProperty ?? `${relation}Id`, relation];
+  const property = rowPropertyOf(rowClass, joinColumn);
   if (property !== joinColumn) return [property];
-  return [fkProperty ?? relationKeyProperty(relation, joinColumn, columns), joinColumn];
+  const columns = columnsOf(rowClass);
+  const shadow = option?.fkProperty ?? relationKeyProperty(relation, joinColumn, columns);
+  return isOtherProperty(columns, joinColumn) ? [shadow] : [shadow, joinColumn];
+}
+
+/**
+ * What `make` gives for the class of a row that a read of `entity` returned,
+ * made once per class: the row may be of a subclass, and its class decides
+ * which properties it holds its columns under (see {@link columnsOf}).
+ */
+export function byRowClass<T>(
+  entity: ClazzType<any>,
+  make: (rowClass: ClazzType<any>) => T,
+): (row: object) => T {
+  const made = new Map<ClazzType<any>, T>();
+  return (row) => {
+    const own = row.constructor as ClazzType<any> | undefined;
+    const rowClass = own?.prototype instanceof entity ? own : entity;
+    let result = made.get(rowClass);
+    if (result === undefined) {
+      result = make(rowClass);
+      made.set(rowClass, result);
+    }
+    return result;
+  };
 }
 
 /** A property or column of an entity that holds a key. */

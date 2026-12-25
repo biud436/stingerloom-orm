@@ -47,7 +47,7 @@ import {
 } from "../PagePagination";
 import { EntityManagerInternals } from "../EntityManagerInternals";
 import { RelationMetadataResolver, isCompositeJoin } from "../RelationMetadataResolver";
-import { keyConversion } from "../relationKeys";
+import { byRowClass, columnsOf, keyConversion, relationKeyProperties, rowPropertyOf } from "../relationKeys";
 import { relationJoinColumns } from "../../decorators/RelationColumn";
 import {
   requestedRelationNames,
@@ -1676,7 +1676,7 @@ export class ReadExecutor {
 
     for (const rel of lazyRelations) {
       const RelatedEntity = rel.getMappingEntity() as ClazzType<any>;
-      const partsOf = this.resolver.byRowClass(op.entity, (rowClass) =>
+      const partsOf = byRowClass(op.entity, (rowClass) =>
         this.lazyKeyParts(rowClass, rel, RelatedEntity),
       );
 
@@ -1724,7 +1724,7 @@ export class ReadExecutor {
     target: string;
     sources: Array<{ property: string; convert?: (value: unknown) => unknown }>;
   }> {
-    const columns = this.resolver.resolveEntityMetadata(entity)?.columns;
+    const columns = columnsOf(entity);
     const targetColumns = this.resolver.resolveEntityMetadata(RelatedEntity)?.columns;
     const part = (properties: string[], referenced: ColumnMetadata) => {
       const target = this.ctx.propKey(referenced);
@@ -1740,12 +1740,12 @@ export class ReadExecutor {
     if (isCompositeJoin(rel)) {
       return (this.resolver.resolveJoinColumnPairs(rel, RelatedEntity) ?? []).map(
         ({ joinColumn, referenced }) =>
-          part([this.resolver.joinColumnProperty(entity, joinColumn)], referenced),
+          part([rowPropertyOf(entity, joinColumn)], referenced),
       );
     }
     const referenced = this.resolver.resolveReferencedColumn(rel.references, RelatedEntity);
     if (!referenced) return [];
-    return [part(this.resolver.relationKeyProperties(entity, rel.columnName, rel), referenced)];
+    return [part(relationKeyProperties(entity, rel.columnName, rel), referenced)];
   }
 
   /** Notifies subscribers of the afterLoad event, once per hydrated entity. */
