@@ -37,7 +37,7 @@ import type { ManyToOneMetadata } from "../decorators/ManyToOne";
 import type { OneToOneMetadata } from "../decorators/OneToOne";
 import { relationJoinColumns } from "../decorators/RelationColumn";
 import { dropColumnSql } from "./generators/columnDropIndexes";
-import { collectTableComputedColumns, tableOwnerEntity } from "./generators/entityColumns";
+import { collectTableComputedColumns, tableOwnerEntity, withTableEnumValues } from "./generators/entityColumns";
 import {
   collectTableForeignKeys,
   joinedKeyColumns,
@@ -663,7 +663,11 @@ export class SchemaRegistrar {
           } else {
             this.logDdl(`[sync] CREATE TABLE ${tableName}`, policy);
             try {
-              let createColumns = tptDdlColumns ?? metadata.columns;
+              let createColumns = tptDdlColumns ?? withTableEnumValues(
+                TargetEntity,
+                metadata.columns,
+                this.ctx.isMySqlFamily() ? "mysql" : undefined,
+              );
               let inlineFks: CreateTableForeignKey[] | undefined;
               // Join columns are always part of CREATE TABLE. Adding them
               // afterwards with ALTER (the FK pass below) can only ever emit
@@ -961,7 +965,7 @@ export class SchemaRegistrar {
       const target = metadata.target as ClazzType<any>;
       if (scoped.length > 0 && !scoped.includes(target)) continue;
       const tableName = metadata.name || this.ctx.getNameStrategy(target);
-      for (const col of (metadata.columns ?? []) as any[]) {
+      for (const col of withTableEnumValues(target, metadata.columns ?? []) as any[]) {
         if (col.options?.type !== "enum" || !col.options.enumValues) continue;
         const enumName: string =
           col.options.enumName ?? `${tableName}_${col.name ?? col.propertyKey}_enum`;
