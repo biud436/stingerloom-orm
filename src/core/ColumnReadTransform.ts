@@ -1,4 +1,5 @@
 import type { ColumnTransformer } from "../decorators/Column";
+import type { ColumnMetadata } from "../scanner/ColumnScanner";
 import { ColumnTypeRegistry } from "./ColumnTypeRegistry";
 import {
   isJsonColumnType,
@@ -118,4 +119,29 @@ export function resolveColumnRead(
     );
   }
   return undefined;
+}
+
+/** Whether a transformer, the column's own or its custom type's, decides how a value is read. */
+export function hasCustomRead(col: ColumnMetadata): boolean {
+  return Boolean(
+    col.transformer?.from ??
+      col.transform ??
+      ColumnTypeRegistry.getInstance().getTransformer(col.options?.type ?? "")?.from,
+  );
+}
+
+/** {@link resolveColumnRead} for a column's metadata. */
+export function columnMetadataRead(col: ColumnMetadata, owner: string): ColumnRead | undefined {
+  return resolveColumnRead(
+    {
+      type: col.options?.type,
+      transformer: col.transformer,
+      transform: col.transform,
+      bigintMode: col.options?.bigintMode,
+      decimalMode: col.options?.decimalMode,
+      scale: col.options?.scale,
+    },
+    owner,
+    col.propertyKey ?? col.name,
+  );
 }

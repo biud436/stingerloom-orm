@@ -48,7 +48,8 @@ import {
   joinedChildJoinColumns,
   joinedRootColumns,
 } from "../JoinedChildSource";
-import { DEFAULT_BIGINT_MODE, normalizeBigintValue } from "../BigintColumnTransformer";
+import { columnMetadataRead, hasCustomRead } from "../ColumnReadTransform";
+import { relationKeyOf, storedKeyValue } from "../relationKeys";
 import { assertScalarBindValue } from "../BindValueGuard";
 import { assertKnownColumn, buildColumnNameScope, type IdentifierClause } from "../ColumnNameValidator";
 import { createDialectExpression } from "../../dialects/DialectExpression";
@@ -1189,7 +1190,10 @@ export class WriteExecutor {
 
     // Read the resulting row back
     const pkVal = generatedPkValue ?? primaryKeyValue;
-    itemFields[this.ctx.propKey(pk)] = pkVal;
+    // The rows it cascades to may refer to it through another relation too.
+    if (!this.statesKey(op)) {
+      itemFields[this.ctx.propKey(pk)] = this.entityKey(entity, pk, pkVal);
+    }
     const result = await this.ctx.findOneInternal(
       entity,
       { where: whereByProps<T>({ [this.ctx.propKey(pk)]: pkVal }) },
@@ -1218,14 +1222,23 @@ export class WriteExecutor {
    * Completes a saveInternal INSERT once the PK is known: cascades O2M child
    * saves in the same session, writes the generated PK back onto `item`, then
    * fires the afterInsert hook/event/subscriber sequence.
+   *
+   * `storedKey` is what the driver gave, or the key the item states. The
+   * cascade takes the key as the item holds it, except under a transformer:
+   * a foreign key column need not have the same one.
    */
   private async completeInsert<T>(
     op: SaveOperation<T>,
-    cascadeId: unknown,
+    storedKey: unknown,
   ): Promise<void> {
     const { entity, item, session, pk } = op;
+    const pkProp = this.ctx.propKey(pk);
+    const key = this.statesKey(op)
+      ? op.itemFields[pkProp]
+      : this.entityKey(entity, pk, storedKey);
+    const cascadeId = hasCustomRead(pk) ? storedKey : key;
     await this.cascadeHandler.cascadeSaveOneToMany(entity, item, cascadeId, session);
-    this.assignGeneratedPk(item, this.ctx.propKey(pk), cascadeId);
+    this.assignGeneratedPk(item, pkProp, key);
     await this.emitAfterInsertEvents(op);
   }
 
@@ -2698,35 +2711,25 @@ export class WriteExecutor {
     }
 
     let pkValues: unknown[];
+    const given = (values: unknown[]) => values.map((value) => this.entityKey(entity, pk, value));
     if (useReturning && insertedRows.length > 0) {
-      pkValues = insertedRows.map((row) => row[pk.name]);
+      pkValues = given(insertedRows.map((row) => row[pk.name]));
     } else if (this.ctx.isMySqlFamily() && hasAutoIncrementPk) {
       // mysql2 hands an insertId beyond ±2^53 over as a string
       // (supportBigNumbers); BigInt arithmetic keeps the derived range exact.
       const firstId = BigInt(okPacket(queryResult)?.insertId ?? 0);
-      pkValues = items.map((_, i) => firstId + BigInt(i));
+      pkValues = given(items.map((_, i) => firstId + BigInt(i)));
     } else if (this.ctx.isSqlite() && hasAutoIncrementPk) {
       if (sqliteDefaultRowIds) {
-        pkValues = sqliteDefaultRowIds;
+        pkValues = given(sqliteDefaultRowIds);
       } else {
         const lastId = BigInt(sqliteRunResult(queryResult)?.lastInsertRowid ?? 0);
-        pkValues = items.map((_, i) => lastId - BigInt(items.length) + 1n + BigInt(i));
+        pkValues = given(items.map((_, i) => lastId - BigInt(items.length) + 1n + BigInt(i)));
       }
     } else {
       // UUID — use client-generated PK values
       pkValues = items.map((item) => fieldsOf(item)[this.ctx.propKey(pk)]);
     }
-    // The re-read below is matched back to `items` by PK value, so the keys
-    // must carry the same representation the hydrated entities do: the
-    // column's bigintMode for bigint PKs, plain numbers for the rest.
-    const pkWhere = `${entity.name}.${this.ctx.propKey(pk)}`;
-    pkValues =
-      pk.options?.type === "bigint"
-        ? pkValues.map((v) =>
-            normalizeBigintValue(v, pk.options?.bigintMode ?? DEFAULT_BIGINT_MODE, pkWhere),
-          )
-        : pkValues.map((v) => (typeof v === "bigint" ? Number(v) : v));
-
     // withDeleted: a row inserted with its @DeletedAt already set is still
     // one of the saved entities.
     const found = await this.ctx.findInternal(
@@ -2735,14 +2738,17 @@ export class WriteExecutor {
       session,
     );
     const resultArray = Array.isArray(found) ? found : found ? [found] : [];
+    // Matched back to `items` by value: an item may state its key in another
+    // form than the read gives it, and a date or bytes are a new object.
+    const keyOf = (value: unknown) => relationKeyOf([storedKeyValue(pk, value)], [pk]);
     const resultMap = new Map<unknown, InstanceType<ClazzType<T>>>();
     for (const row of resultArray) {
       resultMap.set(
-        fieldsOf(row)[this.ctx.propKey(pk)],
+        keyOf(fieldsOf(row)[this.ctx.propKey(pk)]),
         row as InstanceType<ClazzType<T>>,
       );
     }
-    const saved = pkValues.map((id) => resultMap.get(id));
+    const saved = pkValues.map((id) => resultMap.get(keyOf(id)));
     const missing = saved.filter((row) => row === undefined).length;
     if (missing > 0) {
       throw new OrmError(
@@ -4831,6 +4837,26 @@ export class WriteExecutor {
     by: number = 1,
   ): Promise<{ affected: number }> {
     return this.applyNumericDelta(entity, where, column, by, "-");
+  }
+
+  /**
+   * Whether the inserted item holds its key already. An auto-increment key
+   * on an INSERT is unset or `0`, which MySQL replaces with a new one, and
+   * a raw `sql` fragment only names the key.
+   */
+  private statesKey<T>(op: SaveOperation<T>): boolean {
+    const value = op.itemFields[this.ctx.propKey(op.pk)];
+    return !op.hasAutoIncrementPk && value != null && !isSqlFragment(value);
+  }
+
+  /** A key the driver gave, as an entity holds it. */
+  private entityKey(entity: ClazzType<any>, pk: ColumnMetadata, value: unknown): unknown {
+    if (value === undefined || value === null) return value;
+    // The range of keys a batch derives is counted in BigInt.
+    const given =
+      typeof value === "bigint" && pk.options?.type !== "bigint" ? Number(value) : value;
+    const read = columnMetadataRead(pk, entity.name);
+    return read ? read(given) : given;
   }
 
   /**

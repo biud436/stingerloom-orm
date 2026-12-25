@@ -21,7 +21,7 @@ import {
 import { ClazzType } from "../utils";
 import { ColumnMetadata } from "../scanner/ColumnScanner";
 import { resolveOneToOneJoinColumns } from "./RelationMetadataResolver";
-import { resolveColumnRead } from "./ColumnReadTransform";
+import { columnMetadataRead } from "./ColumnReadTransform";
 
 export type ForeignObject<T = any> = { [key: string]: T };
 
@@ -237,18 +237,7 @@ function getCachedColumnInfo(entityClass: MyClassConstructor<any>): CachedColumn
   for (const col of columns) {
     const key = col.propertyKey ?? col.name;
     if (!key) continue;
-    const from = resolveColumnRead(
-      {
-        type: col.options?.type,
-        transformer: col.transformer,
-        transform: col.transform,
-        bigintMode: col.options?.bigintMode,
-        decimalMode: col.options?.decimalMode,
-        scale: col.options?.scale,
-      },
-      entityName,
-      key,
-    );
+    const from = columnMetadataRead(col, entityName);
     if (from) transformColumns.push({ key, from });
   }
 
