@@ -1676,10 +1676,19 @@ export class ReadExecutor {
 
     for (const rel of lazyRelations) {
       const RelatedEntity = rel.getMappingEntity() as ClazzType<any>;
-      const parts = this.lazyKeyParts(op.entity, rel, RelatedEntity);
-      if (parts.length === 0) continue;
+      // By the row's own class: a subclass may declare a join column that its
+      // SINGLE_TABLE root and siblings do not.
+      const partsOf = new Map<unknown, ReturnType<typeof this.lazyKeyParts>>();
 
       for (const item of entities) {
+        const rowClass = (item as any).constructor;
+        let parts = partsOf.get(rowClass);
+        if (!parts) {
+          const known = rowClass !== op.entity && this.resolver.resolveEntityMetadata(rowClass);
+          parts = this.lazyKeyParts(known ? rowClass : op.entity, rel, RelatedEntity);
+          partsOf.set(rowClass, parts);
+        }
+        if (parts.length === 0) continue;
         const where: Record<string, unknown> = {};
         for (const { target, sources } of parts) {
           const source = sources.find(({ property }) => (item as any)[property] != null);
@@ -1748,7 +1757,7 @@ export class ReadExecutor {
     // plain @ManyToOne keeps it under the DB column name.
     const joinColumn = rel.joinColumn ?? rel.columnName;
     const shadow = rel.option?.fkProperty ?? `${rel.columnName}Id`;
-    const property = this.resolver.joinColumnProperty(entity, joinColumn);
+    const property = rel.joinColumn ? this.resolver.joinColumnProperty(entity, rel.joinColumn) : joinColumn;
     return [part(property !== joinColumn ? [property] : [shadow, joinColumn], referenced)];
   }
 

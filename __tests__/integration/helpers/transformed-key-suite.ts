@@ -38,7 +38,7 @@ const prefixed = (prefix: string) => ({
   },
 });
 
-const TABLES = ["tk_locker", "tk_hook", "tk_rack", "tk_ticket", "tk_wide_item", "tk_wide", "tk_parcel", "tk_pass", "tk_seat", "tk_entry", "tk_day", "tk_club", "tk_part", "tk_kit", "tk_pet", "tk_card", "tk_badge", "tk_item", "tk_owner_tag", "tk_dog", "tk_animal", "tk_line", "tk_order", "tk_owner", "tk_tag", "tk_gen"];
+const TABLES = ["tk_locker", "tk_hook", "tk_rack", "tk_beast", "tk_ticket", "tk_wide_item", "tk_wide", "tk_parcel", "tk_pass", "tk_seat", "tk_entry", "tk_day", "tk_club", "tk_part", "tk_kit", "tk_pet", "tk_card", "tk_badge", "tk_item", "tk_owner_tag", "tk_dog", "tk_animal", "tk_line", "tk_order", "tk_owner", "tk_tag", "tk_gen"];
 
 function define() {
   const user = prefixed("U-");
@@ -209,6 +209,26 @@ function define() {
     club!: any;
   }
 
+  /** Only one of its subclasses declares the join column. */
+  @Entity({ name: "tk_beast" })
+  @Inheritance({ strategy: "SINGLE_TABLE" })
+  class Beast {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @ManyToOne(() => Club, (club) => club.id, { lazy: true })
+    @RelationColumn({ name: "club_ref", nullable: true })
+    club!: any;
+  }
+  @Entity()
+  @DiscriminatorValue("lion")
+  class Lion extends Beast {
+    @Column({ type: "int", name: "club_ref", nullable: true }) clubRef!: number | null;
+  }
+  @Entity()
+  @DiscriminatorValue("bear")
+  class Bear extends Beast {
+    @Column({ type: "int", nullable: true }) weight!: number | null;
+  }
+
   /** Its relations are read on access, outside a write buffer. */
   @Entity({ name: "tk_ticket" })
   class Ticket {
@@ -278,7 +298,7 @@ function define() {
     kit!: Kit;
   }
 
-  return { Owner, Tag, Item, Badge, Card, Pet, Order, Line, Parcel, Generated, Animal, Dog, Club, Seat, Pass, Day, Entry, Kit, Part, Locker, Rack, Hook, Ticket, Wide, WideItem };
+  return { Owner, Tag, Item, Badge, Card, Pet, Order, Line, Parcel, Generated, Animal, Dog, Club, Seat, Pass, Day, Entry, Kit, Part, Locker, Rack, Hook, Beast, Lion, Bear, Ticket, Wide, WideItem };
 }
 
 export function defineTransformedKeySuite(label: string, type: string, options: () => Record<string, any>): void {
@@ -502,6 +522,17 @@ export function defineTransformedKeySuite(label: string, type: string, options: 
       expect(await (await em.findOne(e.Hook, { where: { id: 1 } })).club).toMatchObject({ id: 7 });
       expect(await (await em.buffer({ lazy: true }).findOne(e.Hook, { where: { id: 1 } })).club).toMatchObject({ id: 7 });
       expect(await (await em.buffer({ lazy: true }).findOne(e.Rack, { where: { id: 1 } })).club).toMatchObject({ id: 7 });
+    }, 60000);
+
+    it("loads lazy relations of a hierarchy where one subclass declares the join column", async () => {
+      await em.save(e.Club, { id: 7 });
+      await em.save(e.Lion, { id: 1, club: { id: 7 } });
+      await em.save(e.Bear, { id: 2, club: { id: 7 } });
+      const [lion, bear] = await em.find(e.Beast, { orderBy: { id: "ASC" } });
+      expect(lion).toBeInstanceOf(e.Lion);
+      expect(await lion.club).toMatchObject({ id: 7 });
+      expect(await bear.club).toMatchObject({ id: 7 });
+      expect(await (await em.findOne(e.Lion, { where: { id: 1 } })).club).toMatchObject({ id: 7 });
     }, 60000);
 
     describe("a write buffer", () => {
