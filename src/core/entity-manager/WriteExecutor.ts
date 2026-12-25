@@ -119,6 +119,17 @@ function keyParam(col: ColumnMetadata, value: unknown): unknown {
   return isSqlFragment(value) ? value : storedKeyValue(col, value);
 }
 
+/**
+ * The property an item states column `part` of a relation's key under when it
+ * names no related entity: `${relation}Id` or the configured `fkProperty`, and
+ * the column's own name for a key over several columns.
+ */
+function shadowField(rel: ForeignKeyRelation, itemFields: EntityFields, part: number): string {
+  if (isCompositeJoin(rel)) return rel.joinColumns[part].name;
+  const property = `${rel.propertyKey}Id`;
+  return itemFields[property] === undefined && rel.fkProperty ? rel.fkProperty : property;
+}
+
 /** The value a row holds under `property`, which may be a declared column, as a statement binds it. */
 function carriedParam(rel: ForeignKeyRelation, property: string, value: unknown): unknown {
   if (!rel.toStored || value === undefined || value === null || isSqlFragment(value)) return value;
@@ -1275,7 +1286,7 @@ export class WriteExecutor {
     const pkProp = this.ctx.propKey(pk);
     const stated = this.statesKey(op);
     const key = stated ? op.itemFields[pkProp] : this.entityKey(entity, pk, storedKey);
-    const cascadeId = !stated && hasCustomRead(pk) ? storedKey : keyParam(pk, key);
+    const cascadeId = stated ? keyParam(pk, key) : hasCustomRead(pk) ? storedKey : key;
     await this.cascadeHandler.cascadeSaveOneToMany(entity, item, cascadeId, session);
     if (reported || !op.relatedKey.has(pk)) this.assignGeneratedPk(item, pkProp, key);
     await this.emitAfterInsertEvents(op);
@@ -2451,8 +2462,7 @@ export class WriteExecutor {
     relatedValue: unknown,
     part: number,
   ): unknown {
-    const ownColumn = rel.joinColumns[part].name;
-    const ownValue = carriedParam(rel, ownColumn, itemFields[ownColumn]);
+    const ownValue = this.shadowFkValue(rel, itemFields, part);
     if (relatedValue === undefined) return ownValue;
     const RelatedEntity = rel.getRelatedEntity();
     const columns = rel.joinColumns.map((ref) => ref.name).join(", ");
@@ -2495,10 +2505,9 @@ export class WriteExecutor {
     return values.find((value) => value !== undefined);
   }
 
-  /** The `${property}Id` (or configured `fkProperty`) value of a relation. */
-  private shadowFkValue(rel: ForeignKeyRelation, itemFields: EntityFields): unknown {
-    let property = `${rel.propertyKey}Id`;
-    if (itemFields[property] === undefined && rel.fkProperty) property = rel.fkProperty;
+  /** The value an item states for a relation's key under its {@link shadowField}. */
+  private shadowFkValue(rel: ForeignKeyRelation, itemFields: EntityFields, part = 0): unknown {
+    const property = shadowField(rel, itemFields, part);
     return carriedParam(rel, property, itemFields[property]);
   }
 
@@ -5551,10 +5560,16 @@ export class WriteExecutor {
         if (row[key] !== undefined) continue;
         const fkValue = this.resolveFkValue(rel, row, part);
         if (fkValue === undefined) continue;
-        // The statement converts a declared column's value. A key given
-        // bare, or under the relation's shadow property, takes that as it is.
-        const stated = row[rel.propertyKey];
-        row[key] = stated && typeof stated === "object" ? carriedKeyValue(entity, column, fkValue) : fkValue;
+        // The statement converts a declared column's value, so the key of a
+        // related object is put in that form. A key given bare, or under
+        // the relation's shadow property, is left to the statement.
+        const related = row[rel.propertyKey];
+        const isObject = !!related && typeof related === "object";
+        if (isObject && this.resolveFkValue(rel, { [rel.propertyKey]: related }, part) !== undefined) {
+          row[key] = carriedKeyValue(entity, column, fkValue);
+        } else {
+          row[key] = isObject || related === undefined ? row[shadowField(rel, row, part)] : fkValue;
+        }
       }
       return row as Partial<T>;
     });

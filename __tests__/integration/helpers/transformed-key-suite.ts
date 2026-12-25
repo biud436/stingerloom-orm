@@ -37,7 +37,7 @@ const prefixed = (prefix: string) => ({
   },
 });
 
-const TABLES = ["tk_pass", "tk_seat", "tk_club", "tk_entry", "tk_day", "tk_part", "tk_kit", "tk_card", "tk_badge", "tk_item", "tk_owner_tag", "tk_dog", "tk_animal", "tk_line", "tk_order", "tk_owner", "tk_tag", "tk_gen"];
+const TABLES = ["tk_parcel", "tk_pass", "tk_seat", "tk_entry", "tk_day", "tk_club", "tk_part", "tk_kit", "tk_card", "tk_badge", "tk_item", "tk_owner_tag", "tk_dog", "tk_animal", "tk_line", "tk_order", "tk_owner", "tk_tag", "tk_gen"];
 
 function define() {
   const user = prefixed("U-");
@@ -99,6 +99,19 @@ function define() {
   @Entity({ name: "tk_line" })
   class Line {
     @PrimaryGeneratedColumn() id!: number;
+    @ManyToOne(() => Order, (order) => order.lines)
+    @RelationColumn([
+      { name: "order_region", referencedColumn: "region" },
+      { name: "order_no", referencedColumn: "no" },
+    ])
+    order!: Order;
+  }
+
+  /** It declares one column of the key, under another name. */
+  @Entity({ name: "tk_parcel" })
+  class Parcel {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Column({ type: "int", name: "order_no", transformer: prefixed("O-"), nullable: true }) orderNo!: any;
     @ManyToOne(() => Order, (order) => order.lines)
     @RelationColumn([
       { name: "order_region", referencedColumn: "region" },
@@ -184,7 +197,7 @@ function define() {
     kit!: Kit;
   }
 
-  return { Owner, Tag, Item, Badge, Card, Order, Line, Generated, Animal, Dog, Club, Seat, Pass, Day, Entry, Kit, Part };
+  return { Owner, Tag, Item, Badge, Card, Order, Line, Parcel, Generated, Animal, Dog, Club, Seat, Pass, Day, Entry, Kit, Part };
 }
 
 export function defineTransformedKeySuite(label: string, type: string, options: () => Record<string, any>): void {
@@ -355,8 +368,18 @@ export function defineTransformedKeySuite(label: string, type: string, options: 
       await em.upsert(e.Seat, { id: 9, club: "C-7" }, ["id"]);
       await em.upsert(e.Seat, { id: 10, clubId: "C-7" }, ["id"]);
       await em.upsert(e.Seat, { id: 11, club: { id: 7 } }, ["id"]);
+      await em.upsert(e.Seat, { id: 12, club: {}, clubId: "C-7" }, ["id"]);
       expect(await rows("SELECT owner_ref FROM tk_badge")).toEqual([{ owner_ref: 1 }]);
-      expect(await rows("SELECT club_ref FROM tk_seat")).toEqual([{ club_ref: 7 }, { club_ref: 7 }, { club_ref: 7 }]);
+      expect(await rows("SELECT club_ref FROM tk_seat")).toEqual([
+        { club_ref: 7 }, { club_ref: 7 }, { club_ref: 7 }, { club_ref: 7 },
+      ]);
+
+      await em.save(e.Order, { region: 3, no: "O-5" });
+      await em.upsert(e.Parcel, { id: 1, order_region: 3, order_no: "O-5" }, ["id"]);
+      await em.upsert(e.Parcel, { id: 2, order: { region: 3, no: "O-5" } }, ["id"]);
+      expect(await rows("SELECT order_region, order_no FROM tk_parcel")).toEqual([
+        { order_region: 3, order_no: 5 }, { order_region: 3, order_no: 5 },
+      ]);
     }, 60000);
 
     it("a date key given as text is bound as it is", async () => {
