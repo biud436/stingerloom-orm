@@ -1470,26 +1470,35 @@ export class WriteExecutor {
     const found = await find(exact);
     if (found || !this.ctx.isMySqlFamily()) return found;
 
-    const seconds = this.castTemporalKeys(pkColumns, exact, (type) => type !== "date", "DATETIME");
+    const seconds = this.castTemporalKeys(pkColumns, exact, (type) => type !== "date");
     if (!seconds || (await find(exact, true))) return found;
     return find(seconds);
   }
 
-  /** `key` with what MySQL stores for a DATE column, which it compares with the time of a given Date. */
+  /**
+   * `key` with what MySQL stores for a DATE column, which it compares with
+   * the time of a given Date. MySQL rounds to the whole second first, so a
+   * key in the last half second of a day is stored as the next day. MariaDB
+   * cuts the digits off. The cast to DATETIME does what the server does.
+   */
   private withoutTimeOfDates(
     pkColumns: ColumnMetadata[],
     key: Record<string, unknown>,
   ): Record<string, unknown> {
     if (!this.ctx.isMySqlFamily()) return key;
-    return this.castTemporalKeys(pkColumns, key, (type) => type === "date", "DATE") ?? key;
+    const seconds = this.castTemporalKeys(pkColumns, key, (type) => type === "date");
+    if (!seconds) return key;
+    for (const [prop, value] of Object.entries(seconds)) {
+      if (value !== key[prop]) seconds[prop] = sql`CAST(${value as Sql} AS DATE)`;
+    }
+    return seconds;
   }
 
-  /** `key` with its values of the temporal columns `of` picks cast to `type`, or undefined when it has none. */
+  /** `key` with its values of the temporal columns `of` picks cast to DATETIME, or undefined when it has none. */
   private castTemporalKeys(
     pkColumns: ColumnMetadata[],
     key: Record<string, unknown>,
     of: (columnType: string) => boolean,
-    type: "DATE" | "DATETIME",
   ): Record<string, unknown> | undefined {
     const cast: Record<string, unknown> = {};
     for (const col of pkColumns) {
@@ -1498,7 +1507,7 @@ export class WriteExecutor {
       const prop = this.ctx.propKey(col);
       const value = keyParam(col, key[prop]);
       if (value instanceof Date || typeof value === "string") {
-        cast[prop] = sql`CAST(${bindParam(value)} AS ${raw(type)})`;
+        cast[prop] = sql`CAST(${bindParam(value)} AS DATETIME)`;
       }
     }
     return Object.keys(cast).length > 0 ? { ...key, ...cast } : undefined;
