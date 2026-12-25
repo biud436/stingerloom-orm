@@ -23,7 +23,7 @@ import {
 import { createTestConnection } from "./test-connection";
 
 const TABLES = [
-  "rk_locker", "rk_badge", "rk_tag", "rk_leg", "rk_seat", "rk_cell", "rk_van", "rk_car", "rk_beast", "rk_swap", "rk_trade", "rk_note", "rk_club",
+  "rk_locker", "rk_badge", "rk_tag", "rk_leg", "rk_seat", "rk_cell", "rk_van", "rk_car", "rk_beast", "rk_swap", "rk_trade", "rk_deal", "rk_note", "rk_club",
 ];
 
 /** `locker` is the entity under test, `key` the property that holds its foreign key. */
@@ -42,6 +42,8 @@ function define() {
     @OneToMany(() => Tag, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) tags!: any[];
     @OneToMany(() => Swap, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) swaps!: any[];
     @OneToMany(() => Trade, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) trades!: any[];
+    @OneToMany(() => Deal, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) deals!: any[];
+    @OneToOne(() => Deal, { inverseSide: "host", cascade: ["insert", "update"] }) deal!: any;
     @OneToOne(() => Swap, { inverseSide: "host", cascade: ["insert", "update"] }) swap!: any;
     @OneToOne(() => Trade, { inverseSide: "host", cascade: ["insert", "update"] }) trade!: any;
     @OneToMany(() => Note, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) notes!: any[];
@@ -176,6 +178,18 @@ function define() {
     host!: any;
   }
 
+  /** The same with the join columns given as an option. */
+  @Entity({ name: "rk_deal" })
+  class Deal {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Column({ type: "int", name: "old_spare", nullable: true }) spare!: number | null;
+    @ManyToOne(() => Club, (club) => club.deals, { cascade: ["insert"], joinColumn: "spare" })
+    club!: any;
+    @Column({ type: "int", name: "old_extra", nullable: true }) extra!: number | null;
+    @OneToOne(() => Club, { cascade: ["delete"], joinColumn: "extra" })
+    host!: any;
+  }
+
   /** The relation property itself declares the join column. */
   @Entity({ name: "rk_note" })
   class Note {
@@ -187,7 +201,7 @@ function define() {
     club!: any;
   }
 
-  return { Club, Locker, Badge, Tag, Seat, Leg, Cell, Car, Van, Beast, Lion, Bear, Swap, Trade, Note };
+  return { Club, Locker, Badge, Tag, Seat, Leg, Cell, Car, Van, Beast, Lion, Bear, Swap, Trade, Deal, Note };
 }
 
 export function defineRelationKeyNameSuite(label: string, options: () => Record<string, any>): void {
@@ -322,6 +336,7 @@ export function defineRelationKeyNameSuite(label: string, options: () => Record<
     describe.each([
       { shape: "declared", entity: "Swap", table: "rk_swap", children: "swaps", hosted: "swap" },
       { shape: "undeclared", entity: "Trade", table: "rk_trade", children: "trades", hosted: "trade" },
+      { shape: "given as an option", entity: "Deal", table: "rk_deal", children: "deals", hosted: "deal" },
     ] as const)("join columns named like other properties, $shape", ({ entity, table, children, hosted }) => {
       const rows = () => em.query(`SELECT id, spare, old_spare, extra, old_extra FROM ${table} ORDER BY id`);
       const row = (id: number, spare: any, old_spare: any, extra: any = null, old_extra: any = null) => ({
@@ -335,6 +350,10 @@ export function defineRelationKeyNameSuite(label: string, options: () => Record<
       it("reads and joins", async () => {
         await insert(1, 7, 99, 8, 99);
         await insert(2, 99, 7, null, 8);
+        const item = await em.findOne(e[entity], { where: { id: 1 } });
+        expect(item).toMatchObject({ spare: 99, extra: 99 });
+        await em.save(e[entity], item);
+        expect(await rows()).toEqual([row(1, 7, 99, 8, 99), row(2, 99, 7, null, 8)]);
         const clubs = async (read: Promise<any[]>) =>
           (await read).map((item) => [item.id, item.club.id]).sort((a, b) => a[0] - b[0]);
         const expected = [[1, 7], [2, 99]];
