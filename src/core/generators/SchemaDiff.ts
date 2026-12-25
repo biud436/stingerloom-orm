@@ -1267,7 +1267,7 @@ export class SchemaDiff {
     for (const entity of entities) {
       const tableName = this.getTableName(entity);
       entityTableNames.add(tableName.toLowerCase());
-      const entityColumns = this.getEntityColumns(entity);
+      const entityColumns = this.getEntityColumns(entity, dialect);
       // An entity pinned via `@Entity({ schema })` is introspected in its own
       // schema, and every change on it carries that schema so
       // migrate:generate can qualify the ALTER/DROP the way CREATE TABLE
@@ -2108,8 +2108,9 @@ export class SchemaDiff {
 
   private getEntityColumns<T>(
     entity: ClazzType<T>,
+    dialect?: SchemaDialect,
   ): Array<{ name: string; options: ColumnOption }> {
-    return collectTableColumns(entity);
+    return collectTableColumns(entity, dialect);
   }
 
   private getComputedColumns<T>(

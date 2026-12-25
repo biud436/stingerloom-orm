@@ -1,3 +1,4 @@
+import { mergeEnumValues } from "./enumValueChange";
 import { ClazzType } from "../../utils";
 import { cachedClassMetadata } from "../cachedClassMetadata";
 import { COLUMN_TOKEN, ColumnOption, ColumnType } from "../../decorators/Column";
@@ -138,8 +139,9 @@ export function tableOwnerEntity<T>(entity: ClazzType<T>): ClazzType<any> {
  */
 export function collectTableColumns<T>(
   entity: ClazzType<T>,
+  dialect?: string,
 ): EntityColumnDef[] {
-  const columns = collectDeclaredTableColumns(entity);
+  const columns = collectDeclaredTableColumns(entity, dialect);
   // Any naming strategy will do: only the join columns are read here, and
   // their names come from the relations, not from the strategy.
   const { extraColumns } = collectTableForeignKeys(
@@ -165,6 +167,7 @@ const JOIN_COLUMN_NAMING = new DefaultNamingStrategy();
 /** The table's columns that `@Column` and `@RelationColumn` declare. */
 function collectDeclaredTableColumns<T>(
   entity: ClazzType<T>,
+  dialect?: string,
 ): EntityColumnDef[] {
   const owner = tableOwnerEntity(entity);
   const strategy = inheritance.getStrategy(owner);
@@ -195,13 +198,64 @@ function collectDeclaredTableColumns<T>(
     for (const child of inheritance.getConcreteEntities(owner)) {
       if (child === owner) continue;
       for (const col of collectEntityColumns(child)) {
-        if (names.has(col.name)) continue;
+        if (names.has(col.name)) {
+          addEnumValues(columns, col, dialect);
+          continue;
+        }
         names.add(col.name);
         columns.push({ ...col, options: { ...col.options, nullable: true } });
       }
     }
   }
   return columns;
+}
+
+/**
+ * Adds the enum values of `col` to the column of the same name in `columns`.
+ * The rows of every class that declares the column are in one table, so it
+ * has to take the values of all of them.
+ *
+ * MySQL refuses a list with two values that the collation of the column takes
+ * for equal, such as `Calm` and `calm`, and stores either one as the value it
+ * has. So there the first of them stands for both.
+ */
+function addEnumValues(columns: EntityColumnDef[], col: EntityColumnDef, dialect?: string): void {
+  const i = columns.findIndex((c) => c.name === col.name);
+  const { type, enumValues } = columns[i].options;
+  if (type !== "enum" || col.options.type !== "enum" || !col.options.enumValues) return;
+  const held = enumValues ?? [];
+  const added =
+    dialect === "mysql"
+      ? col.options.enumValues.filter(
+          (value) => held.includes(value) || !held.some((other) => equalInCollation(other, value)),
+        )
+      : col.options.enumValues;
+  const merged = mergeEnumValues(held, added);
+  columns[i] = { ...columns[i], options: { ...columns[i].options, enumValues: merged } };
+}
+
+/** Whether two values differ at most in case, accents or trailing spaces, which most MySQL collations ignore. */
+function equalInCollation(a: string, b: string): boolean {
+  return a.trimEnd().localeCompare(b.trimEnd(), "en", { sensitivity: "base" }) === 0;
+}
+
+/**
+ * `columns` of the table `entity` owns, each enum column with the values that
+ * every class of a SINGLE_TABLE hierarchy declares for it, and with the name
+ * of the PostgreSQL type the column has.
+ */
+export function withTableEnumValues<T>(
+  entity: ClazzType<T>,
+  columns: ColumnMetadata[],
+  dialect?: string,
+): ColumnMetadata[] {
+  if (inheritance.getStrategy(entity) !== "SINGLE_TABLE") return columns;
+  const ofTable = new Map(collectDeclaredTableColumns(entity, dialect).map((col) => [col.name, col.options]));
+  return columns.map((col) => {
+    const shared = ofTable.get(col.name);
+    if (col.options?.type !== "enum" || !shared) return col;
+    return { ...col, options: { ...col.options, enumValues: shared.enumValues, enumName: shared.enumName } };
+  });
 }
 
 /**

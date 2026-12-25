@@ -918,7 +918,7 @@ export class SchemaGenerator {
   }
 
   private getColumns<T>(entity: ClazzType<T>): ColumnDef[] {
-    return collectTableColumns(entity);
+    return collectTableColumns(entity, this.dialect);
   }
 
   /**
