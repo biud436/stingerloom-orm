@@ -129,13 +129,13 @@ export class LazyRelationInjector {
         .foreignKeyFields(entityClass)
         .find((f) => f.relation === rel.columnName);
       // FK value: a hydrated entity stores an @RelationColumn / snake_case FK
-      // under the @Column that declares the join column. Without one it is
-      // under the shadow property (e.g. user_id -> userId), or under the raw
-      // join column for a plain @ManyToOne. The relation property itself is
-      // left out: the proxy sits there once injected, and reading it would
-      // re-enter the getter.
+      // under the @Column that declares the join column under another name.
+      // Otherwise it is under the shadow property (e.g. user_id -> userId),
+      // or under the raw join column for a plain @ManyToOne. The relation
+      // property itself is left out: the proxy sits there once injected, and
+      // reading it would re-enter the getter.
       const fkProperties = (
-        field?.declared
+        field?.declared && field.property !== field.column
           ? [field.property]
           : [rel.option?.fkProperty ?? `${rel.columnName}Id`, rel.joinColumn]
       ).filter((property): property is string => !!property && property !== rel.columnName);

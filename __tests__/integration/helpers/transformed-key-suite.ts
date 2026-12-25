@@ -38,7 +38,7 @@ const prefixed = (prefix: string) => ({
   },
 });
 
-const TABLES = ["tk_locker", "tk_ticket", "tk_wide_item", "tk_wide", "tk_parcel", "tk_pass", "tk_seat", "tk_entry", "tk_day", "tk_club", "tk_part", "tk_kit", "tk_pet", "tk_card", "tk_badge", "tk_item", "tk_owner_tag", "tk_dog", "tk_animal", "tk_line", "tk_order", "tk_owner", "tk_tag", "tk_gen"];
+const TABLES = ["tk_locker", "tk_hook", "tk_rack", "tk_ticket", "tk_wide_item", "tk_wide", "tk_parcel", "tk_pass", "tk_seat", "tk_entry", "tk_day", "tk_club", "tk_part", "tk_kit", "tk_pet", "tk_card", "tk_badge", "tk_item", "tk_owner_tag", "tk_dog", "tk_animal", "tk_line", "tk_order", "tk_owner", "tk_tag", "tk_gen"];
 
 function define() {
   const user = prefixed("U-");
@@ -189,6 +189,26 @@ function define() {
     lazyClub!: any;
   }
 
+  /** The property that declares the join column has the column's name. */
+  @Entity({ name: "tk_rack" })
+  class Rack {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Column({ type: "int", nullable: true }) club_id!: number | null;
+    @ManyToOne(() => Club, (club) => club.id)
+    @RelationColumn({ name: "club_id", nullable: true })
+    club!: any;
+  }
+
+  /** The same, with a relation read on access. */
+  @Entity({ name: "tk_hook" })
+  class Hook {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Column({ type: "int", nullable: true }) club_id!: number | null;
+    @ManyToOne(() => Club, (club) => club.id, { lazy: true })
+    @RelationColumn({ name: "club_id", nullable: true })
+    club!: any;
+  }
+
   /** Its relations are read on access, outside a write buffer. */
   @Entity({ name: "tk_ticket" })
   class Ticket {
@@ -258,7 +278,7 @@ function define() {
     kit!: Kit;
   }
 
-  return { Owner, Tag, Item, Badge, Card, Pet, Order, Line, Parcel, Generated, Animal, Dog, Club, Seat, Pass, Day, Entry, Kit, Part, Locker, Ticket, Wide, WideItem };
+  return { Owner, Tag, Item, Badge, Card, Pet, Order, Line, Parcel, Generated, Animal, Dog, Club, Seat, Pass, Day, Entry, Kit, Part, Locker, Rack, Hook, Ticket, Wide, WideItem };
 }
 
 export function defineTransformedKeySuite(label: string, type: string, options: () => Record<string, any>): void {
@@ -473,6 +493,15 @@ export function defineTransformedKeySuite(label: string, type: string, options: 
       expect(await ticket.club).toMatchObject({ id: 7 });
       expect(await ticket.owner).toMatchObject({ id: "U-1" });
       expect(await ticket.order).toMatchObject({ region: 3, no: "O-5" });
+    }, 60000);
+
+    it("loads lazy relations whose join column is declared under its own name", async () => {
+      await em.save(e.Club, { id: 7 });
+      await rows("INSERT INTO tk_rack (id, club_id) VALUES (1, 7)");
+      await rows("INSERT INTO tk_hook (id, club_id) VALUES (1, 7)");
+      expect(await (await em.findOne(e.Hook, { where: { id: 1 } })).club).toMatchObject({ id: 7 });
+      expect(await (await em.buffer({ lazy: true }).findOne(e.Hook, { where: { id: 1 } })).club).toMatchObject({ id: 7 });
+      expect(await (await em.buffer({ lazy: true }).findOne(e.Rack, { where: { id: 1 } })).club).toMatchObject({ id: 7 });
     }, 60000);
 
     describe("a write buffer", () => {

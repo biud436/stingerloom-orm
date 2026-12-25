@@ -1744,13 +1744,12 @@ export class ReadExecutor {
     if (!referenced) return [];
     // ResultTransformer remaps an @RelationColumn / snake_case FK column onto
     // its shadow property (e.g. user_id -> userId), so a row carries the key
-    // there unless a @Column declares the join column. A plain @ManyToOne
-    // keeps it under the DB column name.
+    // there unless a @Column declares the join column under another name. A
+    // plain @ManyToOne keeps it under the DB column name.
     const joinColumn = rel.joinColumn ?? rel.columnName;
     const shadow = rel.option?.fkProperty ?? `${rel.columnName}Id`;
-    const declared = columns?.some((col) => col.name === joinColumn);
     const property = this.resolver.joinColumnProperty(entity, joinColumn);
-    return [part(declared ? [property] : [shadow, joinColumn], referenced)];
+    return [part(property !== joinColumn ? [property] : [shadow, joinColumn], referenced)];
   }
 
   /** Notifies subscribers of the afterLoad event, once per hydrated entity. */
