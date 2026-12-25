@@ -122,9 +122,8 @@ export interface ModelIndex {
 export interface EntityModelContext {
   /**
    * Primary key columns per table, when the caller has introspected the whole
-   * schema. Used to flag a foreign key that points at a non-primary-key column
-   * — schema generation always builds the constraint against the target's
-   * primary key, so such a relation cannot be recreated faithfully.
+   * schema. Used to flag a foreign key over several columns that does not
+   * reference the target's whole primary key, which no relation can declare.
    */
   primaryKeysByTable?: Record<string, string[]>;
 }

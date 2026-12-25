@@ -1029,6 +1029,101 @@ describe("IntrospectionGenerator", () => {
       expect(noted.filter(Boolean)).toEqual(created);
     });
 
+    it("declares a foreign key column besides the relation when the relation is not enough", async () => {
+      const unique = (name: string, column: string) => ({
+        index_name: name, is_unique: true, method: "btree", predicate: null, definition: "",
+        column_name: column, quoted_name: column, part_definition: column,
+      });
+      const generator = new IntrospectionGenerator(
+        pgCatalog({
+          profiles: {
+            columns: [pgCol("id", "integer"), pgCol("owner_id", "integer")],
+            pk: ["id"],
+            fks: [pgFk("profiles_owner_fkey", "owner_id", "users")],
+            indexes: [unique("uq_profiles_owner", "owner_id")],
+          },
+          avatars: {
+            columns: [pgCol("id", "integer"), pgCol("profile_owner_id", "integer")],
+            pk: ["id"],
+            fks: [pgFk("avatars_profile_fkey", "profile_owner_id", "profiles", "owner_id")],
+          },
+          users: { columns: [pgCol("id", "integer")], pk: ["id"] },
+        }),
+        "postgres",
+      );
+      const code = new Map((await generator.generate()).map((r) => [r.tableName, r]));
+      // `referencedColumn` takes a declared column only.
+      expect(code.get("profiles")!.code).toMatch(/@Column\(\{ type: "int", name: "owner_id" \}\)\s+ownerId!: number;/);
+      expect(code.get("profiles")!.code).toMatch(/owner!: Relation<User>;/);
+      expect(code.get("avatars")!.code).not.toContain("profileOwnerId!: number");
+      expect([...code.values()].flatMap((r) => r.notes)).toEqual([]);
+    });
+
+    it("leaves the usual name of a relation to the column it comes from", async () => {
+      const generator = new IntrospectionGenerator(
+        pgCatalog({
+          countries: { columns: [pgCol("id", "integer"), pgCol("kind", "text[]")], pk: ["id"] },
+          cities: {
+            columns: [
+              pgCol("id", "integer"),
+              pgCol("country_kind", "text[]", { type_name: "_text" }),
+              pgCol("country_id", "integer"),
+            ],
+            pk: ["id"],
+            fks: [
+              pgFk("cities_kind_fkey", "country_kind", "countries", "kind"),
+              pgFk("cities_country_fkey", "country_id", "countries"),
+            ],
+          },
+        }),
+        "postgres",
+      );
+      const city = (await generator.generate()).find((r) => r.tableName === "cities")!;
+      expect(city.code).toMatch(/name: "country_id"[^\n]*\n\s+country!: Relation<Country>;/);
+      expect(city.code).toMatch(/name: "country_kind", type: "array"[^\n]*\n\s+countryKind2!: Relation<Country>;/);
+    });
+
+    it("names the columns of a primary key and of a composite foreign key as before", async () => {
+      const generator = new IntrospectionGenerator(
+        pgCatalog({
+          orders: { columns: [pgCol("storeId", "integer"), pgCol("no", "integer")], pk: ["storeId", "no"] },
+          details: {
+            columns: [pgCol("storeId", "integer"), pgCol("no", "integer")],
+            pk: ["storeId", "no"],
+            fks: ["storeId", "no"].map((column) => pgFk("details_order_fkey", column, "orders", column)),
+          },
+          extras: {
+            columns: [pgCol("storeId", "integer")],
+            pk: ["storeId"],
+            fks: [pgFk("extras_detail_fkey", "storeId", "stores")],
+          },
+          stores: { columns: [pgCol("id", "integer")], pk: ["id"] },
+        }),
+        "postgres",
+      );
+      for (const { tableName, code } of await generator.generate()) {
+        if (tableName !== "stores") expect(code).toContain("  storeId!: number;");
+      }
+    });
+
+    it("notes a foreign key to a column that is not unique", async () => {
+      const generator = new IntrospectionGenerator(
+        pgCatalog({
+          orders: { columns: [pgCol("tenant_id", "integer"), pgCol("no", "integer")], pk: ["tenant_id", "no"] },
+          notes: {
+            columns: [pgCol("id", "integer"), pgCol("order_tenant_id", "integer")],
+            pk: ["id"],
+            fks: [pgFk("notes_order_fkey", "order_tenant_id", "orders", "tenant_id")],
+          },
+        }),
+        "postgres",
+      );
+      const note = (await generator.generate()).find((r) => r.tableName === "notes")!;
+      expect(note.notes).toEqual([
+        'orderTenant: "orders"."tenant_id" is not unique, so the relation loads only one of the rows that share a value.',
+      ]);
+    });
+
     it("skips tables in excludeTables", async () => {
       const tables = blog();
       tables.__migrations = { columns: [pgCol("id", "integer")], pk: ["id"] };

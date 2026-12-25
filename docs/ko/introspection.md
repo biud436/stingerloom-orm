@@ -318,7 +318,7 @@ code-first 출력에는 빠지면 안 되는 부분이 두 가지 있습니다.
 | ORM이 어피니티를 바꾸게 되는 SQLite 선언(`DATETIME`, `DATE`, `JSON`) | NOTE를 답니다. ORM은 이 컬럼을 `TEXT`로 선언합니다. 어피니티가 달라지면 일부 값이 다르게 저장됩니다. 예를 들어 `'123'`은 TEXT 어피니티에서는 텍스트로 남습니다. 하지만 `DATETIME`의 NUMERIC 어피니티에서는 정수가 됩니다. `BOOLEAN` → `INTEGER`는 어피니티가 같으므로 NOTE를 달지 않습니다 |
 | 대상의 기본 키 전체를 참조하지 않는 복합 외래 키 | 컬럼은 일반 컬럼으로 남깁니다. 마이그레이션으로 다시 생성해야 할 제약 조건은 NOTE에 적습니다 |
 | 생성 대상이 아닌 테이블을 참조하는 외래 키(제외한 테이블, 다른 스키마의 테이블) | 관계로 출력하면 존재하지 않는 클래스를 import하게 됩니다. 그래서 일반 컬럼으로 남깁니다 |
-| 기본 키가 아닌 컬럼을 참조하는 외래 키 | NOTE를 답니다. 스키마 생성은 항상 대상 테이블의 기본 키를 기준으로 제약 조건을 생성합니다 |
+| 고유하지 않은 컬럼을 참조하는 외래 키(MariaDB와 8.4 이전의 MySQL에서 허용) | 관계로 선언하고 NOTE를 답니다. 관계는 값이 같은 행 중에서 하나만 로드합니다 |
 | 부분·식·전문(FULLTEXT)·접두 길이·내림차순·`INCLUDE`·btree가 아닌 인덱스 | 선언하지 않습니다. 그 부분을 빼고 다시 생성하면 다른 인덱스가 되기 때문입니다. 범위가 더 넓은 고유 인덱스가 될 수도 있습니다. NOTE에 정의를 적습니다 |
 | 생성(계산) 컬럼 | 일반 컬럼으로 출력하고 NOTE를 답니다 |
 | 타임스탬프 데코레이터가 대신 맡는 기본값·`ON UPDATE` | NOTE를 답니다. 컬럼 값은 ORM이 채웁니다 |
@@ -417,7 +417,7 @@ identity 컬럼(`GENERATED … AS IDENTITY`)과 `serial` 컬럼은 데이터베�
 
 외래 키가 함께 생성 중인 테이블을 가리킬 때가 있습니다. 제너레이터는 이런 외래 키를 발견하면 다음과 같이 처리합니다.
 
-1. **조인 컬럼은 `@Column`으로 출력하지 않습니다.** 관계가 조인 컬럼을 대신 표현합니다.
+1. **조인 컬럼은 `@Column`으로 출력하지 않습니다.** 관계가 조인 컬럼을 대신 표현합니다. 예외는 [관계와 함께 선언하는 조인 컬럼](#관계와-함께-선언하는-조인-컬럼)에 있습니다.
 2. **참조 대상 테이블을 가리키는 `@ManyToOne` + `@RelationColumn` 쌍을 출력합니다.** 제약 조건의 `onDelete` / `onUpdate`가 `NO ACTION`이 아니면 함께 적습니다. 컬럼 여러 개로 된 외래 키는 조인 컬럼을 배열로 선언한 관계 하나가 됩니다. 자세한 내용은 [복합 외래 키](#복합-외래-키)에 있습니다.
 3. **관계는 첫 조인 컬럼이 테이블에 놓인 위치 순으로 정렬합니다.** 그래서 출력이 결정론적입니다.
 
@@ -494,6 +494,12 @@ export class PostCommentClosure {
   descendant!: Relation<PostComment>;
 }
 ```
+
+### 관계와 함께 선언하는 조인 컬럼
+
+관계에는 `enum`의 값 목록이나 배열 요소의 타입을 지정하는 옵션이 없습니다. 그래서 `enum` 타입이나 배열 타입인 조인 컬럼은 `@Column` 선언과 관계를 모두 출력합니다. 다른 외래 키가 참조하는 조인 컬럼도 마찬가지입니다.
+
+외래 키가 이런 컬럼 하나로만 되어 있으면 속성에는 컬럼과 다른 이름을 붙입니다. 이름이 같으면 ORM이 컬럼 값을 그 속성에 넣지 않기 때문입니다. 예를 들어 컬럼이 `status`이면 속성은 `statusKey`가 되고 관계는 `status`가 됩니다. 컬럼이 `country_status`이면 관계 이름이 속성 이름 `countryStatus`와 겹칩니다. 그래서 관계 이름은 대상 클래스 이름으로 짓습니다.
 
 ---
 
@@ -620,7 +626,7 @@ export class PostCommentClosure {
 | 메서드 | 시그니처 | 설명 |
 |--------|---------|------|
 | `constructor` | `(options?: EntityCodeBuilderOptions)` | import 경로와 출력 스타일을 선택적으로 받는 빌더 |
-| `build(table, columns, pks, fks, dialect, indexes?, context?)` | `(...): string` | `DbColumn` 행에서 엔티티 소스를 생성. 제너레이터와 같은 파이프라인을 거칩니다. `context.primaryKeysByTable`을 넘기면 기본 키가 아닌 컬럼을 참조하는 외래 키에 NOTE를 답니다 |
+| `build(table, columns, pks, fks, dialect, indexes?, context?)` | `(...): string` | `DbColumn` 행에서 엔티티 소스를 생성. 제너레이터와 같은 파이프라인을 거칩니다. `context.primaryKeysByTable`을 넘기면 대상의 기본 키 전체를 참조하지 않는 복합 외래 키에 NOTE를 답니다 |
 | `emit(model)` | `(model: EntityModel): string` | 이미 낮춘 모델을 이 빌더의 스타일로 출력 |
 | `tableNameToClassName(table)` | `(string): string` | snake_case 테이블 → PascalCase 클래스 |
 | `classNameToFileName(className)` | `(string): string` | PascalCase 클래스 → kebab-case 파일명 |

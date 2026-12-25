@@ -329,7 +329,7 @@ owner!: Owner;
 
 `type`을 생략하면 조인 컬럼은 참조 컬럼의 타입과 길이를 따릅니다. `type`을 `"varchar"`로 지정해도 길이는 참조 컬럼의 길이를 따릅니다.
 
-참조 컬럼이 `enum`이나 `array` 타입이면 조인 컬럼을 `@Column`으로도 선언해야 합니다. 이때 타입 옵션은 참조 컬럼과 똑같이 지정합니다. PostgreSQL의 `enum`이면 두 컬럼에 같은 `enumName`도 지정합니다.
+참조 컬럼이 `enum`이나 `array` 타입이면 조인 컬럼을 `@Column`으로도 선언해야 합니다. 이때 타입 옵션은 참조 컬럼과 똑같이 지정합니다. PostgreSQL의 `enum`이면 두 컬럼에 같은 `enumName`도 지정합니다. 조인 컬럼의 속성 이름은 컬럼 이름과 다르게 짓습니다. 예를 들어 조인 컬럼이 `owner_level`이면 속성은 `ownerLevel`로 선언합니다. 이름이 같으면 ORM이 컬럼 값을 그 속성에 넣지 않습니다.
 
 `referencedColumn`은 `@ManyToOne`에 적용됩니다. `@OneToOne`은 항상 대상의 기본 키를 참조합니다. 그래서 `@OneToOne`의 `referencedColumn`이 기본 키가 아닌 컬럼을 가리키면 `register()`가 그 관계를 `SCHEMA_ERROR`로 거부합니다. 이전 버전은 모든 경로에서 이 옵션을 무시했습니다. 기본 키가 아닌 컬럼으로 One-to-One 관계를 맺으려면 `referencedColumn`을 지정한 `@ManyToOne`을 선언합니다. 그리고 `@UniqueIndex`로 그 조인 컬럼에 고유 인덱스를 생성합니다.
 

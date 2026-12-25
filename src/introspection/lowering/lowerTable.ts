@@ -87,21 +87,41 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
     for (const column of fk.columns) relationColumns.add(column);
   }
   // A foreign key column that is also part of the primary key (closure and
-  // join tables) is declared as a primary column *and* as the relation.
-  const relationOnly = new Set([...relationColumns].filter((c) => !primaryKey.has(c)));
+  // join tables) is declared as a primary column *and* as the relation, and
+  // so is one that a relation cannot declare by itself.
+  const declared = new Set(
+    table.columns.filter((c) => primaryKey.has(c.name) || needsColumn(c, table, ctx)).map((c) => c.name),
+  );
+  const relationOnly = new Set([...relationColumns].filter((c) => !declared.has(c)));
+  const isBeside = ({ columns: [column, ...rest] }: ForeignKeyIR) =>
+    rest.length === 0 && declared.has(column) && !primaryKey.has(column);
+  const beside = new Set(relationFks.filter(isBeside).map((fk) => fk.columns[0]));
 
   // ── Property names ──────────────────────────────────────────────────────
   const namer = new PropertyNamer();
   const propertyOf = new Map<string, string>();
   table.columns.forEach((col, i) => {
     if (relationOnly.has(col.name)) return;
-    propertyOf.set(col.name, namer.claim(columnNameToPropertyName(col.name) || `column${i + 1}`));
+    const name = columnNameToPropertyName(col.name) || `column${i + 1}`;
+    // Beside a relation, the ORM reads a join column into the declared property
+    // only when the property is not spelled like the column.
+    propertyOf.set(col.name, namer.claim(beside.has(col.name) && name === col.name ? `${name}Key` : name));
   });
-  const relationNames = relationFks.map((fk) =>
-    fk.columns.length > 1
-      ? namer.claim(...compositeRelationNames(fk, ctx.naming.classNameOf(fk.referencedTable)))
-      : namer.claim(fkToPropertyName(fk.columns[0]), columnNameToPropertyName(fk.columns[0])),
-  );
+  const relationNames = new Map<ForeignKeyIR, string>();
+  const nameRelation = (fk: ForeignKeyIR, fallback: string[] = []) => {
+    const targetClass = ctx.naming.classNameOf(fk.referencedTable);
+    const names =
+      fk.columns.length > 1
+        ? compositeRelationNames(fk, targetClass)
+        : [fkToPropertyName(fk.columns[0]), columnNameToPropertyName(fk.columns[0]), ...fallback];
+    relationNames.set(fk, namer.claim(...names));
+  };
+  // The class name is a fallback for a column that holds the usual name itself.
+  // It may be the usual name of another relation, so these come last.
+  for (const fk of relationFks) if (!isBeside(fk)) nameRelation(fk);
+  for (const fk of relationFks) {
+    if (isBeside(fk)) nameRelation(fk, [classToPropertyName(ctx.naming.classNameOf(fk.referencedTable))]);
+  }
 
   // ── Indexes ─────────────────────────────────────────────────────────────
   const classIndexes: ModelIndex[] = [];
@@ -125,7 +145,7 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
     if (
       ctx.types.foreignKeysCreateIndexes &&
       !idx.unique &&
-      table.foreignKeys.some((fk) => sameList(fk.columns, idx.columns))
+      relationFks.some((fk) => sameList(fk.columns, idx.columns))
     ) {
       // The engine creates this index for the foreign key by itself.
       continue;
@@ -158,8 +178,8 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
     );
   }
   const referencedClasses = new Set<string>();
-  relationFks.forEach((fk, i) => {
-    const relation = lowerRelation(fk, relationNames[i], table, columnByName, ctx);
+  relationFks.forEach((fk) => {
+    const relation = lowerRelation(fk, relationNames.get(fk)!, table, columnByName, declared, ctx);
     if (!relation.selfReference) referencedClasses.add(relation.targetClass);
     fields.push(relation);
   });
@@ -172,6 +192,21 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
     referencedClasses: [...referencedClasses].sort(),
     notes,
   };
+}
+
+/**
+ * Whether a foreign key column has to be declared as a column besides the
+ * relation: a relation has no option for the values of an enum or the elements
+ * of an array, and `referencedColumn` takes a declared column only.
+ */
+function needsColumn(col: ColumnIR, table: TableIR, ctx: LoweringContext): boolean {
+  const { type } = ctx.oracle.choose(col.type, { tableName: table.name, columnName: col.name }).orm;
+  if (type === "enum" || type === "array") return true;
+  return [...(ctx.tables?.values() ?? [])].some((other) =>
+    other.foreignKeys.some(
+      (fk) => !fk.referencedSchema && fk.referencedTable === table.name && fk.referencedColumns.includes(col.name),
+    ),
+  );
 }
 
 /** Why a foreign key cannot be declared as a relation, or null when it can. */
@@ -218,6 +253,10 @@ function relationBlocker(
   return null;
 }
 
+function classToPropertyName(className: string): string {
+  return className.charAt(0).toLowerCase() + className.slice(1);
+}
+
 /**
  * Property names for a relation over several columns, best first: the words
  * its columns share (`order` for `order_region` and `order_no`), then the
@@ -231,7 +270,7 @@ function compositeRelationNames(fk: ForeignKeyIR, targetClass: string): string[]
   }
   return [
     columnNameToPropertyName(shared.join("_")),
-    targetClass.charAt(0).toLowerCase() + targetClass.slice(1),
+    classToPropertyName(targetClass),
   ];
 }
 
@@ -330,10 +369,11 @@ function lowerRelation(
   propertyName: string,
   table: TableIR,
   columnByName: ReadonlyMap<string, ColumnIR>,
+  declared: ReadonlySet<string>,
   ctx: LoweringContext,
 ): ModelRelationField {
   if (fk.columns.length > 1) {
-    return lowerCompositeRelation(fk, propertyName, table, columnByName, ctx);
+    return lowerCompositeRelation(fk, propertyName, table, columnByName, declared, ctx);
   }
   const columnName = fk.columns[0];
   const col = columnByName.get(columnName)!;
@@ -341,25 +381,20 @@ function lowerRelation(
   const choice = ctx.oracle.choose(col.type, at);
   const warnings: string[] = [];
 
-  const targetPks =
-    ctx.tables?.get(fk.referencedTable)?.primaryKey ??
-    ctx.primaryKeysByTable?.[fk.referencedTable];
   const referencedColumn = fk.referencedColumns[0];
-  if (targetPks && !(targetPks.length === 1 && targetPks[0] === referencedColumn)) {
+  const target = ctx.tables?.get(fk.referencedTable);
+  if (target && !isUnique(target, referencedColumn)) {
+    // MariaDB, and MySQL before 8.4, take any indexed column.
     warnings.push(
-      `Foreign key "${columnName}" references "${fk.referencedTable}"."${referencedColumn}", ` +
-        `which is not that table's primary key (${targetPks.join(", ") || "none"}). ` +
-        "Schema generation always builds the constraint against the primary key, " +
-        "so synchronizing this entity would create a different foreign key than " +
-        "the one in the database.",
+      `"${fk.referencedTable}"."${referencedColumn}" is not unique, so the relation ` +
+        "loads only one of the rows that share a value.",
     );
   }
 
-  // The join column is created from the relation column's type and the size of
-  // the referenced column — there is no option for the size. Only checkable
-  // when the referenced table was read too.
-  const target = ctx.tables?.get(fk.referencedTable);
-  if (target) {
+  // Unless a column declares it, the join column is created from the relation
+  // column's type and the size of the referenced column — there is no option
+  // for the size. Only checkable when the referenced table was read too.
+  if (target && !declared.has(columnName)) {
     const held = { options: targetColumnType(target, referencedColumn, ctx) };
     const isKey = target.primaryKey.includes(referencedColumn);
     const created = ctx.oracle.render(joinColumnShape(isKey ? held : undefined, held, choice.orm.type), at);
@@ -371,7 +406,7 @@ function lowerRelation(
       );
     }
   }
-  if (col.default && col.default.kind !== "null") {
+  if (!declared.has(columnName) && col.default && col.default.kind !== "null") {
     warnings.push(
       `DEFAULT ${col.rawDefault ?? describeDefault(col.default)} on "${columnName}" ` +
         "is not declared — a relation's join column has no default option.",
@@ -404,6 +439,7 @@ function lowerCompositeRelation(
   propertyName: string,
   table: TableIR,
   columnByName: ReadonlyMap<string, ColumnIR>,
+  declared: ReadonlySet<string>,
   ctx: LoweringContext,
 ): ModelRelationField {
   const warnings: string[] = [];
@@ -413,7 +449,7 @@ function lowerCompositeRelation(
     const at = { tableName: table.name, columnName };
     const choice = ctx.oracle.choose(col.type, at);
     const referencedColumn = fk.referencedColumns[i];
-    if (target) {
+    if (target && !declared.has(columnName)) {
       const targetLength = targetColumnType(target, referencedColumn, ctx)?.length;
       const created = ctx.oracle.render(
         { type: choice.orm.type, ...(targetLength !== undefined ? { length: targetLength } : {}) },
@@ -427,7 +463,7 @@ function lowerCompositeRelation(
         );
       }
     }
-    if (col.default && col.default.kind !== "null") {
+    if (!declared.has(columnName) && col.default && col.default.kind !== "null") {
       warnings.push(
         `DEFAULT ${col.rawDefault ?? describeDefault(col.default)} on "${columnName}" ` +
           "is not declared — a relation's join column has no default option.",
@@ -450,6 +486,21 @@ function lowerCompositeRelation(
   if (fk.onUpdate !== "NO ACTION") relation.onUpdate = fk.onUpdate;
   if (warnings.length > 0) relation.warnings = warnings;
   return relation;
+}
+
+/**
+ * Whether a column holds each value once: the whole primary key, or a unique
+ * index on it alone. One with `INCLUDE` lists more columns than its key.
+ */
+function isUnique(table: TableIR, column: string): boolean {
+  return (
+    sameList(table.primaryKey, [column]) ||
+    table.indexes.some(
+      (idx) =>
+        idx.unique &&
+        (sameList(idx.columns, [column]) || (idx.columns[0] === column && idx.unsupported.some((part) => part.startsWith("INCLUDE")))),
+    )
+  );
 }
 
 /** The type of a target column as the generated target entity declares it. */
