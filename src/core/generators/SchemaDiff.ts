@@ -832,6 +832,29 @@ function holdsEveryKey(
   return sameKind && keyLength !== null && length != null && Number(length) >= keyLength;
 }
 
+/**
+ * {@link holdsEveryKey} for the join column of a relation that references
+ * another column than the primary key. Earlier versions created it with the
+ * type of the key, so a wider one that works is not narrowed. A CHAR serves
+ * for a VARCHAR too: that is what a uuid key left on MySQL.
+ */
+function holdsReferenced(
+  dbCol: DbColumnInfo,
+  type: string,
+  length: number | null,
+  dialect: SchemaDialect,
+): boolean {
+  if (holdsEveryKey(dbCol, type, length, dialect)) return true;
+  const actual = dbCol.character_maximum_length;
+  // Without a length, PostgreSQL limits neither of these.
+  if (dialect === "postgres" && !actual && /^(TEXT|VARCHAR|CHARACTER VARYING)$/i.test(dbCol.data_type)) {
+    return type === "VARCHAR" || type === "CHAR";
+  }
+  if (!length || !actual || Number(actual) < length) return false;
+  if (dialect !== "sqlite") return type === "VARCHAR" && /^CHAR(ACTER)?$/i.test(dbCol.data_type);
+  return [type, dbCol.data_type].every((t) => sqliteStorageToken(stripTypeArguments(t)) === "TEXT");
+}
+
 /** The sequence in a PostgreSQL default `nextval('…'::regclass)`. */
 function serialSequence(columnDefault: string | null | undefined): {
   currentSequence?: string;
@@ -1120,9 +1143,17 @@ export class SchemaDiff {
       /** Lists what differs between a declared column and the database's. */
       const compareColumn = async (col: EntityColumnDef, dbCol: DbColumnInfo): Promise<void> => {
         const colName = col.name ?? "unknown";
-        const { declared, expectedLength, expectedPrecision, expectedScale } = declare(col);
-        const expectedType = declared.compare;
         const actualType = dbCol.data_type.toUpperCase();
+        const expected = declare(col);
+        if (
+          col.holdsOther &&
+          holdsReferenced(dbCol, expected.declared.compare, expected.expectedLength, dialect)
+        ) {
+          expected.declared = { ...expected.declared, ddl: actualType, compare: actualType };
+          expected.expectedLength = dbCol.character_maximum_length ?? null;
+        }
+        const { declared, expectedLength, expectedPrecision, expectedScale } = expected;
+        const expectedType = declared.compare;
 
         // Expected nullability mirrors the CREATE path exactly
         // (BaseColumnDefinitionBuilder: `option.nullable ? NULL : NOT NULL`),

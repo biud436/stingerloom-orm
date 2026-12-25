@@ -16,7 +16,11 @@ export const RELATION_COLUMN_TOKEN = Symbol.for("STG_RELATION_COLUMN");
 export type RelationColumnOption = {
   /** FK column name. Inferred as `{propertyName}Id` when omitted (logged as warn). */
   name?: string;
-  /** FK column type. Inferred from the target PK when omitted; ultimate fallback is "int". */
+  /**
+   * FK column type. When omitted, that of the column it references: the
+   * target PK or `referencedColumn`. The join column of an enum or array
+   * column needs a `@Column` of its own.
+   */
   type?: ColumnType;
   /** Nullable flag. Defaults to true. */
   nullable?: boolean;

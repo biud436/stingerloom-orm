@@ -427,7 +427,7 @@ identity 컬럼(`GENERATED … AS IDENTITY`)과 `serial` 컬럼은 데이터베�
 author!: Relation<User>;
 ```
 
-`@RelationColumn`에는 조인 컬럼 자신의 `type`과 `nullable`을 직접 적습니다. 대상 기본 키에서 추론하게 두지 않습니다. 그 추론은 컬럼을 기본적으로 nullable로 만들기 때문입니다. 그러면 원본 스키마의 `NOT NULL`이 아무 표시 없이 사라집니다. 조인 컬럼의 길이는 참조하는 기본 키의 길이를 따릅니다. 그래서 그 길이로 다시 생성한 컬럼이 데이터베이스의 선언과 다르면 관계에 NOTE를 답니다. 자기 길이를 가진 `varchar` 외래 키가 그 예입니다.
+`@RelationColumn`에는 조인 컬럼 자신의 `type`과 `nullable`을 직접 적습니다. 참조 컬럼에서 추론하게 두지 않습니다. 그 추론은 컬럼을 기본적으로 nullable로 만들기 때문입니다. 그러면 원본 스키마의 `NOT NULL`이 아무 표시 없이 사라집니다. 조인 컬럼의 길이는 참조 컬럼의 길이를 따릅니다. 그래서 그 길이로 다시 생성한 컬럼이 데이터베이스의 선언과 다르면 관계에 NOTE를 답니다. 자기 길이를 가진 `varchar` 외래 키가 그 예입니다.
 
 MySQL에서는 `RESTRICT`를 `NO ACTION`으로 읽습니다. InnoDB는 `RESTRICT`와 `NO ACTION`을 모두 즉시 검사하기 때문입니다. 게다가 MariaDB는 둘 다 지정하지 않은 키를 `RESTRICT`로 보고합니다.
 

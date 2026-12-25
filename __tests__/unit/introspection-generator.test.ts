@@ -1008,6 +1008,27 @@ describe("IntrospectionGenerator", () => {
       expect(results.every((r) => r.notes.length === 0)).toBe(true);
     });
 
+    it.each([
+      ["character varying(2)", "character varying(2)", []],
+      ["numeric(20,4)", "numeric(20,4)", []],
+      ["character varying(40)", "character varying(2)", ['"VARCHAR(2)"']],
+    ])("notes a foreign key %s to a unique %s only when it would be created otherwise", async (own, code, created) => {
+      const generator = new IntrospectionGenerator(
+        pgCatalog({
+          countries: { columns: [pgCol("id", "integer"), pgCol("code", code)], pk: ["id"] },
+          cities: {
+            columns: [pgCol("id", "integer"), pgCol("country_code", own)],
+            pk: ["id"],
+            fks: [pgFk("cities_country_fkey", "country_code", "countries", "code")],
+          },
+        }),
+        "postgres",
+      );
+      const city = (await generator.generate()).find((r) => r.tableName === "cities")!;
+      const noted = city.notes.map((note) => /join column is created as ("[^"]+")/.exec(note)?.[1]);
+      expect(noted.filter(Boolean)).toEqual(created);
+    });
+
     it("skips tables in excludeTables", async () => {
       const tables = blog();
       tables.__migrations = { columns: [pgCol("id", "integer")], pk: ["id"] };

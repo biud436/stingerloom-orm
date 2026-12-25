@@ -12,9 +12,8 @@ import {
   ComputedColumnMetadata,
 } from "../../decorators/ComputedColumn";
 import {
+  inferJoinColumnShape,
   inferRelatedColumn,
-  inferRelatedPkLength,
-  inferRelatedPkType,
 } from "./RelatedPkTypeResolver";
 import { InheritanceResolver } from "../InheritanceResolver";
 import { DefaultNamingStrategy } from "./NamingStrategy";
@@ -27,14 +26,16 @@ import {
 export interface EntityColumnDef {
   name: string;
   options: ColumnOption;
+  /** A join column that holds another column than the primary key of its target. */
+  holdsOther?: boolean;
 }
 
 /**
  * Collects the columns an entity declares, in DDL order.
  *
  * `@Column` metadata first, then the `@RelationColumn` FK shadows that have no
- * `@Column` of their own (their type and length are inferred from the related
- * entity's PK).
+ * `@Column` of their own (their type and size are inferred from the column of
+ * the related entity they hold).
  *
  * SchemaGenerator (migrate:generate CREATE TABLE) and SchemaDiff (runtime
  * synchronize) both read the entity through this one function — they used to
@@ -82,17 +83,11 @@ export function collectEntityColumns<T>(
     const fkName = rc.name ?? `${rc.propertyKey}Id`;
     if (existingNames.has(fkName)) continue; // @Column already declared it
 
-    // FK column type: explicit option → inferred target PK type → "int"
-    const fkType: ColumnType =
-      rc.type ?? inferRelatedPkType(entity, rc.propertyKey) ?? "int";
-
+    const { holdsOther, ...shape } = inferJoinColumnShape(entity, rc);
     result.push({
       name: fkName,
-      options: {
-        type: fkType,
-        length: inferRelatedPkLength(entity, rc.propertyKey),
-        nullable: rc.nullable ?? true,
-      } as ColumnOption,
+      options: { ...shape, nullable: rc.nullable ?? true } as ColumnOption,
+      holdsOther,
     });
   }
 
@@ -158,6 +153,7 @@ export function collectTableColumns<T>(
     ...extraColumns.map((col) => ({
       name: col.name,
       options: col.options as ColumnOption,
+      holdsOther: col.holdsOther,
     })),
   ];
 }

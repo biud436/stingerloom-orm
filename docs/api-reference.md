@@ -693,7 +693,7 @@ type CascadeOption = boolean | ("insert" | "update" | "delete" | "remove")[];
 
 interface RelationColumnOption {
   name?: string;              // FK column name (inferred as {propertyName}Id if omitted)
-  type?: ColumnType;          // FK column type (inferred from target PK if omitted)
+  type?: ColumnType;          // FK column type (that of the referenced column if omitted)
   nullable?: boolean;         // default: true
   referencedColumn?: string;  // Target reference column (defaults to PK)
 }

@@ -241,7 +241,7 @@ author!: User;
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `name` | `string` | `{propertyName}Id` | FK column name in the database |
-| `type` | `ColumnType` | target PK type | FK column type (e.g., `"int"`, `"bigint"`, `"uuid"`) |
+| `type` | `ColumnType` | type of the referenced column | FK column type (e.g., `"int"`, `"bigint"`, `"uuid"`) |
 | `nullable` | `boolean` | `true` | Whether the FK column allows NULL |
 | `referencedColumn` | `string` | target PK | The column to reference in the target entity (`@ManyToOne` only) |
 
@@ -322,6 +322,8 @@ owner!: Owner;
 `referencedColumn` / `references` may name the column or its property: for a property `isoCode` that a naming strategy stores as `iso_code`, either name works. A name that is neither is rejected at `register()` with a `SCHEMA_ERROR`.
 
 The join column then holds the value of that column everywhere, not only in the constraint: `save()` writes `owner.uuid` when given an `Owner` instance (a bare value is taken as the `uuid` itself), `relations: ["owner"]` and lazy loading find the owner by `uuid`, and the inverse `@OneToMany` (`owner.cats`, `withCount`, cascades) matches cats by it. The referenced column should be unique -- the databases require that for the constraint, and a to-one relation resolves to a single row. A cascading save of the `@OneToMany` side needs the parent's referenced value in the object being saved.
+
+Without a `type`, the join column takes the type and length of the referenced column. With `type: "varchar"`, it still takes the length from there. An `enum` or `array` column is the exception: declare its join column with `@Column` as well, with the same type options. For an `enum` on PostgreSQL, set the same `enumName` on both.
 
 `referencedColumn` applies to `@ManyToOne`. A `@OneToOne` always references the target's primary key, so `register()` rejects a `@OneToOne` whose `referencedColumn` names any other column with a `SCHEMA_ERROR`; earlier versions ignored the option on every path. For a one-to-one link through another column, declare a `@ManyToOne` with `referencedColumn` and add a `@UniqueIndex` over its join column.
 
