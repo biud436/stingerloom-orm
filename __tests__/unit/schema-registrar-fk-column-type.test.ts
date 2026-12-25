@@ -174,7 +174,7 @@ function o2oItem(parent: any, joinColumn: string, option: any = {}) {
 // #284 — M2O FK column type derivation
 // ──────────────────────────────────────────────
 
-describe("SchemaRegistrar.registerForeignKeys — M2O/O2O FK column type (#284)", () => {
+describe("SchemaRegistrar.registerJoinColumns — M2O/O2O FK column type (#284)", () => {
   it("auto-adds INT FK column when parent has INT PK (regression)", async () => {
     const { driver, calls } = makeDriver();
     const registrar = new SchemaRegistrar(
@@ -182,7 +182,7 @@ describe("SchemaRegistrar.registerForeignKeys — M2O/O2O FK column type (#284)"
       makeCtx(driver),
     );
 
-    await registrar.registerForeignKeys(IntChild, "int_child");
+    await registrar.registerJoinColumns(IntChild, "int_child");
 
     expect(calls.addColumn).toHaveLength(1);
     expect(calls.addColumn[0].col).toBe("parent_id");
@@ -196,7 +196,7 @@ describe("SchemaRegistrar.registerForeignKeys — M2O/O2O FK column type (#284)"
       makeCtx(driver),
     );
 
-    await registrar.registerForeignKeys(UuidChild, "uuid_child");
+    await registrar.registerJoinColumns(UuidChild, "uuid_child");
 
     expect(calls.addColumn).toHaveLength(1);
     expect(calls.addColumn[0].col).toBe("parent_id");
@@ -210,7 +210,7 @@ describe("SchemaRegistrar.registerForeignKeys — M2O/O2O FK column type (#284)"
       makeCtx(driver),
     );
 
-    await registrar.registerForeignKeys(VarcharChild, "varchar_child");
+    await registrar.registerJoinColumns(VarcharChild, "varchar_child");
 
     expect(calls.addColumn).toHaveLength(1);
     expect(calls.addColumn[0].col).toBe("parent_id");
@@ -224,7 +224,7 @@ describe("SchemaRegistrar.registerForeignKeys — M2O/O2O FK column type (#284)"
       makeCtx(driver),
     );
 
-    await registrar.registerForeignKeys(BigintChild, "bigint_child");
+    await registrar.registerJoinColumns(BigintChild, "bigint_child");
 
     expect(calls.addColumn).toHaveLength(1);
     expect(calls.addColumn[0].col).toBe("parent_id");
@@ -239,7 +239,7 @@ describe("SchemaRegistrar.registerForeignKeys — M2O/O2O FK column type (#284)"
       makeCtx(driver),
     );
 
-    await registrar.registerForeignKeys(UuidChild, "uuid_child");
+    await registrar.registerJoinColumns(UuidChild, "uuid_child");
 
     expect(calls.addColumn).toHaveLength(0);
   });
@@ -255,7 +255,7 @@ describe("SchemaRegistrar.registerForeignKeys — M2O/O2O FK column type (#284)"
       makeCtx(driver),
     );
 
-    await registrar.registerForeignKeys(O2OChild, "o2o_child");
+    await registrar.registerJoinColumns(O2OChild, "o2o_child");
 
     expect(calls.addColumn).toHaveLength(1);
     expect(calls.addColumn[0].col).toBe("profile_id");
@@ -269,7 +269,7 @@ describe("SchemaRegistrar.registerForeignKeys — M2O/O2O FK column type (#284)"
       makeCtx(driver),
     );
 
-    await registrar.registerForeignKeys(O2OChild, "o2o_child");
+    await registrar.registerJoinColumns(O2OChild, "o2o_child");
 
     expect(calls.addColumn).toHaveLength(1);
     expect(calls.addColumn[0].type).toBe("INT NULL");
@@ -295,6 +295,7 @@ describe("SchemaRegistrar.registerForeignKeys — createForeignKeyConstraints: f
       makeCtx(driver),
     );
 
+    await registrar.registerJoinColumns(IntChild, "int_child");
     await registrar.registerForeignKeys(IntChild, "int_child");
 
     expect(calls.addForeignKey).toHaveLength(0);
@@ -312,6 +313,7 @@ describe("SchemaRegistrar.registerForeignKeys — createForeignKeyConstraints: f
       makeCtx(driver),
     );
 
+    await registrar.registerJoinColumns(O2OChild, "o2o_child");
     await registrar.registerForeignKeys(O2OChild, "o2o_child");
 
     expect(calls.addForeignKey).toHaveLength(0);

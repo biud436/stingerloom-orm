@@ -671,7 +671,7 @@ export class SchemaRegistrar {
               );
               let inlineFks: CreateTableForeignKey[] | undefined;
               // Join columns are always part of CREATE TABLE. Adding them
-              // afterwards with ALTER (the FK pass below) can only ever emit
+              // afterwards with ALTER (registerJoinColumns()) can only ever emit
               // a nullable column, so a `@RelationColumn({ nullable: false })`
               // silently became NULL-able on every dialect that supports
               // ALTER ADD FOREIGN KEY.
@@ -733,8 +733,34 @@ export class SchemaRegistrar {
       }
     }
 
-    // Pass 2: after every table is created, register FKs, indexes, and unique indexes.
+    // Pass 2: after every table is created, register the indexes, then the FKs.
+    // A FK may reference a column that only a unique index makes a key, on its
+    // own table or on one that comes later.
     if (synchronize && !isDryRun) {
+      for (const { TargetEntity, tableName } of entityList) {
+        await this.registerJoinColumns(TargetEntity, tableName);
+      }
+
+      // The indexes of SINGLE_TABLE children go on the root's table, which
+      // pass 1 created (or pass 1.5 extended with the children's columns).
+      // An index a child inherits from the root resolves to the same name
+      // and is skipped as already present.
+      for (const { TargetEntity, tableName } of [...entityList, ...stiChildren]) {
+        await this.registerIndex(TargetEntity, tableName);
+
+        // Create composite unique indexes.
+        await this.registerUniqueIndexes(TargetEntity, tableName);
+
+        // Create class-level composite indexes (@Index([...])).
+        await this.registerCompositeIndexes(TargetEntity, tableName);
+
+        // Create FULLTEXT (MySQL) / GIN+to_tsvector (PostgreSQL) indexes.
+        await this.registerFullTextIndexes(TargetEntity, tableName);
+
+        // Create JSON path indexes (PostgreSQL).
+        await this.registerJsonIndexes(TargetEntity, tableName);
+      }
+
       for (const { TargetEntity, tableName, metadata } of entityList) {
         // Create foreign keys.
         await this.registerForeignKeys(TargetEntity, tableName);
@@ -795,33 +821,6 @@ export class SchemaRegistrar {
             }
           }
         }
-
-        // Create indexes.
-        await this.registerIndex(TargetEntity, tableName);
-
-        // Create composite unique indexes.
-        await this.registerUniqueIndexes(TargetEntity, tableName);
-
-        // Create class-level composite indexes (@Index([...])).
-        await this.registerCompositeIndexes(TargetEntity, tableName);
-
-        // Create FULLTEXT (MySQL) / GIN+to_tsvector (PostgreSQL) indexes.
-        await this.registerFullTextIndexes(TargetEntity, tableName);
-
-        // Create JSON path indexes (PostgreSQL).
-        await this.registerJsonIndexes(TargetEntity, tableName);
-      }
-
-      // SINGLE_TABLE children: their indexes go on the root's table, which
-      // pass 1 created (or pass 1.5 extended with the children's columns).
-      // An index a child inherits from the root resolves to the same name
-      // and is skipped as already present.
-      for (const { TargetEntity, tableName } of stiChildren) {
-        await this.registerIndex(TargetEntity, tableName);
-        await this.registerUniqueIndexes(TargetEntity, tableName);
-        await this.registerCompositeIndexes(TargetEntity, tableName);
-        await this.registerFullTextIndexes(TargetEntity, tableName);
-        await this.registerJsonIndexes(TargetEntity, tableName);
       }
 
       // Pass 3: create ManyToMany join tables and their FKs.
@@ -2315,14 +2314,52 @@ export class SchemaRegistrar {
   }
 
   /**
+   * Adds the join columns the table still lacks, for the indexes and foreign
+   * keys that name them: safe mode does not rename a column, and the diff
+   * lists a renamed one as nothing to add. Each has the type of the column it
+   * references (#284).
+   */
+  async registerJoinColumns(TargetEntity: ClazzType<any>, tableName: string) {
+    const driver = this.driverForEntity(TargetEntity);
+    if (!driver) return;
+    const { manyToOnes, oneToOnes } = this.tableRelations(TargetEntity);
+    const relations = [
+      ...manyToOnes.map(({ relation }) => ({
+        relation,
+        target: relation.getMappingEntity(),
+        references: relation.references,
+      })),
+      ...oneToOnes.map(({ relation }) => ({
+        relation,
+        target: relation.getRelatedEntity(),
+        references: undefined,
+      })),
+    ];
+    for (const { relation, target, references } of relations) {
+      const { joinColumn, option } = relation;
+      if (!joinColumn || option?.createForeignKeyConstraints === false) continue;
+      // registerForeignKeys() reports a relation without a target.
+      const columns = target && getScannerInstance(EntityScanner).scan(target)?.columns;
+      if (!columns) continue;
+      const held = isCompositeJoin(relation)
+        ? (joinColumnPairsIn(relationJoinColumns(relation), columns) ?? [])
+        : [{ joinColumn, referenced: joinColumnSource(columns, references) }];
+      for (const { joinColumn: name, referenced } of held) {
+        if (await driver.hasColumn(tableName, name)) continue;
+        await driver.addColumn(tableName, name, this.columnSqlType(referenced) + " NULL");
+      }
+    }
+  }
+
+  /**
    * Collects the FK definitions that `registerForeignKeys()` would create via
    * ALTER TABLE, in a form that can be embedded inline into CREATE TABLE for
    * dialects without ALTER ADD FOREIGN KEY support (SQLite).
    *
    * Also returns join columns that are not declared as entity columns
-   * (`extraColumns`) so they can be created together with the table — the
-   * ALTER-based pass adds them afterwards, which SQLite supports, but the FK
-   * clause referencing them must exist at CREATE time.
+   * (`extraColumns`) so they can be created together with the table:
+   * `registerJoinColumns()` could add them afterwards, also on SQLite, but the
+   * FK clause referencing them must exist at CREATE time.
    *
    * Relations with a missing joinColumn are skipped here without error;
    * `registerForeignKeys()` still runs afterwards and raises the proper
@@ -2402,18 +2439,6 @@ export class SchemaRegistrar {
         const mappingTableName =
           mappingTableMetadata.name || this.ctx.getNameStrategy(mappingEntity);
 
-        // Add the joinColumn first if the column is missing from the table.
-        // Derive the FK column type from the column it references so
-        // UUID/varchar/bigint keys aren't silently coerced to INT (#284).
-        if (driver) {
-          const columnExists = await driver.hasColumn(tableName, joinColumn);
-          if (!columnExists) {
-            const held = joinColumnSource(mappingTableMetadata.columns, manyToOneItem.references);
-            const fkColumnType = this.columnSqlType(held) + " NULL";
-            await driver.addColumn(tableName, joinColumn, fkColumnType);
-          }
-        }
-
         // Dialects without ALTER ADD FOREIGN KEY (SQLite) get their FKs
         // embedded inline at CREATE TABLE time — skip the ALTER-based pass.
         if (!canAlterFk) continue;
@@ -2489,17 +2514,6 @@ export class SchemaRegistrar {
         throw new PrimaryKeyNotFoundError(RelatedEntity.name);
       }
 
-      // Add the joinColumn first if the column is missing from the table.
-      // Derive the FK column type from the referenced entity's PK type so
-      // UUID/varchar/bigint PKs aren't silently coerced to INT (#284).
-      if (driver) {
-        const columnExists = await driver.hasColumn(tableName, joinColumn);
-        if (!columnExists) {
-          const fkColumnType = this.resolvePkColumnType(RelatedEntity) + " NULL";
-          await driver.addColumn(tableName, joinColumn, fkColumnType);
-        }
-      }
-
       // Same as the ManyToOne path: inline-FK dialects skip the ALTER pass.
       if (!canAlterFk) continue;
 
@@ -2534,10 +2548,9 @@ export class SchemaRegistrar {
   }
 
   /**
-   * The foreign key of a relation whose key spans several columns: adds
-   * the columns the table lacks, each typed after the target column it
-   * holds, then one constraint over all of them. On a dialect that declares
-   * foreign keys in CREATE TABLE (SQLite) only the columns are added here.
+   * The foreign key of a relation whose key spans several columns: one
+   * constraint over all of them. A dialect that declares foreign keys in
+   * CREATE TABLE (SQLite) has it already.
    */
   private async registerCompositeForeignKey(
     driver: ISqlDriver | undefined,
@@ -2553,11 +2566,6 @@ export class SchemaRegistrar {
     const pairs = joinColumnPairsIn(relationJoinColumns(rel), relatedMetadata.columns);
     if (!pairs || !driver) return;
 
-    for (const pair of pairs) {
-      if (!(await driver.hasColumn(tableName, pair.joinColumn))) {
-        await driver.addColumn(tableName, pair.joinColumn, this.columnSqlType(pair.referenced) + " NULL");
-      }
-    }
     if (!canAlterFk) return;
 
     const relatedTableName = relatedMetadata.name || this.ctx.getNameStrategy(RelatedEntity);

@@ -127,7 +127,7 @@ src/
 │                                                                     │
 │  registerEntities()                                                 │
 │    Pass 1: createTable() — generate table DDL                       │
-│    Pass 2: registerForeignKeys/Index — add FK/indexes               │
+│    Pass 2: registerIndex/ForeignKeys — add indexes, then FKs        │
 │    Pass 3: ManyToMany join table creation                           │
 └─────────────────────────────────────────────────────────────────────┘
                             │
