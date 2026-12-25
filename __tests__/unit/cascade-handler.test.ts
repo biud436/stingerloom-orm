@@ -528,9 +528,11 @@ describe("CascadeHandler.cascadeSaveManyToOne()", () => {
     await handler.cascadeSaveManyToOne(Child, childItem);
 
     expect(ctx.save).toHaveBeenCalledTimes(1);
-    expect(ctx.save).toHaveBeenCalledWith(Parent, { name: "my-parent" });
+    expect(ctx.save).toHaveBeenCalledWith(Parent, childItem.parent);
     // FK should be set from saved parent's PK
     expect(childItem.parentId).toBe(42);
+    // The child's INSERT reads the key from the parent object
+    expect(childItem.parent).toEqual({ id: 42, name: "my-parent" });
   });
 
   it("should skip when relation value is not an object", async () => {

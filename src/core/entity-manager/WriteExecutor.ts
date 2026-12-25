@@ -234,6 +234,8 @@ interface SaveOperation<T> {
   hasAutoIncrementPk: boolean;
   /** The PK value present on `item` at entry (undefined on generated INSERTs). */
   primaryKeyValue: unknown;
+  /** INSERT: the key columns that are a relation's join column, with the key it gave. */
+  relatedKey: Map<ColumnMetadata, unknown>;
   buildPkWhere: (pkValues?: DriverRow) => Sql[];
   buildPkFindWhere: (pkValues?: DriverRow) => WhereClause<T>;
 }
@@ -353,6 +355,9 @@ export class WriteExecutor {
   private readonly upsertSubtypeWarnedEntities = new Set<Function>();
   /** Entity classes already warned that MySQL / MariaDB check every unique key. */
   private readonly conflictTargetWarnedEntities = new Set<Function>();
+
+  /** The entities {@link warnUnreportedKey} has warned about. */
+  private readonly warnedUnreportedKeys = new WeakSet<ClazzType<any>>();
 
   constructor(private readonly ctx: EntityManagerInternals) {
     this.dmlSqlBuilder = new DmlSqlBuilder(ctx);
@@ -878,6 +883,7 @@ export class WriteExecutor {
       pk,
       hasAutoIncrementPk,
       primaryKeyValue,
+      relatedKey: new Map(),
       buildPkWhere,
       buildPkFindWhere,
     };
@@ -1051,6 +1057,8 @@ export class WriteExecutor {
 
         const fkValue = this.resolveFkValue(rel, itemFields, part);
         if (fkValue === undefined) continue;
+        const keyColumn = op.pkColumns.find((col) => col.name === joinColumn);
+        if (keyColumn && fkValue !== null) op.relatedKey.set(keyColumn, fkValue);
 
         // A column another relation's key also holds is appended once.
         const appendedAt = plan.appended.indexOf(joinColumn);
@@ -1167,19 +1175,8 @@ export class WriteExecutor {
     if (parentRow) {
       for (const col of pkColumns) storedKey.set(col, parentRow[col.name]);
     } else {
-      const unset = pkColumns.filter(isUnset);
-      const declared = pkColumns.find((col) => col.options?.autoIncrement);
-      if (this.ctx.isSqlite()) {
-        if (declared) {
-          storedKey.set(declared, Number(sqliteRunResult(parentResult)?.lastInsertRowid));
-        }
-      } else {
-        // MySQL gives 0 when it generated nothing. A column can be
-        // AUTO_INCREMENT without the entity declaring it.
-        const insertId = okPacket(parentResult)?.insertId;
-        const generated = declared ?? (unset.length === 1 ? unset[0] : undefined);
-        if (generated && Number(insertId ?? 0) !== 0) storedKey.set(generated, insertId);
-      }
+      const generated = this.generatedKey(op, pkColumns.filter(isUnset), parentResult);
+      if (generated) storedKey.set(generated.column, generated.value);
     }
 
     // 2. INSERT into the child table (reusing the same PK)
@@ -1211,14 +1208,16 @@ export class WriteExecutor {
 
     // Read the row back by the key it was stored with: the server may have
     // rounded the one the item states.
-    const pkVal = storedKey.get(pk) ?? itemFields[this.ctx.propKey(pk)];
+    const pkVal = storedKey.get(pk) ?? this.insertedKeyValue(op, pk);
     const where: Record<string, unknown> = {};
     for (const col of pkColumns) {
       const prop = this.ctx.propKey(col);
       const stored = this.entityKey(entity, col, storedKey.get(col));
-      where[prop] = stored ?? itemFields[prop];
+      where[prop] = stored ?? this.insertedKeyValue(op, col);
       // The rows it cascades to may refer to it through another relation too.
-      if (stored != null && !this.statesKey(op, col)) itemFields[prop] = stored;
+      if (stored != null && !this.statesKey(op, col) && itemFields[prop] !== stored) {
+        itemFields[prop] = stored;
+      }
     }
     const result = await this.ctx.findOneInternal(
       entity,
@@ -1226,7 +1225,7 @@ export class WriteExecutor {
       session,
     );
 
-    await this.completeInsert(op, pkVal);
+    await this.completeInsert(op, pkVal, storedKey.has(pk));
     return { result: result as T };
   }
 
@@ -1252,10 +1251,15 @@ export class WriteExecutor {
    * `storedKey` is what the driver gave, or the key the item states. The
    * cascade takes the key as the item holds it, except under a transformer:
    * a foreign key column need not have the same one.
+   *
+   * `reported` says whether the server gave `storedKey`. A relation's key it
+   * did not give stays off the item: saved again for another relation, the
+   * item would move its row instead of adding one.
    */
   private async completeInsert<T>(
     op: SaveOperation<T>,
     storedKey: unknown,
+    reported = true,
   ): Promise<void> {
     const { entity, item, session, pk } = op;
     const pkProp = this.ctx.propKey(pk);
@@ -1264,16 +1268,17 @@ export class WriteExecutor {
       : this.entityKey(entity, pk, storedKey);
     const cascadeId = hasCustomRead(pk) ? storedKey : key;
     await this.cascadeHandler.cascadeSaveOneToMany(entity, item, cascadeId, session);
-    this.assignGeneratedPk(item, pkProp, key);
+    if (reported || !op.relatedKey.has(pk)) this.assignGeneratedPk(item, pkProp, key);
     await this.emitAfterInsertEvents(op);
   }
 
   /**
    * Resolves the saved entity after the generic single-table INSERT, per
-   * driver capability: MySQL-family insertId look-up, RETURNING-row
-   * deserialization (PostgreSQL / MariaDB 10.5+), SQLite lastInsertRowid
-   * look-up, and a raw-result fallback for anything else. Each branch also
-   * completes the insert (cascade + PK write-back + afterInsert sequence).
+   * driver capability: RETURNING-row deserialization (PostgreSQL / MariaDB
+   * 10.5+), a look-up by the inserted key on MySQL and SQLite without it (see
+   * {@link readInsertedByKey}), and a raw-result fallback for anything else. Each
+   * branch also completes the insert (cascade + PK write-back + afterInsert
+   * sequence).
    */
   private async resolveInsertResult<T>(
     op: SaveOperation<T>,
@@ -1284,8 +1289,6 @@ export class WriteExecutor {
       entity,
       session,
       pk,
-      hasAutoIncrementPk,
-      primaryKeyValue,
       buildPkFindWhere,
     } = op;
 
@@ -1297,20 +1300,7 @@ export class WriteExecutor {
       useReturning && this.ctx.isMySqlFamily() && returnedRows.length > 0;
 
     if (this.ctx.isMySqlFamily() && !mariaDbReturned) {
-      const findWhere = hasAutoIncrementPk
-        ? whereByProps<T>({
-            [this.ctx.propKey(pk)]: okPacket(queryResult)?.insertId,
-          })
-        : buildPkFindWhere();
-      const result = await this.ctx.findOneInternal(entity, {
-        where: findWhere,
-      }, session);
-
-      const cascadeId = hasAutoIncrementPk
-        ? okPacket(queryResult)?.insertId
-        : primaryKeyValue;
-      await this.completeInsert(op, cascadeId);
-      return result as T;
+      return this.readInsertedByKey(op, queryResult);
     }
 
     // Drivers that support RETURNING *: deserialize directly from the returned row (when there are no eager relations)
@@ -1336,27 +1326,119 @@ export class WriteExecutor {
       return result as T;
     }
 
-    // SQLite: look up the inserted entity via lastInsertRowid
+    // SQLite without RETURNING: look up the inserted entity by its key
     if (this.ctx.isSqlite()) {
-      const runResult = sqliteRunResult(queryResult);
-      const findWhere = hasAutoIncrementPk
-        ? whereByProps<T>({
-            [this.ctx.propKey(pk)]: Number(runResult?.lastInsertRowid),
-          })
-        : buildPkFindWhere();
-      const result = await this.ctx.findOneInternal(entity, {
-        where: findWhere,
-      }, session);
-
-      const cascadeId = hasAutoIncrementPk
-        ? Number(runResult?.lastInsertRowid)
-        : primaryKeyValue;
-      await this.completeInsert(op, cascadeId);
-      return result as T;
+      return this.readInsertedByKey(op, queryResult);
     }
 
     await this.emitAfterInsertEvents(op);
     return queryResult as unknown as T;
+  }
+
+  /**
+   * The key column the server generated in an INSERT without RETURNING, and
+   * the value it reports: the auto-increment column, or the one key column
+   * the statement gave no value. MySQL also reports a column that is
+   * AUTO_INCREMENT without the entity declaring it, so an integer column
+   * counts, unless the entity declares that another one takes the value. It
+   * reports 0 when it generated nothing. SQLite reports a rowid for every row.
+   */
+  private generatedKey<T>(
+    op: SaveOperation<T>,
+    unset: ColumnMetadata[],
+    result: DriverExecResult,
+  ): { column: ColumnMetadata; value: unknown } | undefined {
+    const declared = op.pkColumns.find((col) => col.options?.autoIncrement);
+    if (this.ctx.isSqlite()) {
+      return declared && { column: declared, value: Number(sqliteRunResult(result)?.lastInsertRowid) };
+    }
+    const [only, ...others] = unset;
+    const undeclared =
+      only &&
+      others.length === 0 &&
+      /^((tiny|small|medium|big)?int(eger)?\b|number$)/i.test(String(only.options?.type)) &&
+      !op.metadata.columns.some((col) => col.options?.autoIncrement)
+        ? only
+        : undefined;
+    const column = declared ?? undeclared;
+    const value = okPacket(result)?.insertId;
+    return column && Number(value ?? 0) !== 0 ? { column, value } : undefined;
+  }
+
+  /**
+   * Completes an INSERT without RETURNING and reads its row back: by the
+   * generated key column, which identifies the row alone, else by the key the
+   * item or its relations state. A column of that key without a value is one
+   * only the database knows (a DEFAULT). The rest of the key can still match
+   * one row, which is the new one. Otherwise the caller gets the values it
+   * saved, and a warning once per entity.
+   */
+  private async readInsertedByKey<T>(
+    op: SaveOperation<T>,
+    result: DriverExecResult,
+  ): Promise<T> {
+    const { entity, metadata, session, itemFields, pkColumns, pk } = op;
+    const unset = pkColumns.filter((col) => this.insertedKeyValue(op, col) == null);
+    const generated = this.generatedKey(op, unset, result);
+    const key: Record<string, unknown> = {};
+    if (generated) {
+      key[this.ctx.propKey(generated.column)] = generated.value;
+    } else {
+      for (const col of pkColumns) {
+        if (!unset.includes(col)) key[this.ctx.propKey(col)] = this.insertedKeyValue(op, col);
+      }
+    }
+    let saved: T | undefined;
+    if (generated || unset.length === 0) {
+      saved = (await this.ctx.findOneInternal(
+        entity,
+        { where: whereByProps<T>(key) },
+        session,
+      )) as T;
+    } else {
+      if (unset.length < pkColumns.length) {
+        const found = await this.ctx.findInternal(
+          entity,
+          { where: whereByProps<T>(key), take: 2, withDeleted: true },
+          session,
+        );
+        const [only, another] = Array.isArray(found) ? found : [found];
+        if (only && !another) saved = only as T;
+      }
+      if (!saved) {
+        this.warnUnreportedKey(entity, unset.map((col) => this.ctx.propKey(col)));
+        const values: Record<string, unknown> = Object.create(entity.prototype);
+        for (const col of metadata.columns) {
+          const prop = this.ctx.propKey(col);
+          const value = key[prop] ?? itemFields[prop];
+          if (value !== undefined) values[prop] = value;
+        }
+        saved = values as T;
+      }
+    }
+    await this.completeInsert(
+      op,
+      generated?.column === pk
+        ? generated.value
+        : this.insertedKeyValue(op, pk) ?? fieldsOf(saved)[this.ctx.propKey(pk)],
+      generated?.column === pk,
+    );
+    return saved;
+  }
+
+  /** The value an INSERT stores in a key column: its relation's key, else what the item states. */
+  private insertedKeyValue<T>(op: SaveOperation<T>, col: ColumnMetadata): unknown {
+    return op.relatedKey.get(col) ?? op.itemFields[this.ctx.propKey(col)];
+  }
+
+  private warnUnreportedKey(entity: ClazzType<any>, props: string[]): void {
+    if (this.warnedUnreportedKeys.has(entity)) return;
+    this.warnedUnreportedKeys.add(entity);
+    this.ctx.getLogger().warn(
+      `save(${entity.name}) stored a row whose ${props.join(", ")} the database chose, and this server does not report it. ` +
+        `The returned entity has the values you saved, without ${props.join(", ")}. ` +
+        `Set ${props.join(", ")} before saving to get the stored row.`,
+    );
   }
 
   /**
@@ -4868,11 +4950,17 @@ export class WriteExecutor {
   /**
    * Whether the inserted item holds its key already. An auto-increment key
    * on an INSERT is unset or `0`, which MySQL replaces with a new one, and
-   * a raw `sql` fragment only names the key.
+   * a raw `sql` fragment only names the key. A relation's key goes over the
+   * one the item states.
    */
   private statesKey<T>(op: SaveOperation<T>, col: ColumnMetadata = op.pk): boolean {
     const value = op.itemFields[this.ctx.propKey(col)];
-    return !col.options?.autoIncrement && value != null && !isSqlFragment(value);
+    return (
+      !col.options?.autoIncrement &&
+      !op.relatedKey.has(col) &&
+      value != null &&
+      !isSqlFragment(value)
+    );
   }
 
   /** A key the driver gave, as an entity holds it. */

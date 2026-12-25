@@ -195,7 +195,7 @@ VALUES (?, ?)
 -- Then: SELECT * FROM `user` WHERE `id` = LAST_INSERT_ID()
 ```
 
-PostgreSQL은 `RETURNING *`을 지원합니다. 그래서 라운드 트립(round trip) 한 번으로 생성된 `id`를 포함한 전체 행을 받습니다. MySQL은 이를 지원하지 않으므로 ORM이 `SELECT`를 추가로 실행합니다.
+PostgreSQL은 `RETURNING *`을 지원합니다. 그래서 라운드 트립(round trip) 한 번으로 생성된 `id`를 포함한 전체 행을 받습니다. MySQL은 이를 지원하지 않으므로 ORM이 기본 키로 새 행을 조회하는 `SELECT`를 추가로 실행합니다. 다만 `DEFAULT (UUID())`처럼 컬럼의 `DEFAULT`로 기본 키를 생성하면 MySQL은 그 값을 알려 주지 않습니다. 이때 `save()`는 저장한 값을 기본 키 없이 반환하고 경고를 남깁니다. ORM이 기본 키를 생성하게 하려면 `@PrimaryGeneratedColumn("uuid")`를 사용하세요.
 
 ### UPDATE 예시
 

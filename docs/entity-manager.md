@@ -195,7 +195,7 @@ VALUES (?, ?)
 -- Then: SELECT * FROM `user` WHERE `id` = LAST_INSERT_ID()
 ```
 
-Notice the difference: PostgreSQL supports `RETURNING *`, which gives back the full row (including the generated `id`) in a single round-trip. MySQL does not, so the ORM runs a follow-up `SELECT` to fetch the newly created row.
+Notice the difference: PostgreSQL supports `RETURNING *`, which gives back the full row (including the generated `id`) in a single round-trip. MySQL does not, so the ORM runs a follow-up `SELECT` by the primary key to fetch the newly created row. When a column `DEFAULT` gives the primary key, such as `DEFAULT (UUID())`, MySQL does not report it. `save()` then returns the values you saved, without the key, and logs a warning. Use `@PrimaryGeneratedColumn("uuid")` to have the ORM generate the key instead.
 
 ### UPDATE example
 

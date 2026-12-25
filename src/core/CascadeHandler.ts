@@ -290,7 +290,9 @@ export class CascadeHandler {
   /**
    * The value the children of a OneToMany write in their join column: the
    * saved parent's primary key, or — when the owning ManyToOne names another
-   * column (`references`) — the parent's value of that column.
+   * column (`references`) — the parent's value of that column. A key that
+   * only the database knows is refused: the children would be stored without
+   * their parent.
    */
   private referencedParentValue(
     entity: ClazzType<any>,
@@ -300,9 +302,11 @@ export class CascadeHandler {
     savedParentId: unknown,
   ): unknown {
     const key = this.resolver.resolveReferencedColumn(references, entity);
-    if (!key || key.options?.primary) return savedParentId;
+    if (!key) return savedParentId;
     const property = key.propertyKey ?? key.name;
-    const value = (item as Record<string, unknown>)[property];
+    const value = key.options?.primary
+      ? savedParentId
+      : (item as Record<string, unknown>)[property];
     if (value === undefined || value === null) {
       throw new OrmError(
         OrmErrorCode.INVALID_QUERY,
@@ -469,7 +473,8 @@ export class CascadeHandler {
           shadowKey: `${owner.propertyKey}Id`,
           fkPropertyKey: owner.option?.fkProperty,
         };
-        assignKey = () => assignFkValue(counterpart, fkKeys, savedParentId);
+        const parentKey = this.referencedParentValue(entity, item, rel, undefined, savedParentId);
+        assignKey = () => assignFkValue(counterpart, fkKeys, parentKey);
       }
       await restoreOnRollback(this.sessionOf(session), [counterpart], async () => {
         assignKey();
@@ -513,6 +518,7 @@ export class CascadeHandler {
         ?.columns.find((col: ColumnMetadata) => col.options?.primary);
       if (!relatedPk) continue;
       const key = relatedPk.propertyKey ?? relatedPk.name;
+      const parentKey = this.referencedParentValue(entity, item, rel, undefined, savedParentId);
 
       for (const row of rows) {
         if (row !== null && typeof row === "object") {
@@ -526,6 +532,7 @@ export class CascadeHandler {
               if (row[key] === undefined || row[key] === null) {
                 row[key] = (saved as any)[key];
               }
+              this.assertSavedKey(entity, rel.propertyKey, RelatedEntity, relatedPk, row[key]);
             });
           }
         }
@@ -534,7 +541,7 @@ export class CascadeHandler {
         if (relatedId === undefined || relatedId === null) continue;
         await this.ctx.linkManyToMany(
           entity,
-          savedParentId,
+          parentKey,
           rel.propertyKey,
           relatedId,
           this.sessionOf(session),
@@ -587,7 +594,7 @@ export class CascadeHandler {
         continue;
 
       const RelatedEntity = rel.getMappingEntity() as ClazzType<any>;
-      const saved = await this.ctx.save(RelatedEntity, relatedValue);
+      const saved = await this.saveReferenced(RelatedEntity, relatedValue);
 
       // Assign the saved parent's key — the column the join column
       // references — to the FK column.
@@ -608,7 +615,11 @@ export class CascadeHandler {
       }
       const relatedPk = this.resolver.resolveReferencedColumn(rel.references, RelatedEntity);
       if (relatedPk && rel.joinColumn) {
-        (item as any)[rel.joinColumn] = (saved as any)[relatedPk.propertyKey ?? relatedPk.name];
+        const property = relatedPk.propertyKey ?? relatedPk.name;
+        if (relatedPk.options?.primary) {
+          this.assertSavedKey(entity, rel.columnName, RelatedEntity, relatedPk, relatedValue[property]);
+        }
+        (item as any)[rel.joinColumn] = (saved as any)[property];
       }
     }
 
@@ -626,19 +637,56 @@ export class CascadeHandler {
       if (CascadeHandler.isAncestor(target)) continue;
 
       const RelatedEntity = rel.getRelatedEntity() as ClazzType<any>;
-      await restoreOnRollback(this.sessionOf(), [target], async () => {
-        const saved = await this.ctx.save(RelatedEntity, target);
-        const relatedKeys = (this.resolver.resolveEntityMetadata(RelatedEntity)?.columns ?? []).filter(
-          (col: any) => col.options?.primary,
-        );
-        for (const relatedPk of relatedKeys) {
-          const key = relatedPk.propertyKey ?? relatedPk.name;
-          if (target[key] === undefined || target[key] === null) {
-            target[key] = (saved as any)[key];
-          }
-        }
-      });
+      await this.saveReferenced(RelatedEntity, target);
+      for (const relatedPk of this.keyColumnsOf(RelatedEntity)) {
+        const key = target[relatedPk.propertyKey ?? relatedPk.name];
+        this.assertSavedKey(entity, rel.propertyKey, RelatedEntity, relatedPk, key);
+      }
     }
+  }
+
+  private keyColumnsOf(entity: ClazzType<any>): ColumnMetadata[] {
+    const columns: ColumnMetadata[] = this.resolver.resolveEntityMetadata(entity)?.columns ?? [];
+    return columns.filter((col) => col.options?.primary);
+  }
+
+  /**
+   * Saves a row that the row being saved references, and completes the key on
+   * `target`, where the referencing INSERT reads it: save() does not set
+   * every key the database or a relation gave.
+   */
+  private async saveReferenced(RelatedEntity: ClazzType<any>, target: any): Promise<any> {
+    return restoreOnRollback(this.sessionOf(), [target], async () => {
+      const saved: any = await this.ctx.save(RelatedEntity, target);
+      for (const col of this.keyColumnsOf(RelatedEntity)) {
+        const property = col.propertyKey ?? col.name;
+        if (target[property] == null && saved[property] != null) {
+          target[property] = saved[property];
+        }
+      }
+      return saved;
+    });
+  }
+
+  /**
+   * Refuses to go on with a row whose cascade saved a related row the
+   * database gave a key that the server does not report: the join column
+   * would be NULL, or the link in the join table missing.
+   */
+  private assertSavedKey(
+    entity: ClazzType<any>,
+    relation: string,
+    RelatedEntity: ClazzType<any>,
+    keyColumn: ColumnMetadata,
+    key: unknown,
+  ): void {
+    if (key !== undefined && key !== null) return;
+    const property = keyColumn.propertyKey ?? keyColumn.name;
+    throw new OrmError(
+      OrmErrorCode.INVALID_QUERY,
+      `Cannot cascade ${entity.name}.${relation}: the database gave the saved ${RelatedEntity.name} its ${property}, and this server does not report it.`,
+      `Set "${property}" on the ${RelatedEntity.name} before saving.`,
+    );
   }
 
   /**
