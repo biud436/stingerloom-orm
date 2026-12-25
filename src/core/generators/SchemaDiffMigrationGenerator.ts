@@ -11,8 +11,10 @@ import {
   ForeignKeyActionChange,
   TableRebuild,
   sqliteForeignKeyClause,
+  alterSequenceSql,
   withDeclaredSize,
 } from "./SchemaDiff";
+import { mySqlModifyDefinition } from "./mySqlModifyColumn";
 import {
   SchemaGenerator,
   SchemaDialect,
@@ -1429,17 +1431,8 @@ export class SchemaDiffMigrationGenerator {
     const column = this.escapeId(col.columnName, dialect);
 
     if (dialect === "mysql") {
-      // MODIFY COLUMN replaces the whole definition: the declared default goes
-      // with it, or the column loses its default. A column that declares none
-      // keeps the one it has, when the diff read it.
-      const typeStr = this.renderColumnType(col, dialect);
-      const nullability = col.nullable === false ? " NOT NULL" : " NULL";
-      const defaultClause =
-        col.defaultValue === undefined && col.currentDefault
-          ? ` DEFAULT ${col.currentDefault}`
-          : addColumnDefaultClause(col.defaultValue, dialect);
       return [
-        `ALTER TABLE ${table} MODIFY COLUMN ${column} ${typeStr}${nullability}${defaultClause}`,
+        `ALTER TABLE ${table} MODIFY COLUMN ${column} ${mySqlModifyDefinition(col, this.renderColumnType(col, dialect), "up")}`,
       ];
     }
 
@@ -1448,6 +1441,7 @@ export class SchemaDiffMigrationGenerator {
     if (col.typeChanged !== false) {
       const typeStr = this.renderColumnType(col, dialect);
       out.push(`ALTER TABLE ${table} ALTER COLUMN ${column} TYPE ${typeStr}`);
+      out.push(...alterSequenceSql(col, typeStr));
     }
     const targetNullable = col.nullable !== false;
     if (
@@ -1475,31 +1469,8 @@ export class SchemaDiffMigrationGenerator {
     const column = this.escapeId(col.columnName, dialect);
 
     if (dialect === "mysql") {
-      // For a nullability-only change the type is unchanged (restate the
-      // declared type with length); for a type change restore the previous
-      // type — the server's full COLUMN_TYPE when the diff read it, since
-      // the bare name (`varchar`, `enum`) is not a valid column type.
-      // Reattach the previous nullability when known, and the previous
-      // default when the diff read it; otherwise the declared one, as up()
-      // wrote it.
-      const typeStr =
-        col.typeChanged === false
-          ? this.renderColumnType(col, dialect)
-          : (col.currentColumnType ?? col.currentType ?? "VARCHAR(255)");
-      const nullability =
-        col.currentNullable === true
-          ? " NULL"
-          : col.currentNullable === false
-            ? " NOT NULL"
-            : "";
-      const defaultClause =
-        col.currentDefault === undefined
-          ? addColumnDefaultClause(col.defaultValue, dialect)
-          : col.currentDefault === null
-            ? ""
-            : ` DEFAULT ${col.currentDefault}`;
       return [
-        `ALTER TABLE ${table} MODIFY COLUMN ${column} ${typeStr}${nullability}${defaultClause}`,
+        `ALTER TABLE ${table} MODIFY COLUMN ${column} ${mySqlModifyDefinition(col, this.renderColumnType(col, dialect), "down")}`,
       ];
     }
 
@@ -1508,6 +1479,7 @@ export class SchemaDiffMigrationGenerator {
     if (col.typeChanged !== false) {
       const typeStr = col.currentType ?? "VARCHAR(255)";
       out.push(`ALTER TABLE ${table} ALTER COLUMN ${column} TYPE ${typeStr}`);
+      out.push(...alterSequenceSql(col, typeStr));
     }
     const targetNullable = col.nullable !== false;
     if (

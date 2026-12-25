@@ -38,7 +38,11 @@ import {
   readPostgresDefault,
   readSqliteDefault,
 } from "./columnDefaults";
-import { readMariaDbJsonColumns } from "../../introspection/catalog/mysql";
+import {
+  readMariaDbColumnChecks,
+  readMariaDbJsonColumns,
+} from "../../introspection/catalog/mysql";
+import { MySqlColumnExtras, readMySqlColumnExtras } from "./mySqlModifyColumn";
 
 export interface ColumnChange {
   tableName: string;
@@ -74,10 +78,11 @@ export interface ColumnChange {
   defaultValue?: string | number | boolean | null;
   /**
    * The column's current default as SQL that restores it (the text after
-   * `SET DEFAULT`), or `null` when it has none. Set on alterColumns under
-   * {@link SchemaDiffOptions.detectDefaults}, undefined otherwise: MySQL's
-   * MODIFY COLUMN keeps it when the column declares no default, and a `down`
-   * migration restores it.
+   * `SET DEFAULT`), or `null` when it has none. MySQL's MODIFY COLUMN keeps it
+   * when the column declares no default, and a `down` migration restores it.
+   * Set on alterColumns under {@link SchemaDiffOptions.detectDefaults}. On
+   * MySQL / MariaDB it is set without that option too, unless the column
+   * changes to a type of another kind, which may not accept the default.
    */
   currentDefault?: string | null;
   currentType?: string;
@@ -89,6 +94,20 @@ export interface ColumnChange {
    * hand-built diffs.
    */
   currentColumnType?: string;
+  /**
+   * MySQL / MariaDB: the parts of the column's definition that no entity
+   * declares, which MODIFY COLUMN has to repeat. Set on alterColumns.
+   */
+  currentExtras?: MySqlColumnExtras;
+  /** Whether the entity declares the column auto-increment. */
+  autoIncrement?: boolean;
+  /**
+   * PostgreSQL: the sequence a serial column takes its values from, as the
+   * column's default names it (`"User_id_seq"`). Its own type bounds the
+   * values, so a change of the column's type has to reach it too. Set on
+   * alterColumns.
+   */
+  currentSequence?: string;
   /**
    * MySQL / MariaDB: the values the column's ENUM type holds in the
    * database, in order. Set on alterColumns of ENUM columns, so an ALTER that
@@ -463,6 +482,10 @@ interface DbColumnInfo {
   column_default?: string | null;
   /** MySQL / MariaDB only: `EXTRA`, which marks an expression default. */
   extra?: string | null;
+  /** MySQL / MariaDB only. */
+  collation_name?: string | null;
+  /** MySQL / MariaDB only. */
+  column_comment?: string | null;
   /** SQLite only: the column as `PRAGMA table_xinfo` reports it. */
   sqlite?: SqliteColumn;
 }
@@ -691,6 +714,40 @@ export function withDeclaredSize(
     return `${type}(${col.expectedPrecision}${scale})`;
   }
   return type;
+}
+
+const TYPE_KINDS = [
+  /^(TINYINT|SMALLINT|MEDIUMINT|INT|BIGINT|DECIMAL|FLOAT|DOUBLE)$/,
+  /^(CHAR|VARCHAR)$/,
+  /^(TINYTEXT|TEXT|MEDIUMTEXT|LONGTEXT)$/,
+  /^(DATETIME|TIMESTAMP)$/,
+];
+
+/**
+ * Whether a MySQL column that changes from one type to the other can keep its
+ * default. A default of another kind may not suit the new type, and MySQL
+ * takes no literal default for `TEXT`.
+ */
+function sameKindOfType(from: string, to: string): boolean {
+  return from === to || TYPE_KINDS.some((kind) => kind.test(from) && kind.test(to));
+}
+
+/**
+ * PostgreSQL: gives the sequence of a serial column the column's new integer
+ * type. An `integer` sequence ends at 2147483647 whatever the column holds.
+ */
+export function alterSequenceSql(col: ColumnChange, type: string): string[] {
+  return col.currentSequence && /^(SMALLINT|INTEGER|BIGINT)$/i.test(type)
+    ? [`ALTER SEQUENCE ${col.currentSequence} AS ${type}`]
+    : [];
+}
+
+/** The sequence in a PostgreSQL default `nextval('…'::regclass)`. */
+function serialSequence(columnDefault: string | null | undefined): {
+  currentSequence?: string;
+} {
+  const match = /^nextval\(\s*'((?:[^']|'')+)'::regclass\s*\)$/i.exec(columnDefault?.trim() ?? "");
+  return match ? { currentSequence: match[1].replace(/''/g, "'") } : {};
 }
 
 /** `CHAR(36)` → `CHAR`, `NUMERIC(10, 2)` → `NUMERIC`, `TEXT[]` → `TEXT`. */
@@ -989,6 +1046,25 @@ export class SchemaDiff {
         };
       };
 
+      // Asked once, when a text column changes.
+      let collation: Promise<string | undefined> | undefined;
+      const tableCollation = () =>
+        (collation ??= this.mySqlTableCollation(queryRunner, tableName));
+      let checks: Promise<Map<string, string>> | undefined;
+      const columnCheck = async (
+        dbCol: DbColumnInfo,
+        colName: string,
+      ): Promise<{ check?: string }> => {
+        // A JSON column's json_valid() comes and goes with the type.
+        if (dbCol.data_type === "json" || !(await this.isMariaDb(queryRunner))) return {};
+        checks ??= readMariaDbColumnChecks((query) => queryRunner.query(query), tableName);
+        const check = (await checks).get(dbCol.column_name);
+        // The server renamed the column in it when the column was renamed.
+        return check
+          ? { check: check.split(`\`${dbCol.column_name}\``).join(`\`${colName}\``) }
+          : {};
+      };
+
       /** Lists what differs between a declared column and the database's. */
       const compareColumn = async (col: EntityColumnDef, dbCol: DbColumnInfo): Promise<void> => {
         const colName = col.name ?? "unknown";
@@ -1015,7 +1091,7 @@ export class SchemaDiff {
           ? await readDefault(dbCol)
           : undefined;
 
-        const alter = (typeChanged: boolean): ColumnChange => ({
+        const alter = async (typeChanged: boolean): Promise<ColumnChange> => ({
           tableName,
           ...pin,
           columnName: colName,
@@ -1031,7 +1107,22 @@ export class SchemaDiff {
             : {}),
           ...(currentDefault
             ? { currentDefault: currentDefault.sql ?? null }
+            : dialect === "mysql" && (!typeChanged || sameKindOfType(actualType, expectedType))
+              ? { currentDefault: (await readDefault(dbCol)).sql ?? null }
+              : {}),
+          ...(dialect === "mysql"
+            ? {
+                currentExtras: {
+                  ...readMySqlColumnExtras(
+                    dbCol,
+                    dbCol.collation_name ? await tableCollation() : undefined,
+                  ),
+                  ...(await columnCheck(dbCol, colName)),
+                },
+              }
             : {}),
+          ...(col.options?.autoIncrement ? { autoIncrement: true } : {}),
+          ...(dialect === "postgres" ? serialSequence(dbCol.column_default) : {}),
           // Carry the declared nullability — MySQL's MODIFY COLUMN restates
           // the whole definition, so omitting this silently drops NOT NULL.
           nullable: expectedNullable,
@@ -1048,15 +1139,15 @@ export class SchemaDiff {
 
         const alterCount = result.alterColumns.length;
         if (!this.typesMatch(expectedType, actualType, dialect)) {
-          result.alterColumns.push(alter(true));
+          result.alterColumns.push(await alter(true));
         } else if (!this.lengthsMatch(expectedLength, col.options, dbCol)) {
           // Types match but length/precision differs
-          result.alterColumns.push(alter(true));
+          result.alterColumns.push(await alter(true));
         } else if (
           mySqlEnumValuesChanged(col.options?.enumValues, currentEnumValues)
         ) {
           // Both are ENUM, but the value list changed.
-          result.alterColumns.push(alter(true));
+          result.alterColumns.push(await alter(true));
         } else if (expectedNullable !== dbNullable && !col.options?.primary) {
           // Type and length match, but nullability drifted — emit a
           // nullability-only alter. Primary-key columns are skipped: their
@@ -1065,7 +1156,7 @@ export class SchemaDiff {
           // `typeChanged: false` tells the generators to skip the TYPE rewrite
           // and emit only `SET/DROP NOT NULL` (Postgres) or restate the column
           // via `MODIFY COLUMN` (MySQL).
-          result.alterColumns.push(alter(false));
+          result.alterColumns.push(await alter(false));
         }
 
         // MySQL's MODIFY COLUMN above already writes the declared default.
@@ -1810,7 +1901,7 @@ export class SchemaDiff {
 
     if (dialect === "mysql") {
       rawResult = await queryRunner.query(
-        sql`SELECT COLUMN_NAME as column_name, DATA_TYPE as data_type, IS_NULLABLE as is_nullable, CHARACTER_MAXIMUM_LENGTH as character_maximum_length, NUMERIC_PRECISION as numeric_precision, NUMERIC_SCALE as numeric_scale, COLUMN_TYPE as column_type, COLUMN_DEFAULT as column_default, EXTRA as extra FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName}`,
+        sql`SELECT COLUMN_NAME as column_name, DATA_TYPE as data_type, IS_NULLABLE as is_nullable, CHARACTER_MAXIMUM_LENGTH as character_maximum_length, NUMERIC_PRECISION as numeric_precision, NUMERIC_SCALE as numeric_scale, COLUMN_TYPE as column_type, COLUMN_DEFAULT as column_default, EXTRA as extra, COLLATION_NAME as collation_name, COLUMN_COMMENT as column_comment FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName}`,
       );
       return this.namedMariaDbJson(queryRunner, tableName, this.normalizeRows(rawResult));
     }
@@ -1839,6 +1930,20 @@ export class SchemaDiff {
     return answer;
   }
 
+  /** The collation a table gives its columns, or undefined when unknown. */
+  private async mySqlTableCollation(
+    queryRunner: QueryRunner,
+    tableName: string,
+  ): Promise<string | undefined> {
+    const rows = this.normalizeRows(
+      await queryRunner.query(
+        sql`SELECT TABLE_COLLATION as table_collation FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName}`,
+      ),
+    );
+    const collation = (rows[0] as any)?.table_collation;
+    return typeof collation === "string" ? collation : undefined;
+  }
+
   /**
    * Reports MariaDB's JSON columns the way MySQL does, as `json` without a
    * length. The catalog gives the `longtext` that MariaDB stores them as, so
@@ -1857,7 +1962,13 @@ export class SchemaDiff {
     );
     return columns.map((col) =>
       isLongText(col) && json.has(col.column_name)
-        ? { ...col, data_type: "json", column_type: "json", character_maximum_length: null }
+        ? {
+            ...col,
+            data_type: "json",
+            column_type: "json",
+            character_maximum_length: null,
+            collation_name: null,
+          }
         : col,
     );
   }

@@ -337,6 +337,34 @@ export async function readMariaDbJsonColumns(
   return columns;
 }
 
+/**
+ * The CHECK expressions a MariaDB table holds as part of a column's
+ * definition, by column name. MySQL keeps every CHECK on the table.
+ */
+export async function readMariaDbColumnChecks(
+  query: CatalogQueryFn,
+  table: string,
+): Promise<Map<string, string>> {
+  let rows: any[];
+  try {
+    rows = normalizeRows(
+      await query(
+        sql`SELECT CONSTRAINT_NAME AS name, CHECK_CLAUSE AS check_clause FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ${table} AND LEVEL = 'Column'`,
+      ),
+    );
+  } catch {
+    // Older servers have no CHECK_CONSTRAINTS view, or no LEVEL in it.
+    return new Map();
+  }
+  const checks = new Map<string, string>();
+  for (const row of rows) {
+    const name = text(field(row, "name"));
+    const clause = text(field(row, "check_clause"));
+    if (name && clause) checks.set(name, clause);
+  }
+  return checks;
+}
+
 /** Reads a MySQL / MariaDB database through `information_schema`. */
 export class MySqlCatalogReader implements CatalogReader {
   readonly types = mysqlTypes;

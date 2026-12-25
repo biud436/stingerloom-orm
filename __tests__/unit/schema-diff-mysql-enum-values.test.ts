@@ -45,6 +45,7 @@ function runnerWith(columnType: string, dataType = "enum") {
           is_nullable: "NO",
           character_maximum_length: 9,
           column_type: columnType,
+          column_default: "draft",
         },
       ];
     }),
@@ -192,6 +193,7 @@ describe("migrate:generate: MySQL MODIFY COLUMN", () => {
             is_nullable: "NO",
             character_maximum_length: 20,
             column_type: "varchar(20)",
+            column_default: "x",
           },
         ];
       }),

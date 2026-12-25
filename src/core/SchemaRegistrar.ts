@@ -61,8 +61,10 @@ import {
   ColumnChange,
   SchemaDiffResult,
   storedMySqlEnumValue,
+  alterSequenceSql,
   withDeclaredSize,
 } from "./generators/SchemaDiff";
+import { mySqlModifyDefinition } from "./generators/mySqlModifyColumn";
 import { InheritanceResolver } from "./InheritanceResolver";
 import { isTpcPolymorphicRoot } from "./TpcUnionSource";
 import { EntityMetadata } from "../decorators/Entity";
@@ -1182,6 +1184,12 @@ export class SchemaRegistrar {
       for (const col of diff.alterColumns) {
         const ddl = this.buildAlterColumnDDL(col, dialect);
         if (!ddl) continue; // SQLite: unsupported
+        const statements = [
+          ddl,
+          ...(col.typeChanged === false
+            ? []
+            : alterSequenceSql(col, this.buildColumnTypeExpr(col))),
+        ];
         const typeChange = `${col.currentColumnType ?? col.currentType} → ${col.columnType}`;
         if (this.isNarrowingAlter(col)) {
           this.assertDestructiveAllowed(
@@ -1195,14 +1203,14 @@ export class SchemaRegistrar {
             ? `nullability ${col.currentNullable ? "NULL" : "NOT NULL"} → ${col.nullable === false ? "NOT NULL" : "NULL"}`
             : typeChange;
         if (isDryRun) {
-          this.logger.info(`[dry-run] ${ddl}`);
+          for (const statement of statements) this.logger.info(`[dry-run] ${statement}`);
         } else {
           this.logger.warn(
             `[sync] Altering column ${col.tableName}.${col.columnName}: ${change}`,
           );
-          this.logDdl(`[sync] ${ddl}`, policy);
+          for (const statement of statements) this.logDdl(`[sync] ${statement}`, policy);
           try {
-            await driver.executeRaw(ddl);
+            for (const statement of statements) await driver.executeRaw(statement);
           } catch (err) {
             this.handleDdlError(
               err,
@@ -1490,13 +1498,7 @@ export class SchemaRegistrar {
     }
 
     if (dialect === "mysql") {
-      // MODIFY COLUMN restates the whole definition, so it carries the type,
-      // the declared nullability and the declared default — covering a type
-      // change, a nullability-only change, or both at once. A default left
-      // out would be removed from the column.
-      const nullable = col.nullable === false ? "NOT NULL" : "NULL";
-      const defaultClause = addColumnDefaultClause(col.defaultValue, dialect);
-      return `ALTER TABLE ${tableName} MODIFY COLUMN ${columnName} ${typeExpr} ${nullable}${defaultClause}`;
+      return `ALTER TABLE ${tableName} MODIFY COLUMN ${columnName} ${mySqlModifyDefinition(col, typeExpr, "up")}`;
     }
 
     // PostgreSQL: TYPE and nullability are independent ALTER actions and a
