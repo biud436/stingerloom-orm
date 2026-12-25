@@ -86,6 +86,7 @@ import {
   isJoinedChild,
   isJoinedPolymorphicRoot,
   JOINED_CHILD_ALIAS,
+  joinedKeyCondition,
   joinedRootColumnQualifier,
   joinedRootColumns,
   joinedSubclassColumnHolders,
@@ -1187,14 +1188,13 @@ export class ReadExecutor {
       const root = this.inheritanceResolver.getRoot(entity)!;
       const rootMeta = this.resolver.resolveEntityMetadata(root);
       if (rootMeta) {
-        const pk = metadata.columns.find((c: any) => c.options?.primary);
-        if (pk) {
-          const rootTableName = rootMeta.name;
-          const joinCond = sql`${raw(this.ctx.wrap(tableName))}.${raw(this.ctx.wrap(pk.name))} = ${raw(this.ctx.wrap(rootTableName))}.${raw(this.ctx.wrap(pk.name))}`;
+        const rootTableName = rootMeta.name;
+        const onKey = this.joinedOnKey(rootMeta, tableName, rootTableName);
+        if (onKey) {
           qb.innerJoin(
             this.ctx.wrapTable(rootTableName),
             this.ctx.wrap(rootTableName),
-            joinCond,
+            onKey,
           );
         }
       }
@@ -1202,22 +1202,32 @@ export class ReadExecutor {
 
     // TPT polymorphic: LEFT JOIN every child table
     if (op.isTPTPolymorphic) {
-      const pk = metadata.columns.find((c: any) => c.options?.primary);
       const children = this.inheritanceResolver
         .getConcreteEntities(entity)
         .filter((c) => c !== entity);
       for (const ChildEntity of children) {
         const childMeta = this.resolver.resolveEntityMetadata(ChildEntity);
-        if (!childMeta || !pk) continue;
-        const childTableName = childMeta.name;
-        const joinCond = sql`${raw(this.ctx.wrap(tableName))}.${raw(this.ctx.wrap(pk.name))} = ${raw(this.ctx.wrap(childTableName))}.${raw(this.ctx.wrap(pk.name))}`;
+        const childTableName = childMeta?.name;
+        const onKey = childTableName && this.joinedOnKey(metadata, tableName, childTableName);
+        if (!onKey) continue;
         qb.leftJoin(
           this.ctx.wrapTable(childTableName),
           this.ctx.wrap(childTableName),
-          joinCond,
+          onKey,
         );
       }
     }
+  }
+
+  /** The ON condition between two tables of a JOINED hierarchy, on every column of the key. */
+  private joinedOnKey(
+    rootMeta: { columns: ColumnMetadata[] },
+    left: string,
+    right: string,
+  ): Sql | undefined {
+    const wrap = (name: string) => this.ctx.wrap(name);
+    const condition = joinedKeyCondition(wrap, rootMeta, wrap(left), wrap(right));
+    return condition ? sql`${raw(condition)}` : undefined;
   }
 
   /**

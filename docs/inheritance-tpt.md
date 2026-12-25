@@ -122,7 +122,26 @@ await em.register({
 });
 ```
 
-The ORM creates the root table first, then child tables, then adds the foreign key constraints from each child's `id` to the root's `id`.
+The ORM creates the root table first, then child tables, then adds the foreign key constraints from each child's `id` to the root's `id`. With a composite primary key, the child table holds every column of the key, and one foreign key covers all of them.
+
+::: warning Composite keys when upgrading
+Earlier versions used only the first column of a composite key in a `JOINED` hierarchy. Check the child tables of such a hierarchy, and repair the rows, before you start the new version. The examples have a root `animal` with the key `(region, id)`, the default discriminator column `dtype`, and a child `cat` with the value `'cat'`.
+
+- **PostgreSQL and MariaDB:** the root row `(3, 5)` got a child row `(3, 3)`. In the new version, `find(Cat)` does not return it, `find(Animal)` returns it with `null` in the columns of `cat`, and the new foreign key cannot be created. Give each child row the key of its root row. Run the statement only before the new version stores rows, because it expects one `cat` row per region:
+
+  ```sql
+  -- PostgreSQL
+  UPDATE cat SET id = animal.id FROM animal
+  WHERE animal.region = cat.region AND animal.dtype = 'cat';
+
+  -- MariaDB
+  UPDATE cat JOIN animal ON animal.region = cat.region AND animal.dtype = 'cat'
+  SET cat.id = animal.id;
+  ```
+
+- **MySQL and MariaDB:** the old foreign key on `region` stays next to the new one. It refuses to delete a root row while a child of the same region exists. Find its name with `SHOW CREATE TABLE cat` and drop it with `ALTER TABLE cat DROP FOREIGN KEY <name>`.
+- **SQLite:** the old foreign key makes every write to the child table fail with `foreign key mismatch`. `synchronize` does not change it. Run `migrate:generate` and apply the migration, which recreates the table.
+:::
 
 ## 3. INSERT -- Two-Phase Insert
 

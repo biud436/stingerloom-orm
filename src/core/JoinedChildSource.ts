@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import sql, { Sql, raw } from "../utils/sqlTag";
 import { ClazzType } from "../utils";
+import type { ColumnMetadata } from "../scanner/ColumnScanner";
 import { InheritanceResolver } from "./InheritanceResolver";
 import { RelationMetadataResolver } from "./RelationMetadataResolver";
 import { relationJoinColumns } from "../decorators/RelationColumn";
@@ -97,11 +98,12 @@ export function buildJoinedChildSelect(
   const root = inheritanceResolver.getRoot(child);
   const childMeta = resolver.resolveEntityMetadata(child);
   const rootMeta = root ? resolver.resolveEntityMetadata(root) : undefined;
-  const pk = childMeta?.columns.find((c: any) => c.options?.primary);
-  if (!root || !childMeta || !rootMeta || !pk) return null;
+  if (!root || !childMeta || !rootMeta) return null;
 
   const childTable = wrap(childMeta.name);
   const rootTable = wrap(rootMeta.name);
+  const onKey = joinedKeyCondition(wrap, rootMeta, childTable, rootTable);
+  if (!onKey) return null;
   const rootColumns = joinedRootColumns(resolver, root);
 
   // The child's own columns, generated ones included, and the join columns
@@ -122,8 +124,7 @@ export function buildJoinedChildSelect(
   }
   for (const name of rootColumns) columns.push(`${rootTable}.${wrap(name)}`);
 
-  const wrappedPk = wrap(pk.name);
-  return sql`SELECT ${raw(columns.join(", "))} FROM ${raw(wrapTable(childMeta.name))} AS ${raw(childTable)} INNER JOIN ${raw(wrapTable(rootMeta.name))} AS ${raw(rootTable)} ON ${raw(childTable)}.${raw(wrappedPk)} = ${raw(rootTable)}.${raw(wrappedPk)}`;
+  return sql`SELECT ${raw(columns.join(", "))} FROM ${raw(wrapTable(childMeta.name))} AS ${raw(childTable)} INNER JOIN ${raw(wrapTable(rootMeta.name))} AS ${raw(rootTable)} ON ${raw(onKey)}`;
 }
 
 /**
@@ -177,6 +178,23 @@ export function joinedSubclassPrefixes(
     if (childMeta && value) prefixes.set(value, childMeta.name);
   }
   return prefixes;
+}
+
+/**
+ * `left.a = right.a AND left.b = right.b` over the primary key of the root:
+ * how the tables of a JOINED hierarchy share a row. `left` and `right` are
+ * wrapped. Undefined without a primary key.
+ */
+export function joinedKeyCondition(
+  wrap: (name: string) => string,
+  rootMeta: { columns: ColumnMetadata[] },
+  left: string,
+  right: string,
+): string | undefined {
+  const parts = rootMeta.columns
+    .filter((col) => col.options?.primary)
+    .map((col) => `${left}.${wrap(col.name)} = ${right}.${wrap(col.name)}`);
+  return parts.length > 0 ? parts.join(" AND ") : undefined;
 }
 
 /**
@@ -278,8 +296,7 @@ export function buildJoinedRootSelect(
 ): Sql | null {
   const { inheritanceResolver, resolver, wrap, wrapTable } = ctx;
   const rootMeta = resolver.resolveEntityMetadata(root);
-  const pk = rootMeta?.columns.find((c: any) => c.options?.primary);
-  if (!rootMeta || !pk) return null;
+  if (!rootMeta?.columns.some((c: any) => c.options?.primary)) return null;
   const rootTable = wrap(rootMeta.name);
   const columns = [
     ...rootColumns.map((name) => `${rootTable}.${wrap(name)}`),
@@ -291,7 +308,7 @@ export function buildJoinedRootSelect(
     if (!childMeta) continue;
     const childTable = wrap(childMeta.name);
     joins.push(
-      ` LEFT JOIN ${wrapTable(childMeta.name)} AS ${childTable} ON ${rootTable}.${wrap(pk.name)} = ${childTable}.${wrap(pk.name)}`,
+      ` LEFT JOIN ${wrapTable(childMeta.name)} AS ${childTable} ON ${joinedKeyCondition(wrap, rootMeta, rootTable, childTable)}`,
     );
   }
   return sql`SELECT ${raw(columns.join(", "))} FROM ${raw(wrapTable(rootMeta.name))} AS ${raw(rootTable)}${raw(joins.join(""))}`;

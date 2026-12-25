@@ -14,6 +14,7 @@ import {
 } from "./RelationMetadataResolver";
 import type { JoinColumnRef } from "../decorators/RelationColumn";
 import { type RelationKey, relationKeyOf, storedKeyValue } from "./relationKeys";
+import { keyIn } from "./entity-manager/CompositeKey";
 import { EntityManagerInternals } from "./EntityManagerInternals";
 import { Conditions } from "./Conditions";
 import {
@@ -434,19 +435,6 @@ export class RelationLoader {
   }
 
   /**
-   * The rows whose `columns` (wrapped) hold one of `keys`: `column IN (...)`
-   * for a single column, `(c1 = ? AND c2 = ?) OR ...` for several.
-   */
-  private static keyIn(columns: readonly string[], keys: readonly (readonly unknown[])[]): Sql {
-    if (columns.length === 1) return Conditions.in(columns[0], keys.map((key) => key[0]));
-    if (keys.length === 0) return sql`1 = 0`;
-    const branches = keys.map(
-      (key) => sql`(${join(columns.map((column, i) => sql`${raw(column)} = ${key[i] as RawValue}`), " AND ")})`,
-    );
-    return sql`(${join(branches, " OR ")})`;
-  }
-
-  /**
    * How the rows of a related entity hold a parent's key: the join columns
    * on the related table and the parent columns they hold, in the same
    * order. `owner` is the relation that declares the join columns; a
@@ -761,7 +749,7 @@ export class RelationLoader {
           selectCols.push(`${this.ctx.wrap(relatedKeys[0].name)} AS ${this.ctx.wrap(keyAlias)}`);
         }
         const whereConditions: Sql[] = [
-          RelationLoader.keyIn(relatedKeys.map((col) => this.ctx.wrap(col.name)), keys),
+          keyIn(relatedKeys.map((col) => this.ctx.wrap(col.name)), keys),
         ];
         const deletedAtColumn = this.resolver.getDeletedAtColumn(RelatedEntity);
         if (deletedAtColumn && !relationWithDeleted) {
@@ -881,7 +869,7 @@ export class RelationLoader {
       }
 
       const whereConditions: Sql[] = [
-        RelationLoader.keyIn(wrappedFks, keys),
+        keyIn(wrappedFks, keys),
         ...this.relationWhere(
           RelatedEntity,
           relatedMetadata,
@@ -1527,7 +1515,7 @@ export class RelationLoader {
         keyAliases,
         build: (keys) => {
           const where: Sql[] = [
-            RelationLoader.keyIn(fks, keys),
+            keyIn(fks, keys),
             ...this.relationWhere(RelatedEntity, relatedMetadata, options, countWithDeleted, source.qualifier, qualify),
           ];
           const deletedAt = this.resolver.getDeletedAtColumn(RelatedEntity);

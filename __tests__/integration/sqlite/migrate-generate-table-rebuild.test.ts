@@ -16,7 +16,16 @@ import * as os from "os";
 import * as path from "path";
 import * as ts from "typescript";
 import * as orm from "../../../src";
-import { Column, Entity, ManyToOne, PrimaryGeneratedColumn, RelationColumn } from "../../../src";
+import {
+  Column,
+  DiscriminatorValue,
+  Entity,
+  Inheritance,
+  ManyToOne,
+  PrimaryColumn,
+  PrimaryGeneratedColumn,
+  RelationColumn,
+} from "../../../src";
 import { Migration } from "../../../src/migration/Migration";
 import { MigrationCli } from "../../../src/migration/MigrationCli";
 import { createTestConnection, resetMetadata } from "../helpers/test-connection";
@@ -399,6 +408,66 @@ describe("[Integration] SQLite: migrate:generate recreates a table for changes A
     expect(result.error).not.toMatch(/CREATE TABLE/);
     expect(await schema()).toEqual(before);
     expect(await sql(`SELECT COUNT(*) AS n FROM "mgtr_owner"`)).toEqual([{ n: 1 }]);
+  }, 60000);
+
+  it("replaces the one-column key that a JOINED child with a composite key had", async () => {
+    const declared = () => {
+      @Entity({ name: "mgtr_animal" })
+      @Inheritance({ strategy: "JOINED" })
+      class Animal {
+        @PrimaryColumn({ type: "int" }) region!: number;
+        @PrimaryColumn({ type: "int" }) id!: number;
+      }
+      @Entity({ name: "mgtr_cat" })
+      @DiscriminatorValue("cat")
+      class Cat extends Animal {
+        @Column({ type: "int" }) lives!: number;
+      }
+      return [Animal, Cat];
+    };
+    const oldTable = (action = "") => [
+      `DROP TABLE "mgtr_cat"`,
+      `CREATE TABLE "mgtr_cat" ("region" INTEGER NOT NULL, "id" INTEGER NOT NULL, "lives" INTEGER NOT NULL, PRIMARY KEY ("region", "id"), FOREIGN KEY ("region") REFERENCES "mgtr_animal" ("region")${action})`,
+    ];
+    await synchronize(declared);
+    await sql(...oldTable());
+    const before = await schema();
+    const add = [
+      `INSERT INTO "mgtr_animal" ("region", "id", "dtype") VALUES (3, 5, 'cat')`,
+      `INSERT INTO "mgtr_cat" ("region", "id", "lives") VALUES (3, 5, 9)`,
+    ];
+    const refused = await sql(add[1]).then(() => "", (error) => String(error.message));
+    expect(refused).toMatch(/foreign key mismatch/);
+
+    const { migration } = await generate(declared);
+    expect(await migrate(declared, migration!, "migrate:run")).toEqual(
+      expect.objectContaining({ success: true }),
+    );
+
+    const keys = await sql<any[]>(`PRAGMA foreign_key_list("mgtr_cat")`);
+    expect(keys.map((key) => [key.id, key.from, key.to])).toEqual([
+      [0, "region", "region"],
+      [0, "id", "id"],
+    ]);
+    await sql(...add);
+    expect((await generate(declared)).up).toEqual([]);
+
+    expect(await migrate(declared, migration!, "migrate:rollback")).toEqual(
+      expect.objectContaining({ success: true }),
+    );
+    expect(await schema()).toEqual(before);
+
+    // A key with an action of its own was written on purpose.
+    await sql(
+      `CREATE UNIQUE INDEX "ux_mgtr_animal_region" ON "mgtr_animal" ("region")`,
+      ...oldTable(" ON DELETE CASCADE"),
+    );
+    const { migration: second } = await generate(declared);
+    expect(await migrate(declared, second!, "migrate:run")).toEqual(
+      expect.objectContaining({ success: true }),
+    );
+    const kept = await sql<any[]>(`PRAGMA foreign_key_list("mgtr_cat")`);
+    expect(kept.filter((key) => key.on_delete === "CASCADE").map((key) => key.from)).toEqual(["region"]);
   }, 60000);
 
   it("finds nothing to write for the defaults and foreign keys a table was created with", async () => {

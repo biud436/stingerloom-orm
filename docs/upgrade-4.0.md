@@ -147,6 +147,10 @@ The join column of an owning `@OneToOne` was a plain foreign key, so two owners 
 
 The schema diff compared only the type name, so values added to, removed from or reordered in `enumValues` never reached the column. `synchronize: true` now applies the new list with `MODIFY COLUMN`, `"safe"` skips it like other ALTERs, and a removed value counts as a narrowing change for `failOnDestructiveChange`. `migrate:generate` writes the same change.
 
+### A composite key in a `JOINED` hierarchy
+
+A child table's foreign key covers every column of the key, not only the first. On PostgreSQL and MariaDB, earlier versions stored child rows under a wrong key. Repair them before the first boot; see [Composite keys when upgrading](./inheritance-tpt.md#_2-entity-definition).
+
 ## Things that now throw
 
 Each of these was previously a silent wrong answer, or a failure far from its cause.

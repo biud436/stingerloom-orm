@@ -235,7 +235,8 @@ export class TenantScopeManager {
    * A JOINED (table-per-type) child keeps the tenant column on the root table
    * only, so a statement against the child's table cannot name it. The
    * predicate goes through the shared primary key instead:
-   * `pk IN (SELECT pk FROM root WHERE tenant = ?)`. Correct whether or not the
+   * `pk IN (SELECT pk FROM root WHERE tenant = ?)`, with every column of a
+   * composite key: `(a, b) IN (SELECT a, b ...)`. Correct whether or not the
    * statement also JOINs the root. Null for every other entity.
    */
   private buildJoinedChildPredicate<T>(
@@ -254,16 +255,17 @@ export class TenantScopeManager {
     const root = inheritance.getRoot(entity);
     const resolver = this.ctx.getResolver();
     const rootMeta = root ? resolver.resolveEntityMetadata(root) : undefined;
-    const pk = resolver
-      .resolveEntityMetadata(entity)
-      ?.columns.find((c) => c.options?.primary);
-    if (!rootMeta || !pk) return null;
+    if (!rootMeta) return null;
+    const key = rootMeta.columns
+      .filter((c) => c.options?.primary)
+      .map((c) => this.ctx.wrap(c.name));
+    if (key.length === 0) return null;
 
-    const pkName = this.ctx.wrap(pk.name);
-    const outerPk = tableAliasOrName
-      ? `${this.ctx.wrap(tableAliasOrName)}.${pkName}`
-      : pkName;
-    return sql`${raw(outerPk)} IN (SELECT ${raw(pkName)} FROM ${raw(
+    const outer = key.map((name) =>
+      tableAliasOrName ? `${this.ctx.wrap(tableAliasOrName)}.${name}` : name,
+    );
+    const outerKey = outer.length === 1 ? outer[0] : `(${outer.join(", ")})`;
+    return sql`${raw(outerKey)} IN (SELECT ${raw(key.join(", "))} FROM ${raw(
       this.ctx.wrapTable(rootMeta.name),
     )} WHERE ${raw(this.ctx.wrap(columnName))} = ${tenant})`;
   }
