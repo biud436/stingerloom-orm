@@ -50,7 +50,7 @@ import {
   joinedRootColumns,
 } from "../JoinedChildSource";
 import { columnMetadataRead, hasCustomRead } from "../ColumnReadTransform";
-import { relationKeyOf, storedKeyValue } from "../relationKeys";
+import { relationKeyOf, carriedKeyValue, storedKeyValue } from "../relationKeys";
 import { assertScalarBindValue } from "../BindValueGuard";
 import { assertKnownColumn, buildColumnNameScope, type IdentifierClause } from "../ColumnNameValidator";
 import { createDialectExpression } from "../../dialects/DialectExpression";
@@ -112,6 +112,28 @@ const BATCH_UPDATE_MAX_ROWS = 500;
  */
 function batchKey(value: unknown): string {
   return String(value);
+}
+
+/** The value of a key column as a statement binds it; a raw `sql` fragment is spliced as written. */
+function keyParam(col: ColumnMetadata, value: unknown): unknown {
+  return isSqlFragment(value) ? value : storedKeyValue(col, value);
+}
+
+/**
+ * The property an item states column `part` of a relation's key under when it
+ * names no related entity: `${relation}Id` or the configured `fkProperty`, and
+ * the column's own name for a key over several columns.
+ */
+function shadowField(rel: ForeignKeyRelation, itemFields: EntityFields, part: number): string {
+  if (isCompositeJoin(rel)) return rel.joinColumns[part].name;
+  const property = `${rel.propertyKey}Id`;
+  return itemFields[property] === undefined && rel.fkProperty ? rel.fkProperty : property;
+}
+
+/** The value a row holds under `property`, which may be a declared column, as a statement binds it. */
+function carriedParam(rel: ForeignKeyRelation, property: string, value: unknown): unknown {
+  if (!rel.toStored || value === undefined || value === null || isSqlFragment(value)) return value;
+  return rel.toStored(property, value);
 }
 
 /**
@@ -236,7 +258,7 @@ interface SaveOperation<T> {
   primaryKeyValue: unknown;
   /** INSERT: the key columns that are a relation's join column, with the key it gave. */
   relatedKey: Map<ColumnMetadata, unknown>;
-  buildPkWhere: (pkValues?: DriverRow) => Sql[];
+  buildPkWhere: () => Sql[];
   buildPkFindWhere: (pkValues?: DriverRow) => WhereClause<T>;
 }
 
@@ -854,20 +876,17 @@ export class WriteExecutor {
     const itemFields = fieldsOf(item);
     const primaryKeyValue = pk ? itemFields[this.ctx.propKey(pk)] : undefined;
 
-    const buildPkWhere = (pkValues?: DriverRow) => {
-      return pkColumns.map((col: ColumnMetadata) => {
-        const value = pkValues
-          ? pkValues[col.name]
-          : itemFields[this.ctx.propKey(col)];
-        return sql`${raw(this.ctx.wrap(col.name))} = ${bindParam(value)}`;
-      });
-    };
+    const buildPkWhere = () =>
+      pkColumns.map(
+        (col: ColumnMetadata) =>
+          sql`${raw(this.ctx.wrap(col.name))} = ${bindParam(keyParam(col, itemFields[this.ctx.propKey(col)]))}`,
+      );
 
     const buildPkFindWhere = (pkValues?: DriverRow): WhereClause<T> => {
       const where: Record<string, unknown> = {};
       for (const col of pkColumns) {
         where[this.ctx.propKey(col)] = pkValues
-          ? pkValues[col.name]
+          ? carriedKeyValue(entity, col, pkValues[col.name])
           : itemFields[this.ctx.propKey(col)];
       }
       return whereByProps<T>(where);
@@ -1058,7 +1077,9 @@ export class WriteExecutor {
         const fkValue = this.resolveFkValue(rel, itemFields, part);
         if (fkValue === undefined) continue;
         const keyColumn = op.pkColumns.find((col) => col.name === joinColumn);
-        if (keyColumn && fkValue !== null) op.relatedKey.set(keyColumn, fkValue);
+        if (keyColumn && fkValue !== null) {
+          op.relatedKey.set(keyColumn, carriedKeyValue(entity, keyColumn, fkValue));
+        }
 
         // A column another relation's key also holds is appended once.
         const appendedAt = plan.appended.indexOf(joinColumn);
@@ -1208,7 +1229,6 @@ export class WriteExecutor {
 
     // Read the row back by the key it was stored with: the server may have
     // rounded the one the item states.
-    const pkVal = storedKey.get(pk) ?? this.insertedKeyValue(op, pk);
     const where: Record<string, unknown> = {};
     for (const col of pkColumns) {
       const prop = this.ctx.propKey(col);
@@ -1225,6 +1245,7 @@ export class WriteExecutor {
       session,
     );
 
+    const pkVal = storedKey.get(pk) ?? keyParam(pk, this.insertedKeyValue(op, pk));
     await this.completeInsert(op, pkVal, storedKey.has(pk));
     return { result: result as T };
   }
@@ -1248,9 +1269,9 @@ export class WriteExecutor {
    * saves in the same session, writes the generated PK back onto `item`, then
    * fires the afterInsert hook/event/subscriber sequence.
    *
-   * `storedKey` is what the driver gave, or the key the item states. The
-   * cascade takes the key as the item holds it, except under a transformer:
-   * a foreign key column need not have the same one.
+   * `storedKey` is the key as the database holds it, which is what the
+   * cascade takes: a foreign key column need not have the transformer of the
+   * key it references. The key an item states goes before it.
    *
    * `reported` says whether the server gave `storedKey`. A relation's key it
    * did not give stays off the item: saved again for another relation, the
@@ -1263,10 +1284,9 @@ export class WriteExecutor {
   ): Promise<void> {
     const { entity, item, session, pk } = op;
     const pkProp = this.ctx.propKey(pk);
-    const key = this.statesKey(op)
-      ? op.itemFields[pkProp]
-      : this.entityKey(entity, pk, storedKey);
-    const cascadeId = hasCustomRead(pk) ? storedKey : key;
+    const stated = this.statesKey(op);
+    const key = stated ? op.itemFields[pkProp] : this.entityKey(entity, pk, storedKey);
+    const cascadeId = stated ? keyParam(pk, key) : hasCustomRead(pk) ? storedKey : key;
     await this.cascadeHandler.cascadeSaveOneToMany(entity, item, cascadeId, session);
     if (reported || !op.relatedKey.has(pk)) this.assignGeneratedPk(item, pkProp, key);
     await this.emitAfterInsertEvents(op);
@@ -1306,8 +1326,7 @@ export class WriteExecutor {
     // Drivers that support RETURNING *: deserialize directly from the returned row (when there are no eager relations)
     if (useReturning && returnedRows.length > 0) {
       const returnedRow = returnedRows[0];
-      const cascadeId = returnedRow[pk.name];
-      await this.completeInsert(op, cascadeId);
+      await this.completeInsert(op, returnedRow[pk.name]);
 
       const hasEagerRelations = this.ctx.hasEagerRelations(entity);
       if (!hasEagerRelations) {
@@ -1382,7 +1401,7 @@ export class WriteExecutor {
     const generated = this.generatedKey(op, unset, result);
     const key: Record<string, unknown> = {};
     if (generated) {
-      key[this.ctx.propKey(generated.column)] = generated.value;
+      key[this.ctx.propKey(generated.column)] = carriedKeyValue(entity, generated.column, generated.value);
     } else {
       for (const col of pkColumns) {
         if (!unset.includes(col)) key[this.ctx.propKey(col)] = this.insertedKeyValue(op, col);
@@ -1420,7 +1439,7 @@ export class WriteExecutor {
       op,
       generated?.column === pk
         ? generated.value
-        : this.insertedKeyValue(op, pk) ?? fieldsOf(saved)[this.ctx.propKey(pk)],
+        : keyParam(pk, this.insertedKeyValue(op, pk) ?? fieldsOf(saved)[this.ctx.propKey(pk)]),
       generated?.column === pk,
     );
     return saved;
@@ -1536,8 +1555,8 @@ export class WriteExecutor {
     op: SaveOperation<T>,
     databaseEntity: T | null,
   ): Promise<void> {
-    const { entity, item, session, primaryKeyValue } = op;
-    await this.cascadeHandler.cascadeSaveOneToMany(entity, item, primaryKeyValue, session);
+    const { entity, item, session, pk, primaryKeyValue } = op;
+    await this.cascadeHandler.cascadeSaveOneToMany(entity, item, keyParam(pk, primaryKeyValue), session);
     await this.cascadeHandler.runHooks(entity, item, "afterUpdate");
     await this.eventEmitter.emit("afterUpdate", { entity, data: item });
     await this.ctx.notifySubscribers(entity, "afterUpdate", {
@@ -1949,7 +1968,7 @@ export class WriteExecutor {
     for (let i = 0; i < items.length; i += BATCH_UPDATE_PARAM_BUDGET) {
       const keys = items
         .slice(i, i + BATCH_UPDATE_PARAM_BUDGET)
-        .map((item) => sql`${bindParam(fieldsOf(item)[this.ctx.propKey(pk)])}`);
+        .map((item) => sql`${bindParam(keyParam(pk, fieldsOf(item)[this.ctx.propKey(pk)]))}`);
       const probe = await session.query(
         sql`SELECT ${column} FROM ${table} WHERE ${column} IN (${join(keys, ", ")})`,
       );
@@ -2030,7 +2049,7 @@ export class WriteExecutor {
     );
     const pk = ops[0].pk;
     const keyOf = (op: SaveOperation<T>): unknown =>
-      op.itemFields[this.ctx.propKey(pk)];
+      keyParam(pk, op.itemFields[this.ctx.propKey(pk)]);
 
     const tenantWhere = this.ctx.buildTenantWhereClause(entity, undefined, "root");
     const tenantColumnName = tenantWhere
@@ -2042,7 +2061,7 @@ export class WriteExecutor {
       this.ctx.hasSubscriberFor(entity, "beforeUpdate") ||
       this.ctx.hasSubscriberFor(entity, "afterUpdate");
     const databaseEntities = wantsDatabaseEntity
-      ? await this.readByKeys(entity, pk, ops.map(keyOf), session)
+      ? await this.readByKeys(entity, pk, ops, session)
       : new Map<string, T>();
     const databaseEntityOf = (op: SaveOperation<T>): T | null =>
       databaseEntities.get(batchKey(keyOf(op))) ?? null;
@@ -2158,12 +2177,10 @@ export class WriteExecutor {
         fields: [],
       }) as T[];
       for (const row of rows) {
-        saved.set(batchKey(fieldsOf(row)[this.ctx.propKey(pk)]), row);
+        saved.set(batchKey(keyParam(pk, fieldsOf(row)[this.ctx.propKey(pk)])), row);
       }
     }
-    const unread = ops
-      .map(keyOf)
-      .filter((key) => !saved.has(batchKey(key)));
+    const unread = ops.filter((op) => !saved.has(batchKey(keyOf(op))));
     if (unread.length > 0) {
       for (const [key, row] of await this.readByKeys(entity, pk, unread, session)) {
         saved.set(key, row);
@@ -2175,15 +2192,16 @@ export class WriteExecutor {
   }
 
   /**
-   * Rows of `entity` by key, as save()'s pre-read and read-back see them,
-   * keyed by {@link batchKey}.
+   * The rows of `ops` by key, as save()'s pre-read and read-back see them,
+   * under the {@link batchKey} of the key the database holds.
    */
   private async readByKeys<T>(
     entity: ClazzType<T>,
     pk: ColumnMetadata,
-    keys: unknown[],
+    ops: SaveOperation<T>[],
     session: TransactionSessionManager,
   ): Promise<Map<string, T>> {
+    const keys = ops.map((op) => op.itemFields[this.ctx.propKey(pk)]);
     const found = await this.ctx.findInternal(
       entity,
       { where: whereByProps<T>({ [this.ctx.propKey(pk)]: keys }) },
@@ -2192,7 +2210,7 @@ export class WriteExecutor {
     const rows = Array.isArray(found) ? found : found ? [found] : [];
     const byKey = new Map<string, T>();
     for (const row of rows) {
-      byKey.set(batchKey(fieldsOf(row)[this.ctx.propKey(pk)]), row as T);
+      byKey.set(batchKey(keyParam(pk, fieldsOf(row)[this.ctx.propKey(pk)])), row as T);
     }
     return byKey;
   }
@@ -2228,7 +2246,7 @@ export class WriteExecutor {
   ): Promise<void> {
     const { versionColName, tenantWhere, subtypeWhere, returned } = context;
     const keyOf = (op: SaveOperation<T>): unknown =>
-      op.itemFields[this.ctx.propKey(pk)];
+      keyParam(pk, op.itemFields[this.ctx.propKey(pk)]);
     const guards = (currentVersion: unknown) => ({
       versionColName,
       currentVersion,
@@ -2369,18 +2387,18 @@ export class WriteExecutor {
 
   /**
    * The foreign-key value an item states for one `@ManyToOne` or owning
-   * `@OneToOne`, or `undefined` when it states nothing — the single-row
-   * INSERT leaves the column out entirely, the UPDATE leaves the stored key
-   * alone, the batch paths bind NULL.
+   * `@OneToOne`, as the database holds it, or `undefined` when it states
+   * nothing — the single-row INSERT leaves the column out entirely, the
+   * UPDATE leaves the stored key alone, the batch paths bind NULL.
    *
    * An explicit `null` means "no parent" and wins over a stale shadow
    * property. A related instance contributes the key the join column
    * references — its primary key unless the relation names another column
-   * (`references`). **A bare value
-   * is the key itself** — that case is why this lives in one place: every
-   * write path carried a near-copy of this chain, and three of them treated
-   * `{ author: 7 }` as nothing to write. Failing that, the `${property}Id`
-   * shadow (or an explicit `option.fkProperty`) is the fallback, mirroring
+   * (`references`). **A bare value is the key itself** — that case is why
+   * this lives in one place: every write path carried a near-copy of this
+   * chain, and three of them treated `{ author: 7 }` as nothing to write.
+   * Failing that, the `${property}Id` shadow (or an explicit
+   * `option.fkProperty`) is the fallback, mirroring
    * `collectFkPropertyMappings` on reads; a `null` there clears the key too.
    *
    * `part` picks the column of a key over several columns (see
@@ -2412,7 +2430,7 @@ export class WriteExecutor {
         const key = relatedKey
           ? fieldsOf(relatedValue)[this.ctx.propKey(relatedKey)]
           : undefined;
-        if (key !== undefined && key !== null) return key;
+        if (key !== undefined && key !== null) return keyParam(relatedKey!, key);
         // An object without its key yet — the parent a cascade is saving
         // up the stack, which a child or counterpart points back at — takes
         // the shadow key the cascade wrote for it.
@@ -2444,7 +2462,7 @@ export class WriteExecutor {
     relatedValue: unknown,
     part: number,
   ): unknown {
-    const ownValue = itemFields[rel.joinColumns[part].name];
+    const ownValue = this.shadowFkValue(rel, itemFields, part);
     if (relatedValue === undefined) return ownValue;
     const RelatedEntity = rel.getRelatedEntity();
     const columns = rel.joinColumns.map((ref) => ref.name).join(", ");
@@ -2456,7 +2474,7 @@ export class WriteExecutor {
     }
     const pairs = this.resolver.resolveJoinColumnPairs(rel, RelatedEntity) ?? [];
     const related = fieldsOf(relatedValue);
-    const keys = pairs.map((pair) => related[this.ctx.propKey(pair.referenced)]);
+    const keys = pairs.map((pair) => keyParam(pair.referenced, related[this.ctx.propKey(pair.referenced)]));
     const given = keys.filter((key) => key !== undefined && key !== null).length;
     if (given === 0) return ownValue;
     if (given < keys.length) {
@@ -2487,13 +2505,10 @@ export class WriteExecutor {
     return values.find((value) => value !== undefined);
   }
 
-  /** The `${property}Id` (or configured `fkProperty`) value of a relation. */
-  private shadowFkValue(rel: ForeignKeyRelation, itemFields: EntityFields): unknown {
-    let idPropValue = itemFields[`${rel.propertyKey}Id`];
-    if (idPropValue === undefined && rel.fkProperty) {
-      idPropValue = itemFields[rel.fkProperty];
-    }
-    return idPropValue;
+  /** The value an item states for a relation's key under its {@link shadowField}. */
+  private shadowFkValue(rel: ForeignKeyRelation, itemFields: EntityFields, part = 0): unknown {
+    const property = shadowField(rel, itemFields, part);
+    return carriedParam(rel, property, itemFields[property]);
   }
 
   /**
@@ -2548,9 +2563,7 @@ export class WriteExecutor {
       if (itemFields[this.ctx.propKey(column)] !== undefined) continue;
       const fkValue = this.resolveFkValue(fk.relMeta, itemFields, fk.part);
       if (fkValue === undefined) continue;
-      rowValues[fk.declaredAt] = bindParam(
-        this.ctx.applyWriteTransform(column, fkValue, site),
-      );
+      rowValues[fk.declaredAt] = bindParam(fkValue);
     }
     if (discriminator?.declaredAt !== undefined) {
       rowValues[discriminator.declaredAt] = bindParam(discriminator.value);
@@ -2951,7 +2964,7 @@ export class WriteExecutor {
     for (let i = 0; i < items.length; i++) {
       const cascadeId = results[i] ? fieldsOf(results[i])[this.ctx.propKey(pk)] : undefined;
       if (cascadeId !== undefined) {
-        await this.cascadeHandler.cascadeSaveOneToMany(entity, items[i], cascadeId, session);
+        await this.cascadeHandler.cascadeSaveOneToMany(entity, items[i], keyParam(pk, cascadeId), session);
       }
       this.assignGeneratedPk(items[i], this.ctx.propKey(pk), cascadeId);
     }
@@ -4963,9 +4976,9 @@ export class WriteExecutor {
     );
   }
 
-  /** A key the driver gave, as an entity holds it. */
+  /** A key the driver gave, as an entity holds it; a raw `sql` fragment has no value to convert. */
   private entityKey(entity: ClazzType<any>, pk: ColumnMetadata, value: unknown): unknown {
-    if (value === undefined || value === null) return value;
+    if (value === undefined || value === null || isSqlFragment(value)) return value;
     // The range of keys a batch derives is counted in BigInt.
     const given =
       typeof value === "bigint" && pk.options?.type !== "bigint" ? Number(value) : value;
@@ -5530,7 +5543,7 @@ export class WriteExecutor {
           const column = metadata.columns.find(
             (col: ColumnMetadata) => col.name === joinColumn,
           );
-          return column ? [{ rel, part, key: this.ctx.propKey(column) }] : [];
+          return column ? [{ rel, part, column }] : [];
         }),
       );
     const rows = items.map((item) => {
@@ -5542,10 +5555,21 @@ export class WriteExecutor {
           row[key] = source[key];
         }
       }
-      for (const { rel, part, key } of declaredFks) {
+      for (const { rel, part, column } of declaredFks) {
+        const key = this.ctx.propKey(column);
         if (row[key] !== undefined) continue;
         const fkValue = this.resolveFkValue(rel, row, part);
-        if (fkValue !== undefined) row[key] = fkValue;
+        if (fkValue === undefined) continue;
+        // The statement converts a declared column's value, so the key of a
+        // related object is put in that form. A key given bare, or under
+        // the relation's shadow property, is left to the statement.
+        const related = row[rel.propertyKey];
+        const isObject = !!related && typeof related === "object";
+        if (isObject && this.resolveFkValue(rel, { [rel.propertyKey]: related }, part) !== undefined) {
+          row[key] = carriedKeyValue(entity, column, fkValue);
+        } else {
+          row[key] = isObject || related === undefined ? row[shadowField(rel, row, part)] : fkValue;
+        }
       }
       return row as Partial<T>;
     });

@@ -1,4 +1,6 @@
 import type { ColumnMetadata } from "../scanner/ColumnScanner";
+import { isSqlFragment } from "../utils/sqlTag";
+import { columnMetadataRead, hasCustomRead } from "./ColumnReadTransform";
 import { ColumnTypeRegistry } from "./ColumnTypeRegistry";
 import { defaultTemporalColumnRead, isTemporalColumnType } from "./TemporalColumnTransformer";
 
@@ -41,10 +43,46 @@ export function relationKeyOf(
  */
 export function storedKeyValue(column: ColumnMetadata, value: unknown): unknown {
   if (value === undefined || value === null) return value;
-  if (column.transformer?.to) return column.transformer.to(value);
+  const to = writeTransformer(column);
+  return to ? to(value) : value;
+}
+
+/**
+ * The reverse of {@link storedKeyValue}: a key as the database holds it, for
+ * a property or where operand of `column`, which a statement converts again.
+ * Only a column with both directions converts it. The conversions a column
+ * type brings on reads take no part, since writes do not undo them.
+ */
+export function carriedKeyValue(
+  Entity: { name: string },
+  column: ColumnMetadata,
+  stored: unknown,
+): unknown {
+  if (stored === undefined || stored === null || isSqlFragment(stored)) return stored;
+  if (!writeTransformer(column) || !hasCustomRead(column)) return stored;
+  return columnMetadataRead(column, Entity.name)!(stored);
+}
+
+/**
+ * {@link carriedKeyValue} for the column `field` names among `columns`, by
+ * property or by database name. A field that is no column, such as an
+ * undeclared `${relation}Id`, carries the key as the database holds it.
+ */
+export function carriedKey(
+  Entity: { name: string },
+  columns: readonly ColumnMetadata[] | undefined,
+  field: string,
+  stored: unknown,
+): unknown {
+  const column =
+    columns?.find((col) => col.propertyKey === field) ?? columns?.find((col) => col.name === field);
+  return column ? carriedKeyValue(Entity, column, stored) : stored;
+}
+
+function writeTransformer(column: ColumnMetadata): ((value: any) => unknown) | undefined {
+  if (column.transformer?.to) return column.transformer.to;
   const type = column.options?.type;
-  const custom = type ? ColumnTypeRegistry.getInstance().getTransformer(type) : undefined;
-  return custom?.to ? custom.to(value) : value;
+  return type ? ColumnTypeRegistry.getInstance().getTransformer(type)?.to : undefined;
 }
 
 function keyPart(stored: unknown, column: ColumnMetadata): RelationKey | undefined {
