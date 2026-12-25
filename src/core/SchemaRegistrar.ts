@@ -37,7 +37,7 @@ import type { ManyToOneMetadata } from "../decorators/ManyToOne";
 import type { OneToOneMetadata } from "../decorators/OneToOne";
 import { relationJoinColumns } from "../decorators/RelationColumn";
 import { dropColumnSql } from "./generators/columnDropIndexes";
-import { collectTableComputedColumns } from "./generators/entityColumns";
+import { collectTableComputedColumns, tableOwnerEntity } from "./generators/entityColumns";
 import {
   collectTableForeignKeys,
   collectTableRelations,
@@ -481,7 +481,8 @@ export class SchemaRegistrar {
 
     // SINGLE_TABLE children create no table of their own, so they are left
     // out of `entityList` — but the indexes they declare still belong on the
-    // shared table, under the name their metadata resolves to (the root's).
+    // shared table, under the name their metadata resolves to (the root's),
+    // and the join tables of their relations are created like any other.
     const stiChildren: Array<{
       TargetEntity: ClazzType<any>;
       tableName: string;
@@ -524,6 +525,8 @@ export class SchemaRegistrar {
         if (strategy === "SINGLE_TABLE") {
           // No table of its own, but its INSERT stages the tenant value.
           this.injectTenantColumn(TargetEntity, metadata);
+          const rootSchema = this.resolvePinnedSchema(tableOwnerEntity(TargetEntity));
+          if (rootSchema) this.pinJoinTables(TargetEntity, rootSchema);
           stiChildren.push({ TargetEntity, tableName });
           continue;
         }
@@ -715,8 +718,14 @@ export class SchemaRegistrar {
     if (synchronize) {
       const existingEntities = entityList.filter((e) => e.tableExisted);
       if (existingEntities.length > 0) {
+        const existing = existingEntities.map((e) => e.TargetEntity);
+        // Compared as part of the root's table; the join tables of their
+        // relations are compared too.
+        const children = stiChildren
+          .map((child) => child.TargetEntity)
+          .filter((child) => existing.includes(tableOwnerEntity(child)));
         await this.syncExistingTables(
-          existingEntities.map((e) => e.TargetEntity),
+          [...existing, ...children],
           entityList,
           policy,
           enumRun,
@@ -810,7 +819,7 @@ export class SchemaRegistrar {
 
       // Pass 3: create ManyToMany join tables and their FKs.
       await this.registerManyToManyJoinTables(
-        entityList.map((e) => e.TargetEntity),
+        [...entityList, ...stiChildren].map((e) => e.TargetEntity),
       );
     } else if (isDryRun) {
       for (const { tableName } of entityList) {
@@ -1794,12 +1803,17 @@ export class SchemaRegistrar {
     if (!pkCol || !pkCol.options?.type || !driver) {
       return driver ? driver.castType("int") : "INT";
     }
-    let sqlType = driver.castType(pkCol.options.type);
+    const { precision, scale, length } = pkCol.options;
+    let sqlType = driver
+      .castType(pkCol.options.type)
+      .replace("$precision", String(precision ?? 10))
+      .replace("$scale", String(scale ?? 2))
+      .replace("$n", String(length ?? 1));
     // Append length for varchar/char PK types
     const colType = pkCol.options.type;
-    if (pkCol.options.length && pkCol.options.length > 0 && !sqlType.includes("(")
+    if (length && length > 0 && !sqlType.includes("(")
         && (colType === "varchar" || colType === "char")) {
-      sqlType = `${sqlType}(${pkCol.options.length})`;
+      sqlType = `${sqlType}(${length})`;
     }
     return sqlType;
   }
@@ -1898,9 +1912,10 @@ export class SchemaRegistrar {
         []) as ManyToManyMetadata<any>[];
       // The join table follows the owning side's schema: DDL runs through the
       // owner's driver view, and the table is pinned alongside the owner so
-      // runtime queries address it the same way.
-      const driver = this.driverForEntity(entity);
-      const ownerPinnedSchema = this.resolvePinnedSchema(entity);
+      // runtime queries address it the same way. A SINGLE_TABLE child is
+      // where its root is.
+      const driver = this.driverForEntity(tableOwnerEntity(entity));
+      const ownerPinnedSchema = this.resolvePinnedSchema(tableOwnerEntity(entity));
 
       for (const rel of m2mMeta) {
         if (!rel.joinTable) continue;
@@ -1935,7 +1950,7 @@ export class SchemaRegistrar {
         if (ownerPinnedSchema) {
           this.pinTable(ownerTable, ownerPinnedSchema);
         }
-        const relatedPinnedSchema = this.resolvePinnedSchema(relatedEntity);
+        const relatedPinnedSchema = this.resolvePinnedSchema(tableOwnerEntity(relatedEntity));
         if (relatedPinnedSchema) {
           this.pinTable(relatedTable, relatedPinnedSchema);
         }
@@ -1991,7 +2006,7 @@ export class SchemaRegistrar {
           }
           let ddl = `CREATE TABLE IF NOT EXISTS ${wJoinTable} (${body})`;
           if (this.ctx.isMySqlFamily()) ddl += " ENGINE=InnoDB";
-          await driver?.executeRaw(ddl);
+          if (!(await this.runJoinTableDdl(driver, ddl, `Failed to create join table ${joinTableName}`))) continue;
         }
 
         // 3. Add the owning-side FK (ALTER-capable dialects only).
@@ -2002,7 +2017,7 @@ export class SchemaRegistrar {
           !(await driver.hasForeignKey(joinTableName, ownerFkName))
         ) {
           const ddl = `ALTER TABLE ${this.ctx.wrapTable(joinTableName)} ADD CONSTRAINT ${ownerFkName} FOREIGN KEY (${this.ctx.wrap(joinColumn)}) REFERENCES ${this.ctx.wrapTable(ownerTable)}(${this.ctx.wrap(ownerPk)}) ON DELETE CASCADE ON UPDATE CASCADE`;
-          await driver.executeRaw(ddl);
+          await this.runJoinTableDdl(driver, ddl, `Failed to add foreign key ${ownerFkName} to join table ${joinTableName}`);
         }
 
         // 4. Add the inverse-side FK (ALTER-capable dialects only).
@@ -2013,9 +2028,25 @@ export class SchemaRegistrar {
           !(await driver.hasForeignKey(joinTableName, relatedFkName))
         ) {
           const ddl = `ALTER TABLE ${this.ctx.wrapTable(joinTableName)} ADD CONSTRAINT ${relatedFkName} FOREIGN KEY (${this.ctx.wrap(inverseJoinColumn)}) REFERENCES ${this.ctx.wrapTable(relatedTable)}(${this.ctx.wrap(relatedPk)}) ON DELETE CASCADE ON UPDATE CASCADE`;
-          await driver.executeRaw(ddl);
+          await this.runJoinTableDdl(driver, ddl, `Failed to add foreign key ${relatedFkName} to join table ${joinTableName}`);
         }
       }
+    }
+  }
+
+  /** Runs a join table's statement under the active policy. False when it failed and boot goes on. */
+  private async runJoinTableDdl(
+    driver: ISqlDriver | undefined,
+    ddl: string,
+    failure: string,
+  ): Promise<boolean> {
+    try {
+      this.logDdl(`[sync] ${ddl}`, this.activePolicy);
+      await driver?.executeRaw(ddl);
+      return true;
+    } catch (err) {
+      this.handleDdlError(err, failure, this.activePolicy);
+      return false;
     }
   }
 
