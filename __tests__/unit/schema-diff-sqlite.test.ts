@@ -54,7 +54,8 @@ class SqliteDiffPost {
 function createMockQueryRunner(responseMap: Record<string, any[]>): {
   query: jest.Mock;
 } {
-  const mockQuery = jest.fn((sqlInput: string) => {
+  const mockQuery = jest.fn((input: string | { sql: string }) => {
+    const sqlInput = typeof input === "string" ? input : input.sql;
     for (const [key, value] of Object.entries(responseMap)) {
       if (sqlInput.includes(key)) {
         return Promise.resolve(value);

@@ -36,6 +36,7 @@ import {
 import type { ManyToOneMetadata } from "../decorators/ManyToOne";
 import type { OneToOneMetadata } from "../decorators/OneToOne";
 import { relationJoinColumns } from "../decorators/RelationColumn";
+import { dropColumnSql } from "./generators/columnDropIndexes";
 import { collectTableComputedColumns } from "./generators/entityColumns";
 import {
   collectTableForeignKeys,
@@ -1320,54 +1321,77 @@ export class SchemaRegistrar {
     }
 
     // 4. DROP COLUMNS (only in true mode; safe reports and skips)
-    if (isFull || isDryRun) {
-      for (const col of diff.dropColumns) {
-        // FK columns are excluded from DROP (they are managed in pass 2).
-        const tableFkCols = fkColumnsPerTable.get(col.tableName.toLowerCase());
-        if (tableFkCols?.has(col.columnName.toLowerCase())) continue;
+    let drops = diff.dropColumns;
+    while (drops.length > 0) {
+      const col = drops[0];
+      drops = drops.slice(1);
+      // FK columns are excluded from DROP (they are managed in pass 2).
+      const tableFkCols = fkColumnsPerTable.get(col.tableName.toLowerCase());
+      if (tableFkCols?.has(col.columnName.toLowerCase())) continue;
 
-        this.assertDestructiveAllowed(
-          "DROP COLUMN",
-          `${col.tableName}.${col.columnName}`,
-          policy,
-        );
+      const target = `${col.tableName}.${col.columnName}`;
+      const indexes = col.blockingIndexes ?? [];
+      const logged = dropColumnSql(
+        col.tableName,
+        col.columnName,
+        indexes,
+        dialect,
+        (name) => name,
+      );
 
-        if (isDryRun) {
-          this.logger.info(
-            `[dry-run] ALTER TABLE ${col.tableName} DROP COLUMN ${col.columnName}`,
-          );
+      if (isSafe) {
+        safeSkipped.push({ kind: "DROP COLUMN", target, ddl: logged.join("; ") });
+        continue;
+      }
+      if (!isFull && !isDryRun) continue;
+
+      this.assertDestructiveAllowed("DROP COLUMN", target, policy);
+
+      if (isDryRun) {
+        for (const ddl of logged) this.logger.info(`[dry-run] ${ddl}`);
+        continue;
+      }
+      this.logger.warn(
+        `[sync] Dropping column ${target}` +
+          (indexes.length > 0
+            ? ` and the indexes that use it: ${indexes.map((index) => index.indexName).join(", ")}`
+            : ""),
+      );
+      for (const ddl of logged) this.logDdl(`[sync] ${ddl}`, policy);
+      try {
+        if (indexes.length === 0) {
+          await driverForTable(col.tableName).dropColumn(col.tableName, col.columnName);
         } else {
-          this.logger.warn(
-            `[sync] Dropping column ${col.tableName}.${col.columnName}`,
+          const statements = dropColumnSql(
+            this.ctx.wrapTable(col.tableName),
+            col.columnName,
+            indexes,
+            dialect,
+            (name) => this.ctx.wrap(name),
           );
-          this.logDdl(
-            `[sync] ALTER TABLE ${col.tableName} DROP COLUMN ${col.columnName}`,
-            policy,
-          );
-          try {
-            await driverForTable(col.tableName).dropColumn(
-              col.tableName,
-              col.columnName,
-            );
-          } catch (err) {
-            this.handleDdlError(
-              err,
-              `Failed to drop column ${col.tableName}.${col.columnName}`,
-              policy,
-            );
+          // All or nothing: a column that cannot go keeps its indexes.
+          const run = async (target: ISqlDriver) => {
+            for (const statement of statements) await target.executeRaw(statement);
+          };
+          if (statements.length > 1 && driver.runInTransaction) {
+            await driver.runInTransaction((session) => run(session.driver));
+          } else {
+            await run(driver);
           }
         }
-      }
-    } else if (isSafe) {
-      for (const col of diff.dropColumns) {
-        // FK columns are never dropped by the diff pass in any mode.
-        const tableFkCols = fkColumnsPerTable.get(col.tableName.toLowerCase());
-        if (tableFkCols?.has(col.columnName.toLowerCase())) continue;
-        safeSkipped.push({
-          kind: "DROP COLUMN",
-          target: `${col.tableName}.${col.columnName}`,
-          ddl: `ALTER TABLE ${col.tableName} DROP COLUMN ${col.columnName}`,
-        });
+      } catch (err) {
+        this.handleDdlError(err, `Failed to drop column ${target}`, policy);
+        // The others were planned as if it had gone, its indexes included.
+        const connection = this.ctx.getConnection();
+        if (connection) {
+          drops = await new SchemaDiff()
+            .planColumnDrops(
+              { dropColumns: drops },
+              { query: (statement: any) => connection.query(statement) },
+              dialect,
+            )
+            .catch(() => drops);
+        }
       }
     }
 
