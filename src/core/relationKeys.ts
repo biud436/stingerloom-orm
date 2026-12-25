@@ -217,6 +217,11 @@ function columnNamed(
   return columns?.find((col) => col.propertyKey === field) ?? columns?.find((col) => col.name === field);
 }
 
+/** Whether reads convert a value of `column` and writes do not convert it back: a `from` transformer alone. */
+export function convertsOnReadOnly(column: ColumnMetadata): boolean {
+  return hasCustomRead(column) && !writeTransformer(column);
+}
+
 function writeTransformer(column: ColumnMetadata): ((value: any) => unknown) | undefined {
   if (column.transformer?.to) return column.transformer.to;
   const type = column.options?.type;

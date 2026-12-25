@@ -50,7 +50,8 @@ import {
   joinedRootColumns,
 } from "../JoinedChildSource";
 import { columnMetadataRead, hasCustomRead } from "../ColumnReadTransform";
-import { relationKeyOf, carriedKeyValue, storedKeyValue } from "../relationKeys";
+import { isTemporalColumnType } from "../TemporalColumnTransformer";
+import { relationKeyOf, carriedKeyValue, convertsOnReadOnly, storedKeyValue } from "../relationKeys";
 import { assertScalarBindValue } from "../BindValueGuard";
 import { assertKnownColumn, buildColumnNameScope, type IdentifierClause } from "../ColumnNameValidator";
 import { createDialectExpression } from "../../dialects/DialectExpression";
@@ -117,6 +118,13 @@ function batchKey(value: unknown): string {
 /** The value of a key column as a statement binds it; a raw `sql` fragment is spliced as written. */
 function keyParam(col: ColumnMetadata, value: unknown): unknown {
   return isSqlFragment(value) ? value : storedKeyValue(col, value);
+}
+
+/** `key`, by property, as a where clause. There a bare `sql` fragment is a whole condition, not a value. */
+function whereKey<T>(key: Record<string, unknown>): WhereClause<T> {
+  const where: Record<string, unknown> = {};
+  for (const [prop, value] of Object.entries(key)) where[prop] = isSqlFragment(value) ? { eq: value } : value;
+  return whereByProps<T>(where);
 }
 
 /**
@@ -888,7 +896,7 @@ export class WriteExecutor {
           ? carriedKeyValue(entity, col, pkValues[col.name])
           : itemFields[this.ctx.propKey(col)];
       }
-      return whereByProps<T>(where);
+      return whereKey<T>(where);
     };
 
     return {
@@ -1231,18 +1239,16 @@ export class WriteExecutor {
     const where: Record<string, unknown> = {};
     for (const col of pkColumns) {
       const prop = this.ctx.propKey(col);
-      const stored = this.entityKey(entity, col, storedKey.get(col));
-      where[prop] = stored ?? this.insertedKeyValue(op, col);
+      const given = storedKey.get(col);
+      // An entity holds the key as reads convert it, which the database need not find.
+      const stored = this.entityKey(entity, col, given);
+      where[prop] = given == null ? this.insertedKeyValue(op, col) : carriedKeyValue(entity, col, given);
       // The rows it cascades to may refer to it through another relation too.
       if (stored != null && !this.statesKey(op, col) && itemFields[prop] !== stored) {
         itemFields[prop] = stored;
       }
     }
-    const result = await this.ctx.findOneInternal(
-      entity,
-      { where: whereByProps<T>(where) },
-      session,
-    );
+    const result = await this.findInserted(entity, pkColumns, where, session);
 
     const pkVal = storedKey.get(pk) ?? keyParam(pk, this.insertedKeyValue(op, pk));
     await this.completeInsert(op, pkVal, storedKey.has(pk));
@@ -1406,33 +1412,31 @@ export class WriteExecutor {
         if (!unset.includes(col)) key[this.ctx.propKey(col)] = this.insertedKeyValue(op, col);
       }
     }
-    let saved: T | undefined;
+    let saved: T | null | undefined;
     if (generated || unset.length === 0) {
-      saved = (await this.ctx.findOneInternal(
+      saved = await this.findInserted(entity, pkColumns, key, session);
+    } else if (unset.length < pkColumns.length) {
+      const found = await this.ctx.findInternal(
         entity,
-        { where: whereByProps<T>(key) },
+        { where: whereKey<T>(this.withoutTimeOfDates(pkColumns, key)), take: 2, withDeleted: true },
         session,
-      )) as T;
-    } else {
-      if (unset.length < pkColumns.length) {
-        const found = await this.ctx.findInternal(
-          entity,
-          { where: whereByProps<T>(key), take: 2, withDeleted: true },
-          session,
-        );
-        const [only, another] = Array.isArray(found) ? found : [found];
-        if (only && !another) saved = only as T;
+      );
+      const [only, another] = Array.isArray(found) ? found : [found];
+      if (only && !another) saved = only as T;
+    }
+    // A fragment such as `UUID()` gives another value the second time.
+    const unknown = generated
+      ? []
+      : pkColumns.filter((col) => unset.includes(col) || isSqlFragment(key[this.ctx.propKey(col)]));
+    if (!saved && unknown.length > 0) {
+      this.warnUnreportedKey(entity, unknown.map((col) => this.ctx.propKey(col)));
+      const values: Record<string, unknown> = Object.create(entity.prototype);
+      for (const col of metadata.columns) {
+        const prop = this.ctx.propKey(col);
+        const value = unknown.includes(col) ? undefined : (key[prop] ?? itemFields[prop]);
+        if (value !== undefined) values[prop] = value;
       }
-      if (!saved) {
-        this.warnUnreportedKey(entity, unset.map((col) => this.ctx.propKey(col)));
-        const values: Record<string, unknown> = Object.create(entity.prototype);
-        for (const col of metadata.columns) {
-          const prop = this.ctx.propKey(col);
-          const value = key[prop] ?? itemFields[prop];
-          if (value !== undefined) values[prop] = value;
-        }
-        saved = values as T;
-      }
+      saved = values as T;
     }
     await this.completeInsert(
       op,
@@ -1441,7 +1445,72 @@ export class WriteExecutor {
         : keyParam(pk, this.insertedKeyValue(op, pk) ?? fieldsOf(saved)[this.ctx.propKey(pk)]),
       generated?.column === pk,
     );
-    return saved;
+    return saved as T;
+  }
+
+  /**
+   * The row an INSERT just stored under `key`, by property.
+   *
+   * A MySQL DATETIME column holds as many digits of a second as it was
+   * created with, none by default, but a comparison takes all of them. A key
+   * such as `new Date()` then misses its own row. The exact key goes first,
+   * as a DATETIME(3) column holds the milliseconds. When no row has it, not
+   * even a deleted one, the columns are taken for DATETIME(0). A column of
+   * one or two digits is not told apart.
+   */
+  private async findInserted<T>(
+    entity: ClazzType<T>,
+    pkColumns: ColumnMetadata[],
+    key: Record<string, unknown>,
+    session: TransactionSessionManager,
+  ): Promise<T | null> {
+    const exact = this.withoutTimeOfDates(pkColumns, key);
+    const find = (by: Record<string, unknown>, withDeleted = false) =>
+      this.ctx.findOneInternal(entity, { where: whereKey<T>(by), withDeleted }, session) as Promise<T | null>;
+    const found = await find(exact);
+    if (found || !this.ctx.isMySqlFamily()) return found;
+
+    const seconds = this.castTemporalKeys(pkColumns, exact, (type) => type !== "date");
+    if (!seconds || (await find(exact, true))) return found;
+    return find(seconds);
+  }
+
+  /**
+   * `key` with what MySQL stores for a DATE column, which it compares with
+   * the time of a given Date. MySQL rounds to the whole second first, so a
+   * key in the last half second of a day is stored as the next day. MariaDB
+   * cuts the digits off. The cast to DATETIME does what the server does.
+   */
+  private withoutTimeOfDates(
+    pkColumns: ColumnMetadata[],
+    key: Record<string, unknown>,
+  ): Record<string, unknown> {
+    if (!this.ctx.isMySqlFamily()) return key;
+    const seconds = this.castTemporalKeys(pkColumns, key, (type) => type === "date");
+    if (!seconds) return key;
+    for (const [prop, value] of Object.entries(seconds)) {
+      if (value !== key[prop]) seconds[prop] = sql`CAST(${value as Sql} AS DATE)`;
+    }
+    return seconds;
+  }
+
+  /** `key` with its values of the temporal columns `of` picks cast to DATETIME, or undefined when it has none. */
+  private castTemporalKeys(
+    pkColumns: ColumnMetadata[],
+    key: Record<string, unknown>,
+    of: (columnType: string) => boolean,
+  ): Record<string, unknown> | undefined {
+    const cast: Record<string, unknown> = {};
+    for (const col of pkColumns) {
+      const columnType = col.options?.type;
+      if (!columnType || !isTemporalColumnType(columnType) || !of(columnType)) continue;
+      const prop = this.ctx.propKey(col);
+      const value = keyParam(col, key[prop]);
+      if (value instanceof Date || typeof value === "string") {
+        cast[prop] = sql`CAST(${bindParam(value)} AS DATETIME)`;
+      }
+    }
+    return Object.keys(cast).length > 0 ? { ...key, ...cast } : undefined;
   }
 
   /** The value an INSERT stores in a key column: its relation's key, else what the item states. */
@@ -1915,7 +1984,8 @@ export class WriteExecutor {
    * null when each goes through save(): a single item, a composite key, a
    * JOINED child (two tables) or a TABLE_PER_CLASS root (one table per
    * subclass), a row without its key, or one key given twice, which
-   * save() would write twice in order.
+   * save() would write twice in order. A key that cannot be told from the
+   * row's by its value goes through save() too ({@link isPlainKey}).
    *
    * A database-generated key is an UPDATE by its presence, as in save(). A
    * key the caller chooses still needs {@link allRowsExist}.
@@ -1943,10 +2013,21 @@ export class WriteExecutor {
       const present = pk.options?.autoIncrement
         ? !!value
         : value !== undefined && value !== null;
-      if (!present) return null;
+      if (!present || !this.isPlainKey(pk, value)) return null;
       keys.add(batchKey(value));
     }
     return keys.size === items.length ? pk : null;
+  }
+
+  /**
+   * Whether a key an item states has the value that a read of its row gives.
+   * A `sql` fragment, a value that only reads convert, and a date as text do
+   * not, nor does a date with a time in a DATE column.
+   */
+  private isPlainKey(pk: ColumnMetadata, value: unknown): boolean {
+    if (isSqlFragment(value) || convertsOnReadOnly(pk)) return false;
+    const type = pk.options?.type;
+    return !isTemporalColumnType(type) || (value instanceof Date && type !== "date");
   }
 
   /**
@@ -2802,7 +2883,8 @@ export class WriteExecutor {
   }
 
   /**
-   * The saved entities, in the order the items were passed.
+   * The saved entities and their keys as the database holds them, in the
+   * order the items were passed.
    *
    * A driver that returned the rows lets them deserialize directly; otherwise
    * the primary keys are derived per dialect (RETURNING rows, the MySQL
@@ -2817,21 +2899,28 @@ export class WriteExecutor {
     queryResult: DriverExecResult,
     sqliteDefaultRowIds: number[] | null,
     session: TransactionSessionManager,
-  ): Promise<InstanceType<ClazzType<T>>[]> {
+  ): Promise<{ rows: InstanceType<ClazzType<T>>[]; keys: unknown[] }> {
     const hasAutoIncrementPk = pk.options?.autoIncrement === true;
     const useReturning = this.supportsInsertReturning();
     const insertedRows = resultRows(queryResult);
 
     if (useReturning && insertedRows.length > 0 && !this.ctx.hasEagerRelations(entity)) {
       // #369: ResultTransformer maps DB column names → property keys.
-      return ResultTransformerFactory.create().toEntities(entity, {
+      const rows = ResultTransformerFactory.create().toEntities(entity, {
         results: this.returnedRows(entity, insertedRows),
         fields: [],
       }) as InstanceType<ClazzType<T>>[];
+      return { rows, keys: insertedRows.map((row) => row[pk.name]) };
     }
 
     let pkValues: unknown[];
-    const given = (values: unknown[]) => values.map((value) => this.entityKey(entity, pk, value));
+    // The range of keys a batch derives is counted in BigInt. A driver gives
+    // those a number can hold as one.
+    const driverKey = (value: unknown) =>
+      typeof value === "bigint" && (pk.options?.type !== "bigint" || Number.isSafeInteger(Number(value)))
+        ? Number(value)
+        : value;
+    const given = (values: unknown[]) => values.map((value) => carriedKeyValue(entity, pk, driverKey(value)));
     if (useReturning && insertedRows.length > 0) {
       pkValues = given(insertedRows.map((row) => row[pk.name]));
     } else if (this.ctx.isMySqlFamily() && hasAutoIncrementPk) {
@@ -2850,25 +2939,9 @@ export class WriteExecutor {
       // UUID — use client-generated PK values
       pkValues = items.map((item) => fieldsOf(item)[this.ctx.propKey(pk)]);
     }
-    // withDeleted: a row inserted with its @DeletedAt already set is still
-    // one of the saved entities.
-    const found = await this.ctx.findInternal(
-      entity,
-      { where: whereByProps<T>({ [this.ctx.propKey(pk)]: pkValues }), withDeleted: true },
-      session,
-    );
-    const resultArray = Array.isArray(found) ? found : found ? [found] : [];
-    // Matched back to `items` by value: an item may state its key in another
-    // form than the read gives it, and a date or bytes are a new object.
-    const keyOf = (value: unknown) => relationKeyOf([storedKeyValue(pk, value)], [pk]);
-    const resultMap = new Map<unknown, InstanceType<ClazzType<T>>>();
-    for (const row of resultArray) {
-      resultMap.set(
-        keyOf(fieldsOf(row)[this.ctx.propKey(pk)]),
-        row as InstanceType<ClazzType<T>>,
-      );
-    }
-    const saved = pkValues.map((id) => resultMap.get(keyOf(id)));
+    const saved = convertsOnReadOnly(pk)
+      ? await this.readOneByOne(entity, pk, pkValues, session)
+      : await this.readAtOnce(entity, pk, pkValues, session);
     const missing = saved.filter((row) => row === undefined).length;
     if (missing > 0) {
       throw new OrmError(
@@ -2879,7 +2952,49 @@ export class WriteExecutor {
           "auto_increment_increment = 1.",
       );
     }
-    return saved as InstanceType<ClazzType<T>>[];
+    return { rows: saved as InstanceType<ClazzType<T>>[], keys: pkValues.map((id) => keyParam(pk, id)) };
+  }
+
+  /** The rows of `pkValues`, in order, from one SELECT. Undefined for a key without a row. */
+  private async readAtOnce<T>(
+    entity: ClazzType<T>,
+    pk: ColumnMetadata,
+    pkValues: unknown[],
+    session: TransactionSessionManager,
+  ): Promise<(T | undefined)[]> {
+    // withDeleted: a row inserted with its @DeletedAt already set is still
+    // one of the saved entities.
+    const found = await this.ctx.findInternal(
+      entity,
+      { where: whereByProps<T>({ [this.ctx.propKey(pk)]: pkValues }), withDeleted: true },
+      session,
+    );
+    const rows = Array.isArray(found) ? found : found ? [found] : [];
+    // Matched back by value: an item may state its key in another form than
+    // the read gives it, and a date or bytes are a new object.
+    const keyOf = (value: unknown) => relationKeyOf([storedKeyValue(pk, value)], [pk]);
+    const byKey = new Map(rows.map((row) => [keyOf(fieldsOf(row)[this.ctx.propKey(pk)]), row as T]));
+    return pkValues.map((id) => byKey.get(keyOf(id)));
+  }
+
+  /**
+   * As {@link readAtOnce}, for a key that reads convert and writes do not
+   * convert back: two keys may convert to one value, so the rows of one
+   * SELECT cannot be told apart.
+   */
+  private async readOneByOne<T>(
+    entity: ClazzType<T>,
+    pk: ColumnMetadata,
+    pkValues: unknown[],
+    session: TransactionSessionManager,
+  ): Promise<(T | undefined)[]> {
+    const rows: (T | undefined)[] = [];
+    for (const key of pkValues) {
+      const where = whereKey<T>({ [this.ctx.propKey(pk)]: key });
+      const row = await this.ctx.findOneInternal(entity, { where, withDeleted: true }, session);
+      rows.push((row as T | null) ?? undefined);
+    }
+    return rows;
   }
 
   /** afterInsert hooks, events and subscribers for a whole batch. */
@@ -2949,7 +3064,7 @@ export class WriteExecutor {
       session,
     );
 
-    const results = await this.collectBatchInsertResults(
+    const { rows: results, keys } = await this.collectBatchInsertResults(
       entity,
       pk,
       items,
@@ -2963,7 +3078,8 @@ export class WriteExecutor {
     for (let i = 0; i < items.length; i++) {
       const cascadeId = results[i] ? fieldsOf(results[i])[this.ctx.propKey(pk)] : undefined;
       if (cascadeId !== undefined) {
-        await this.cascadeHandler.cascadeSaveOneToMany(entity, items[i], keyParam(pk, cascadeId), session);
+        const stored = hasCustomRead(pk) ? keys[i] : keyParam(pk, cascadeId);
+        await this.cascadeHandler.cascadeSaveOneToMany(entity, items[i], stored, session);
       }
       this.assignGeneratedPk(items[i], this.ctx.propKey(pk), cascadeId);
     }
