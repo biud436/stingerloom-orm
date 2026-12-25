@@ -15,6 +15,7 @@ import {
   withDeclaredSize,
 } from "./SchemaDiff";
 import { mySqlModifyDefinition } from "./mySqlModifyColumn";
+import { postgresTypeActions } from "./postgresTypeChange";
 import {
   SchemaGenerator,
   SchemaDialect,
@@ -1440,7 +1441,9 @@ export class SchemaDiffMigrationGenerator {
     const out: string[] = [];
     if (col.typeChanged !== false) {
       const typeStr = this.renderColumnType(col, dialect);
-      out.push(`ALTER TABLE ${table} ALTER COLUMN ${column} TYPE ${typeStr}`);
+      out.push(
+        `ALTER TABLE ${table} ${postgresTypeActions(col, column, typeStr, "up").join(", ")}`,
+      );
       out.push(...alterSequenceSql(col, typeStr));
     }
     const targetNullable = col.nullable !== false;
@@ -1477,8 +1480,10 @@ export class SchemaDiffMigrationGenerator {
     // PostgreSQL
     const out: string[] = [];
     if (col.typeChanged !== false) {
-      const typeStr = col.currentType ?? "VARCHAR(255)";
-      out.push(`ALTER TABLE ${table} ALTER COLUMN ${column} TYPE ${typeStr}`);
+      const typeStr = col.currentColumnType ?? col.currentType ?? "VARCHAR(255)";
+      out.push(
+        `ALTER TABLE ${table} ${postgresTypeActions(col, column, typeStr, "down").join(", ")}`,
+      );
       out.push(...alterSequenceSql(col, typeStr));
     }
     const targetNullable = col.nullable !== false;

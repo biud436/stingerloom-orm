@@ -38,6 +38,7 @@ import {
   readPostgresDefault,
   readSqliteDefault,
 } from "./columnDefaults";
+import { convertsValues, generatedKeyDefault } from "./postgresTypeChange";
 import {
   readMariaDbColumnChecks,
   readMariaDbJsonColumns,
@@ -82,16 +83,19 @@ export interface ColumnChange {
    * when the column declares no default, and a `down` migration restores it.
    * Set on alterColumns under {@link SchemaDiffOptions.detectDefaults}. On
    * MySQL / MariaDB it is set without that option too, unless the column
-   * changes to a type of another kind, which may not accept the default.
+   * changes to a type of another kind, which may not accept the default. On
+   * PostgreSQL it is set as well when the column's values have to be converted
+   * with `USING`, which needs the default dropped and set again.
    */
   currentDefault?: string | null;
   currentType?: string;
   /**
-   * MySQL / MariaDB: the column's whole current type as the server reports
-   * it in `COLUMN_TYPE` (`varchar(20)`, `enum('a','b')`, `decimal(10,2)`),
-   * where `currentType` holds only the type name. A `down` migration restores
-   * the column to it. Set on alterColumns; undefined on other dialects and on
-   * hand-built diffs.
+   * The column's whole current type as the server reports it, where
+   * `currentType` holds only the type name: MySQL's `COLUMN_TYPE`
+   * (`varchar(20)`, `enum('a','b')`) or PostgreSQL's `format_type()`
+   * (`character varying(20)`, `text[]`, an enum type by name). A `down`
+   * migration restores the column to it. Set on alterColumns; undefined on
+   * SQLite and on hand-built diffs.
    */
   currentColumnType?: string;
   /**
@@ -476,7 +480,7 @@ interface DbColumnInfo {
   character_maximum_length?: number | null;
   numeric_precision?: number | null;
   numeric_scale?: number | null;
-  /** MySQL / MariaDB only: the full type, `COLUMN_TYPE`. */
+  /** The full type: MySQL's `COLUMN_TYPE`, PostgreSQL's `format_type()`. */
   column_type?: string | null;
   /** The catalog's default text (PostgreSQL, MySQL / MariaDB). */
   column_default?: string | null;
@@ -1091,25 +1095,40 @@ export class SchemaDiff {
           ? await readDefault(dbCol)
           : undefined;
 
+        const types = {
+          columnType: declared.ddl,
+          comparisonType: declared.compare,
+          currentType: dbCol.data_type,
+        };
+        const converts =
+          dialect === "postgres" &&
+          !this.typesMatch(expectedType, actualType, dialect) &&
+          convertsValues({ tableName, columnName: colName, ...types });
+        const defaultValue =
+          col.options?.default === undefined && converts
+            ? generatedKeyDefault(col.options, dbCol.column_default)
+            : col.options?.default;
+
         const alter = async (typeChanged: boolean): Promise<ColumnChange> => ({
           tableName,
           ...pin,
           columnName: colName,
-          columnType: declared.ddl,
-          comparisonType: declared.compare,
-          currentType: dbCol.data_type,
+          ...types,
           ...(dbCol.column_type
             ? { currentColumnType: dbCol.column_type }
             : {}),
           ...(currentEnumValues ? { currentEnumValues } : {}),
-          ...(col.options?.default !== undefined
-            ? { defaultValue: col.options.default }
-            : {}),
-          ...(currentDefault
-            ? { currentDefault: currentDefault.sql ?? null }
-            : dialect === "mysql" && (!typeChanged || sameKindOfType(actualType, expectedType))
-              ? { currentDefault: (await readDefault(dbCol)).sql ?? null }
-              : {}),
+          ...(defaultValue !== undefined ? { defaultValue } : {}),
+          // Read without `detectDefaults` too where changing the type replaces
+          // the default: a PostgreSQL USING conversion, which has to drop even
+          // a DEFAULT NULL, and MySQL's MODIFY COLUMN.
+          ...(converts
+            ? { currentDefault: dbCol.column_default ?? null }
+            : currentDefault
+              ? { currentDefault: currentDefault.sql ?? null }
+              : dialect === "mysql" && (!typeChanged || sameKindOfType(actualType, expectedType))
+                ? { currentDefault: (await readDefault(dbCol)).sql ?? null }
+                : {}),
           ...(dialect === "mysql"
             ? {
                 currentExtras: {
@@ -1159,7 +1178,8 @@ export class SchemaDiff {
           result.alterColumns.push(await alter(false));
         }
 
-        // MySQL's MODIFY COLUMN above already writes the declared default.
+        // MySQL's MODIFY COLUMN above already writes the declared default, and
+        // so does a PostgreSQL change that converts the values.
         const declaredDefault = col.options?.default;
         if (
           currentDefault &&
@@ -1167,7 +1187,7 @@ export class SchemaDiff {
           !col.options?.primary &&
           !col.options?.autoIncrement &&
           !col.options?.generationStrategy &&
-          !(dialect === "mysql" && result.alterColumns.length > alterCount) &&
+          !((dialect === "mysql" || converts) && result.alterColumns.length > alterCount) &&
           !defaultMatches(declaredDefault, currentDefault)
         ) {
           result.alterDefaults!.push({
@@ -1908,7 +1928,7 @@ export class SchemaDiff {
 
     const pgSchema = schema ?? "public";
     rawResult = await queryRunner.query(
-      sql`SELECT column_name, data_type, is_nullable, character_maximum_length, numeric_precision, numeric_scale, column_default FROM information_schema.columns WHERE table_schema = ${pgSchema} AND table_name = ${tableName}`,
+      sql`SELECT column_name, data_type, is_nullable, character_maximum_length, numeric_precision, numeric_scale, column_default, (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attrelid = format('%I.%I', table_schema, table_name)::regclass AND a.attnum = ordinal_position) AS column_type FROM information_schema.columns WHERE table_schema = ${pgSchema} AND table_name = ${tableName}`,
     );
     return this.normalizeRows(rawResult);
   }
