@@ -104,6 +104,22 @@ describe("NodeSqliteHandle", () => {
     expect(stmt.returnArrays).toEqual([true]);
   });
 
+  it("returns a BLOB as a Buffer over the same bytes, in object and array rows", () => {
+    const bytes = new Uint8Array([9, 1, 2, 9]).subarray(1, 3);
+    const row = Object.assign(Object.create(null), { id: 1, data: bytes, none: null });
+    const objects = new NodeSqliteHandle(fakeDatabase(fakeStatement({ all: () => [row] })));
+    const [read] = objects.prepare("SELECT 1").all();
+    expect(Buffer.isBuffer(read.data)).toBe(true);
+    expect(read).toEqual({ id: 1, data: Buffer.from([1, 2]), none: null });
+
+    const arrays = new NodeSqliteHandle(
+      fakeDatabase(fakeStatement({ all: () => [[1, bytes, null]] })),
+    );
+    const stmt = arrays.prepare("SELECT 1");
+    stmt.raw!(true);
+    expect(stmt.all()).toEqual([[1, Buffer.from([1, 2]), null]]);
+  });
+
   it("is a reader exactly when the statement has result columns", () => {
     const select = new NodeSqliteHandle(
       fakeDatabase(fakeStatement({ columns: () => [{ name: "id", type: "INTEGER" }] })),
