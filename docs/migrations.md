@@ -945,9 +945,20 @@ On MySQL / MariaDB, a foreign key constraint needs an index on its column, and t
 
 A column added to an existing table gets its declared `default`, as it would in CREATE TABLE, so the rows already there take that value. Without one, a NOT NULL text, number or boolean column is backfilled with `''`, `0` or `FALSE`, and any other NOT NULL column (a date, an enum, JSON) is added nullable with a warning. SQLite cannot add a column with an expression default such as `"(CURRENT_TIMESTAMP)"`. There the column is added without it, and a warning names it.
 
-On MySQL / MariaDB, a column is altered with `MODIFY COLUMN`, which replaces the whole column definition. The statement therefore carries the declared `default` as well, so a column whose type, length or ENUM values change keeps its default. When the declared default differs from the one in the database, that statement writes the declared one. In a generated migration, a column that declares no default keeps the one it has, and `down()` restores the previous default.
+On MySQL / MariaDB, a column is altered with `MODIFY COLUMN`, which replaces the whole column definition. `synchronize` and `migrate:generate` therefore repeat the parts that do not change:
 
-Because a restart after such an edit would otherwise look like a successful sync, both say so. When a table already existed, `synchronize` logs one line per boot listing the kinds your entities can run into -- a default is only listed when some column declares one, and so on:
+- The declared `default`. When it differs from the one in the database, the statement writes the declared one.
+- The default of a column that declares none.
+- `AUTO_INCREMENT`, `ON UPDATE CURRENT_TIMESTAMP`, `INVISIBLE`, the comment, a collation other than the table's, and on MariaDB a `CHECK` written in the column's definition. The `json_valid()` check of a JSON column is the exception: it belongs to the type and goes with it.
+- The type, when only the nullability changes. A `decimal(20,6)` column that the entity declares as `decimal` keeps its precision and scale.
+
+A default that no entity declares may not suit a type of another kind, for example when a `varchar` becomes an `int`. `synchronize` removes it whenever the kind changes. A generated migration keeps it, so take it out of the statement if the new type does not accept it. Numeric types are one kind, and so are `char` and `varchar`, the `text` types, and `datetime` and `timestamp`.
+
+On MySQL / MariaDB the generated `down()` restores the previous definition.
+
+On PostgreSQL, a serial key changed from `int` to `bigint` also gets `ALTER SEQUENCE ... AS BIGINT`. Without it the sequence stops at 2147483647.
+
+A restart after an edit that the diff does not compare would look like a successful sync, so both say so. When a table already existed, `synchronize` logs one line per boot listing the kinds your entities can run into -- a default is only listed when some column declares one, and so on:
 
 ```
 INFO [SchemaRegistrar] [sync] synchronize does not apply these to existing tables: changed column defaults, removed or redefined indexes. Write a migration for them (see docs/migrations.md#what-the-schema-diff-does-not-compare).

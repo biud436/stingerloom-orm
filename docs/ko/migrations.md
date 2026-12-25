@@ -973,9 +973,20 @@ MySQL / MariaDB의 외래 키 제약 조건은 컬럼에 인덱스가 있어야 
 
 기존 테이블에 추가되는 컬럼은 CREATE TABLE에서처럼 선언한 `default`를 갖고 추가됩니다. 그래서 이미 있던 행에도 그 값이 들어갑니다. 선언한 기본값이 없으면 NOT NULL 텍스트·숫자·불리언 컬럼은 각각 `''`, `0`, `FALSE`로 채웁니다. 날짜, enum, JSON 같은 그 밖의 NOT NULL 컬럼은 경고와 함께 nullable로 추가합니다. SQLite는 `"(CURRENT_TIMESTAMP)"` 같은 표현식 기본값으로 컬럼을 추가하지 못합니다. 그래서 그 컬럼은 기본값 없이 추가하고 경고에 컬럼 이름을 남깁니다.
 
-MySQL / MariaDB에서는 `MODIFY COLUMN`으로 컬럼을 변경합니다. 이 SQL 문은 컬럼 정의 전체를 교체합니다. 그래서 이 SQL 문에는 선언한 `default`도 함께 들어갑니다. 덕분에 타입, 길이, ENUM 값이 바뀐 컬럼도 기본값을 유지합니다. 선언한 기본값이 데이터베이스의 기본값과 다르면 이 SQL 문은 데이터베이스의 기본값을 선언한 값으로 교체합니다. 생성된 마이그레이션에서는 `default`를 선언하지 않은 컬럼이 원래 기본값을 유지합니다. 그리고 `down()`은 이전 기본값을 복원합니다.
+MySQL / MariaDB에서는 `MODIFY COLUMN`으로 컬럼을 변경합니다. 이 SQL 문은 컬럼 정의 전체를 교체합니다. 그래서 `synchronize`와 `migrate:generate`는 바뀌지 않은 부분도 이 SQL 문에 함께 넣습니다.
 
-이런 수정 뒤에 재시작하면 동기화가 성공한 것처럼 보이기 쉽습니다. 그래서 `synchronize`와 `migrate:generate`는 모두 이 사실을 알립니다. 이미 있던 테이블이 하나라도 있으면 `synchronize`는 부팅할 때마다 로그를 한 줄 남깁니다. 이 로그에는 엔티티가 실제로 쓰는 종류만 나열됩니다. 예를 들어 `default`는 어떤 컬럼이 선언했을 때만 목록에 들어갑니다.
+- 선언한 `default`를 넣습니다. 데이터베이스의 기본값과 다르면 선언한 값으로 교체합니다.
+- `default`를 선언하지 않은 컬럼에는 데이터베이스의 기본값을 넣습니다.
+- `AUTO_INCREMENT`, `ON UPDATE CURRENT_TIMESTAMP`, `INVISIBLE`, 주석, 테이블과 다른 콜레이션(collation)을 넣습니다. MariaDB에서는 컬럼 정의에 직접 쓴 CHECK 제약 조건도 넣습니다. JSON 컬럼의 `json_valid()`는 예외입니다. 이 제약 조건은 JSON 타입에 딸려 있어서 타입을 바꾸면 사라집니다.
+- NULL 허용 여부만 바뀌면 데이터베이스의 타입을 그대로 넣습니다. 예를 들어 엔티티가 `decimal`로 선언한 `decimal(20,6)` 컬럼은 정밀도와 스케일이 그대로입니다.
+
+엔티티가 선언하지 않은 기본값은 종류가 다른 타입에 맞지 않을 수 있습니다. `varchar`를 `int`로 바꾸는 경우가 그 예입니다. 타입의 종류가 달라지면 `synchronize`는 기본값을 제거합니다. 반면 생성된 마이그레이션에는 기본값이 남습니다. 새 타입에 맞지 않는 기본값이면 SQL 문에서 직접 지우세요. 숫자 타입은 모두 같은 종류로 봅니다. `char`와 `varchar`, `text` 계열, `datetime`과 `timestamp`도 각각 같은 종류입니다.
+
+MySQL / MariaDB에서 생성된 `down()`은 이전 정의를 복원합니다.
+
+PostgreSQL에서는 serial 키의 타입을 `int`에서 `bigint`로 바꾸면 `ALTER SEQUENCE ... AS BIGINT`도 실행합니다. 시퀀스(sequence)는 타입을 바꾸지 않으면 2147483647에서 멈추기 때문입니다.
+
+diff가 비교하지 않는 항목을 수정한 뒤에 재시작하면 동기화가 성공한 것처럼 보이기 쉽습니다. 그래서 `synchronize`와 `migrate:generate`는 모두 이 사실을 알립니다. 이미 있던 테이블이 하나라도 있으면 `synchronize`는 부팅할 때마다 로그를 한 줄 남깁니다. 이 로그에는 엔티티가 실제로 쓰는 종류만 나열됩니다. 예를 들어 `default`는 어떤 컬럼이 선언했을 때만 목록에 들어갑니다.
 
 ```
 INFO [SchemaRegistrar] [sync] synchronize does not apply these to existing tables: changed column defaults, removed or redefined indexes. Write a migration for them (see docs/migrations.md#what-the-schema-diff-does-not-compare).

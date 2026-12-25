@@ -478,7 +478,7 @@ WHERE "name" ILIKE $1
 -- parameters: ['%alice%']
 ```
 
-`ILIKE`는 대소문자를 무시하는 PostgreSQL 확장입니다. "Alice", "ALICE", "alice"가 모두 매칭됩니다. MySQL의 `LIKE`는 collation에 따라 다르지만 기본적으로 대소문자를 구분하지 않습니다. 그래서 `ilike`는 PostgreSQL에서만 필요합니다.
+`ILIKE`는 대소문자를 무시하는 PostgreSQL 확장입니다. "Alice", "ALICE", "alice"가 모두 매칭됩니다. MySQL의 `LIKE`는 콜레이션에 따라 다르지만 기본적으로 대소문자를 구분하지 않습니다. 그래서 `ilike`는 PostgreSQL에서만 필요합니다.
 
 ### NULL 연산자
 
