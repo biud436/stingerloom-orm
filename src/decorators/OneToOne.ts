@@ -156,11 +156,12 @@ export function OneToOne<T>(
       option,
     };
 
-    const existing = Reflect.getMetadata(ONE_TO_ONE_TOKEN, cls);
+    const existing: OneToOneMetadata<T>[] = Reflect.getMetadata(ONE_TO_ONE_TOKEN, cls) || [];
+    const filtered = existing.filter((r) => r.propertyKey !== metadata.propertyKey);
 
     Reflect.defineMetadata(
       ONE_TO_ONE_TOKEN,
-      [...(existing || []), metadata],
+      [...filtered, metadata],
       cls,
     );
 

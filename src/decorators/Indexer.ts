@@ -120,12 +120,12 @@ export function Index(
     }
     const injectParam = ReflectManager.getType<any>(target, propertyKey);
 
-    const indexes = Reflect.getMetadata(INDEX_TOKEN, target);
+    const indexes: IndexMetadata[] = Reflect.getMetadata(INDEX_TOKEN, target) ?? [];
 
     Reflect.defineMetadata(
       INDEX_TOKEN,
       [
-        ...(indexes || []),
+        ...indexes.filter((index) => index.name !== propertyKey.toString()),
         {
           target,
           name: propertyKey.toString(),
