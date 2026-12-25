@@ -21,6 +21,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseClient } from "../../src/DatabaseClient";
+import { ENTITY_TOKEN } from "../../src/decorators/Entity";
 import type { EntityCodeStyle } from "../../src/introspection/EntityCodeBuilder";
 import {
   GeneratedEntity,
@@ -47,6 +48,10 @@ const TABLES = [
   `${P}store_orders`,
   `${P}order_items`,
   `${P}shipments`,
+  `${P}countries`,
+  `${P}cities`,
+  `${P}streets`,
+  `${P}twins`,
 ];
 
 function sourceDdl(type: TestDriverConfig["type"]): string[] {
@@ -115,6 +120,44 @@ function sourceDdl(type: TestDriverConfig["type"]): string[] {
          order_order_no INTEGER,
          FOREIGN KEY (order_store_code, order_order_no) REFERENCES "${P}store_orders"(store_code, order_no)
        )`,
+      // Foreign keys to columns that are not the primary key.
+      `CREATE TABLE "${P}countries" (
+         id SERIAL PRIMARY KEY,
+         code VARCHAR(2) NOT NULL,
+         uid UUID NOT NULL,
+         area NUMERIC(20,4) NOT NULL,
+         status "${P}status" NOT NULL
+       )`,
+      `CREATE UNIQUE INDEX "${P}uq_countries_code" ON "${P}countries" (code)`,
+      `CREATE UNIQUE INDEX "${P}uq_countries_uid" ON "${P}countries" (uid)`,
+      `CREATE UNIQUE INDEX "${P}uq_countries_area" ON "${P}countries" (area)`,
+      `CREATE UNIQUE INDEX "${P}uq_countries_status" ON "${P}countries" (status)`,
+      `CREATE TABLE "${P}cities" (
+         id SERIAL PRIMARY KEY,
+         country_code VARCHAR(2) NOT NULL REFERENCES "${P}countries"(code) ON DELETE CASCADE,
+         country_status "${P}status" DEFAULT 'live' REFERENCES "${P}countries"(status),
+         zip VARCHAR(5) NOT NULL,
+         country_uid UUID REFERENCES "${P}countries"(uid),
+         country_area NUMERIC(20,4) REFERENCES "${P}countries"(area),
+         twin_zip VARCHAR(5)
+       )`,
+      `CREATE UNIQUE INDEX "${P}uq_cities_country" ON "${P}cities" (country_code)`,
+      `CREATE UNIQUE INDEX "${P}uq_cities_zip" ON "${P}cities" (zip)`,
+      `ALTER TABLE "${P}cities" ADD FOREIGN KEY (twin_zip) REFERENCES "${P}cities"(zip)`,
+      // References a column that is a foreign key itself.
+      `CREATE TABLE "${P}streets" (
+         id SERIAL PRIMARY KEY,
+         city_country_code VARCHAR(2) NOT NULL REFERENCES "${P}cities"(country_code)
+       )`,
+      // Join columns named like their properties.
+      `CREATE TABLE "${P}twins" (
+         id SERIAL PRIMARY KEY,
+         status "${P}status" REFERENCES "${P}countries"(status),
+         "cityZip" VARCHAR(5) NOT NULL REFERENCES "${P}cities"(zip),
+         other_zip VARCHAR(5)
+       )`,
+      `CREATE UNIQUE INDEX "${P}uq_twins_zip" ON "${P}twins" ("cityZip")`,
+      `ALTER TABLE "${P}twins" ADD FOREIGN KEY (other_zip) REFERENCES "${P}twins"("cityZip")`,
     ];
   }
   return [
@@ -175,6 +218,47 @@ function sourceDdl(type: TestDriverConfig["type"]): string[] {
        order_store_code VARCHAR(8) NOT NULL,
        order_order_no INT NULL,
        CONSTRAINT \`${P}fk_shipments_order\` FOREIGN KEY (order_store_code, order_order_no) REFERENCES \`${P}store_orders\` (store_code, order_no)
+     ) ENGINE=InnoDB`,
+    // Foreign keys to columns that are not the primary key.
+    `CREATE TABLE \`${P}countries\` (
+       id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+       code VARCHAR(2) NOT NULL,
+       area DECIMAL(20,4) NOT NULL,
+       status ENUM('draft','live') NOT NULL,
+       UNIQUE KEY \`${P}uq_countries_code\` (code),
+       UNIQUE KEY \`${P}uq_countries_area\` (area),
+       UNIQUE KEY \`${P}uq_countries_status\` (status)
+     ) ENGINE=InnoDB`,
+    `CREATE TABLE \`${P}cities\` (
+       id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+       country_code VARCHAR(2) NOT NULL,
+       country_status ENUM('draft','live') NULL DEFAULT 'live',
+       zip VARCHAR(5) NOT NULL,
+       country_area DECIMAL(20,4) NULL,
+       twin_zip VARCHAR(5) NULL,
+       UNIQUE KEY \`${P}uq_cities_country\` (country_code),
+       UNIQUE KEY \`${P}uq_cities_zip\` (zip),
+       CONSTRAINT \`${P}fk_cities_code\` FOREIGN KEY (country_code) REFERENCES \`${P}countries\` (code) ON DELETE CASCADE,
+       CONSTRAINT \`${P}fk_cities_area\` FOREIGN KEY (country_area) REFERENCES \`${P}countries\` (area),
+       CONSTRAINT \`${P}fk_cities_status\` FOREIGN KEY (country_status) REFERENCES \`${P}countries\` (status),
+       CONSTRAINT \`${P}fk_cities_twin\` FOREIGN KEY (twin_zip) REFERENCES \`${P}cities\` (zip)
+     ) ENGINE=InnoDB`,
+    // References a column that is a foreign key itself.
+    `CREATE TABLE \`${P}streets\` (
+       id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+       city_country_code VARCHAR(2) NOT NULL,
+       CONSTRAINT \`${P}fk_streets_city\` FOREIGN KEY (city_country_code) REFERENCES \`${P}cities\` (country_code)
+     ) ENGINE=InnoDB`,
+    // Join columns named like their properties.
+    `CREATE TABLE \`${P}twins\` (
+       id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+       status ENUM('draft','live') NULL,
+       cityZip VARCHAR(5) NOT NULL,
+       other_zip VARCHAR(5) NULL,
+       UNIQUE KEY \`${P}uq_twins_zip\` (cityZip),
+       CONSTRAINT \`${P}fk_twins_status\` FOREIGN KEY (status) REFERENCES \`${P}countries\` (status),
+       CONSTRAINT \`${P}fk_twins_zip\` FOREIGN KEY (cityZip) REFERENCES \`${P}cities\` (zip),
+       CONSTRAINT \`${P}fk_twins_other\` FOREIGN KEY (other_zip) REFERENCES \`${P}twins\` (cityZip)
      ) ENGINE=InnoDB`,
   ];
 }
@@ -253,7 +337,7 @@ describe.each(drivers)(
 
     /** Runs `fn` on a fresh connection, synchronizing `entities` first when given. */
     async function withConnection<T>(
-      fn: (query: (q: any) => Promise<any>) => Promise<T>,
+      fn: (query: (q: any) => Promise<any>, conn: any) => Promise<T>,
       entities?: () => any[],
     ): Promise<T> {
       const conn = await createTestConnection(
@@ -262,10 +346,38 @@ describe.each(drivers)(
       );
       try {
         const connector = DatabaseClient.getInstance().getConnection();
-        return await fn((q) => connector.query(q));
+        return await fn((q) => connector.query(q), conn);
       } finally {
         await conn.cleanup();
       }
+    }
+
+    /** A foreign key column declared besides its relation reads and writes as any other. */
+    async function saveAndRead(_query: unknown, { em, options: { entities } }: any): Promise<void> {
+      const [Country, City, Twin] = ["countries", "cities", "twins"].map((table) =>
+        entities.find((entity: any) => Reflect.getMetadata(ENTITY_TOKEN, entity)?.name === `${P}${table}`),
+      );
+      const uid = type === "postgres" ? { uid: "0190a5d0-0000-7000-8000-000000000001" } : {};
+      await em.save(Country, { code: "KR", area: "1.5", status: "live", ...uid });
+      await em.save(City, { zip: "1", countryCode: "KR", countryStatus: "live" });
+      const read = () => em.findOne(City, { where: { zip: "1" } });
+      const city = await read();
+      expect(city).toMatchObject({ countryCode: "KR", countryStatus: "live" });
+      city.countryStatus = null;
+      await em.save(City, city);
+      expect(await read()).toMatchObject({ countryCode: "KR", countryStatus: null });
+
+      await em.save(Twin, { cityZipKey: "1", statusKey: "live" });
+      const where = { cityZipKey: "1" };
+      const twin = await em.findOne(Twin, { where });
+      expect(twin).toMatchObject({ cityZipKey: "1", statusKey: "live" });
+      twin.statusKey = null;
+      await em.save(Twin, twin);
+      expect(await em.findOne(Twin, { where, relations: ["cityZip"] })).toMatchObject({
+        cityZipKey: "1",
+        statusKey: null,
+        cityZip: { id: city.id },
+      });
     }
 
     async function introspect(
@@ -316,7 +428,7 @@ describe.each(drivers)(
         await withConnection(async (query) => {
           for (const statement of dropDdl(type)) await query(statement);
         });
-        await withConnection(async () => undefined, () => loadGenerated(paths));
+        await withConnection(saveAndRead, () => loadGenerated(paths));
 
         const second = await introspect(style);
         const innoDb = type === "mysql";

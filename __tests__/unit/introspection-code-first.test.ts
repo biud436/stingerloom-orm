@@ -250,28 +250,70 @@ describe("buildEntityModel — round-trip fidelity", () => {
     );
   });
 
-  it("flags a foreign key that does not reference the target's primary key", () => {
+  const varchar = (column_name: string) => ({
+    column_name,
+    data_type: "character varying",
+    is_nullable: "NO",
+    character_maximum_length: 255,
+  });
+  const id = { column_name: "id", data_type: "integer", is_nullable: "NO", is_identity: "YES" };
+  const context = { primaryKeysByTable: { users: ["id"], orders: ["id"] } };
+
+  it("declares a foreign key to a column that is not the target's primary key", () => {
     const model = buildEntityModel(
       "orders",
-      [
-        { column_name: "id", data_type: "integer", is_nullable: "NO", is_identity: "YES" },
-        { column_name: "user_email", data_type: "character varying", is_nullable: "NO", character_maximum_length: 255 },
-      ],
+      [id, varchar("user_email")],
       ["id"],
-      [
-        {
-          column_name: "user_email",
-          referenced_table: "users",
-          referenced_column: "email",
-        },
-      ],
+      [{ column_name: "user_email", referenced_table: "users", referenced_column: "email" }],
       "postgres",
       [],
-      { primaryKeysByTable: { users: ["id"], orders: ["id"] } },
+      context,
     );
-
     const relation = model.fields.find((f) => f.kind === "manyToOne");
-    expect(relation?.warnings?.[0]).toContain("is not");
-    expect(relation?.warnings?.[0]).toContain("primary key");
+    expect(relation).toMatchObject({ fkColumn: "user_email", referencedColumn: "email" });
+    expect(relation?.warnings).toBeUndefined();
+  });
+
+  it("flags a composite foreign key that does not reference the target's whole primary key", () => {
+    const key = (column: string) => ({
+      column_name: `user_${column}`,
+      referenced_table: "users",
+      referenced_column: column,
+      constraint_name: "orders_user_fkey",
+    });
+    const model = buildEntityModel(
+      "orders",
+      [id, varchar("user_email"), varchar("user_region")],
+      ["id"],
+      [key("email"), key("region")],
+      "postgres",
+      [],
+      context,
+    );
+    expect(model.fields.map((f) => f.kind)).not.toContain("manyToOne");
+    expect(model.notes).toEqual([expect.stringContaining("not the primary key of")]);
+  });
+
+  it("keeps a MySQL index on a foreign key that is not declared", () => {
+    const key = (column: string) => ({
+      column_name: `user_${column}`,
+      referenced_table: "users",
+      referenced_column: column,
+      constraint_name: "orders_user_fkey",
+    });
+    const columns = ["user_email", "user_region"];
+    const indexesOf = (primaryKey: string[]) =>
+      buildEntityModel(
+        "orders",
+        [id, ...columns.map(varchar)],
+        ["id"],
+        [key("email"), key("region")],
+        "mysql",
+        [{ name: "orders_user_fkey", column_names: columns, is_unique: false }],
+        { primaryKeysByTable: { users: primaryKey } },
+      ).classIndexes.map((idx) => idx.columns);
+    expect(indexesOf(["id"])).toEqual([["userEmail", "userRegion"]]);
+    // The server creates it for a foreign key that is.
+    expect(indexesOf(["email", "region"])).toEqual([]);
   });
 });

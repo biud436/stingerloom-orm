@@ -317,7 +317,7 @@ Some things genuinely cannot survive the trip. None of them is dropped silently:
 | SQLite declarations whose affinity the ORM changes (`DATETIME`, `DATE`, `JSON`) | Flagged. The ORM declares `TEXT`, whose affinity stores some values differently (`'123'` stays text under TEXT but becomes an integer under the NUMERIC affinity of `DATETIME`). `BOOLEAN` → `INTEGER` keeps the affinity and is not flagged |
 | A composite foreign key that does not reference the target's whole primary key | Its columns stay plain columns; the note names the constraint to recreate in a migration |
 | A foreign key to a table that is not generated (excluded, or in another schema) | Kept as a plain column instead of a relation that would import a class that does not exist |
-| A foreign key that references a non-primary-key column | Flagged. Schema generation always builds the constraint against the target's primary key |
+| A foreign key to a column that is not unique (MariaDB, and MySQL before 8.4, allow one) | Declared and flagged: the relation loads only one of the rows that share a value |
 | A partial, expression, full-text, prefix-length, descending, `INCLUDE` or non-btree index | Not declared — recreating it without that part would build a different index (a broader unique one, even). The note gives its definition |
 | A generated (computed) column | Emitted as a plain column and flagged |
 | A default or `ON UPDATE` that a timestamp decorator replaces | Flagged; the ORM fills the column in instead |
@@ -416,7 +416,7 @@ A single-column `INTEGER PRIMARY KEY` (not `INT PRIMARY KEY`, and not in a `WITH
 
 When the generator discovers a foreign key to a table it is also generating, it:
 
-1. **Skips** the FK columns from `@Column` output (replaced by the relation).
+1. **Skips** the FK columns from `@Column` output (replaced by the relation), except [the ones a relation cannot declare alone](#fk-columns-declared-besides-the-relation).
 2. **Emits** a `@ManyToOne` + `@RelationColumn` pair pointing to the referenced table, with the constraint's `onDelete` / `onUpdate` when they are anything but `NO ACTION`. A foreign key over several columns gets one relation with a list; see [Composite Foreign Keys](#composite-foreign-keys).
 3. **Sorts** relations by the position of their first FK column in the table so the output is deterministic.
 
@@ -493,6 +493,12 @@ export class PostCommentClosure {
   descendant!: Relation<PostComment>;
 }
 ```
+
+### FK Columns Declared Besides the Relation
+
+A relation has no option for the values of an `enum` or the element type of an array, so such a foreign key column gets a `@Column` besides the relation. So does one that another foreign key references.
+
+When the foreign key covers only that column, its property is never spelled like the column, because the ORM would not read the column into it. A column `status` becomes `statusKey`, and the relation is named `status`. For a column such as `country_status`, the property `countryStatus` already has the relation's usual name, so the relation is named after the target class.
 
 ---
 
@@ -619,7 +625,7 @@ The original type tables, kept for callers that used them directly. The generato
 | Method | Signature | Description |
 |--------|-----------|-------------|
 | `constructor` | `(options?: EntityCodeBuilderOptions)` | Builder with optional import path and output style |
-| `build(table, columns, pks, fks, dialect, indexes?, context?)` | `(...): string` | TypeScript entity source from `DbColumn` rows, through the same pipeline as the generator. `context.primaryKeysByTable` lets the builder flag a FK that points at a non-primary-key column |
+| `build(table, columns, pks, fks, dialect, indexes?, context?)` | `(...): string` | TypeScript entity source from `DbColumn` rows, through the same pipeline as the generator. `context.primaryKeysByTable` lets the builder flag a composite foreign key that does not reference the target's whole primary key |
 | `emit(model)` | `(model: EntityModel): string` | Spell out an already-lowered model in this builder's style |
 | `tableNameToClassName(table)` | `(string): string` | snake_case table → PascalCase class |
 | `classNameToFileName(className)` | `(string): string` | PascalCase class → kebab-case file name |

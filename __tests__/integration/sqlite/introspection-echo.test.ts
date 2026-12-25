@@ -92,6 +92,32 @@ const FAITHFUL_DDL = [
      order_order_no INTEGER,
      FOREIGN KEY (order_store_id, order_order_no) REFERENCES store_orders(store_id, order_no)
    )`,
+  // Foreign keys to columns that are not the primary key.
+  `CREATE TABLE countries (
+     id INTEGER PRIMARY KEY,
+     code VARCHAR(2) NOT NULL,
+     area REAL NOT NULL
+   )`,
+  `CREATE UNIQUE INDEX uq_countries_code ON countries(code)`,
+  `CREATE UNIQUE INDEX uq_countries_area ON countries(area)`,
+  `CREATE TABLE cities (
+     id INTEGER PRIMARY KEY,
+     country_code VARCHAR(2) NOT NULL,
+     zip VARCHAR(5) NOT NULL,
+     country_area REAL,
+     twin_zip VARCHAR(5),
+     FOREIGN KEY (country_code) REFERENCES countries(code) ON DELETE CASCADE,
+     FOREIGN KEY (country_area) REFERENCES countries(area),
+     FOREIGN KEY (twin_zip) REFERENCES cities(zip)
+   )`,
+  `CREATE UNIQUE INDEX uq_cities_country ON cities(country_code)`,
+  `CREATE UNIQUE INDEX uq_cities_zip ON cities(zip)`,
+  // References a column that is a foreign key itself.
+  `CREATE TABLE streets (
+     id INTEGER PRIMARY KEY,
+     city_country_code VARCHAR(2) NOT NULL,
+     FOREIGN KEY (city_country_code) REFERENCES cities(country_code)
+   )`,
   // Would be class `Error`, which shadows the global the metadata refers to.
   `CREATE TABLE errors (
      id INTEGER PRIMARY KEY,
