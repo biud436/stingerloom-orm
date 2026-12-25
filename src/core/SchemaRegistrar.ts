@@ -37,6 +37,7 @@ import type { ManyToOneMetadata } from "../decorators/ManyToOne";
 import type { OneToOneMetadata } from "../decorators/OneToOne";
 import { relationJoinColumns } from "../decorators/RelationColumn";
 import { dropColumnSql } from "./generators/columnDropIndexes";
+import { joinColumnSource } from "./generators/RelatedPkTypeResolver";
 import { collectTableComputedColumns, tableOwnerEntity, withTableEnumValues } from "./generators/entityColumns";
 import {
   collectTableForeignKeys,
@@ -2402,12 +2403,13 @@ export class SchemaRegistrar {
           mappingTableMetadata.name || this.ctx.getNameStrategy(mappingEntity);
 
         // Add the joinColumn first if the column is missing from the table.
-        // Derive the FK column type from the referenced entity's PK type so
-        // UUID/varchar/bigint PKs aren't silently coerced to INT (#284).
+        // Derive the FK column type from the column it references so
+        // UUID/varchar/bigint keys aren't silently coerced to INT (#284).
         if (driver) {
           const columnExists = await driver.hasColumn(tableName, joinColumn);
           if (!columnExists) {
-            const fkColumnType = this.resolvePkColumnType(mappingEntity) + " NULL";
+            const held = joinColumnSource(mappingTableMetadata.columns, manyToOneItem.references);
+            const fkColumnType = this.columnSqlType(held) + " NULL";
             await driver.addColumn(tableName, joinColumn, fkColumnType);
           }
         }

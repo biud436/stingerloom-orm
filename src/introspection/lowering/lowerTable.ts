@@ -1,3 +1,4 @@
+import { joinColumnShape } from "../../core/generators/RelatedPkTypeResolver";
 import type { ColumnType } from "../../decorators/Column";
 import type { DialectTypes } from "../catalog/DialectCatalog";
 import { isNumberLiteral } from "../catalog/sqlLiterals";
@@ -354,21 +355,19 @@ function lowerRelation(
     );
   }
 
-  // The join column is created from the relation column's type and the
-  // referenced primary key's length — there is no other option for it. Only
-  // checkable when the referenced table was read too.
+  // The join column is created from the relation column's type and the size of
+  // the referenced column — there is no option for the size. Only checkable
+  // when the referenced table was read too.
   const target = ctx.tables?.get(fk.referencedTable);
   if (target) {
-    const targetLength = targetPrimaryKeyLength(target, ctx);
-    const created = ctx.oracle.render(
-      { type: choice.orm.type, ...(targetLength !== undefined ? { length: targetLength } : {}) },
-      at,
-    );
+    const held = { options: targetColumnType(target, referencedColumn, ctx) };
+    const isKey = target.primaryKey.includes(referencedColumn);
+    const created = ctx.oracle.render(joinColumnShape(isKey ? held : undefined, held, choice.orm.type), at);
     if (ctx.types.compareTypes(col.type, created.created) === "different") {
       warnings.push(
         `The database declares "${col.nativeType}" for "${columnName}", but the ` +
           `relation's join column is created as "${created.ddl}" — its type comes ` +
-          "from the relation column and its length from the referenced primary key.",
+          "from the relation column and its length from the referenced column.",
       );
     }
   }
@@ -415,7 +414,7 @@ function lowerCompositeRelation(
     const choice = ctx.oracle.choose(col.type, at);
     const referencedColumn = fk.referencedColumns[i];
     if (target) {
-      const targetLength = targetColumnLength(target, referencedColumn, ctx);
+      const targetLength = targetColumnType(target, referencedColumn, ctx)?.length;
       const created = ctx.oracle.render(
         { type: choice.orm.type, ...(targetLength !== undefined ? { length: targetLength } : {}) },
         at,
@@ -453,19 +452,10 @@ function lowerCompositeRelation(
   return relation;
 }
 
-/** Length of a target column as the generated target entity declares it. */
-function targetColumnLength(target: TableIR, column: string, ctx: LoweringContext): number | undefined {
+/** The type of a target column as the generated target entity declares it. */
+function targetColumnType(target: TableIR, column: string, ctx: LoweringContext): TypeChoice["orm"] | undefined {
   const col = target.columns.find((c) => c.name === column);
-  if (!col) return undefined;
-  return ctx.oracle.choose(col.type, { tableName: target.name, columnName: col.name }).orm.length;
-}
-
-/** Length of the referenced primary key as the generated target entity declares it. */
-function targetPrimaryKeyLength(target: TableIR, ctx: LoweringContext): number | undefined {
-  if (target.primaryKey.length !== 1) return undefined;
-  const pk = target.columns.find((c) => c.name === target.primaryKey[0]);
-  if (!pk) return undefined;
-  return ctx.oracle.choose(pk.type, { tableName: target.name, columnName: pk.name }).orm.length;
+  return col && ctx.oracle.choose(col.type, { tableName: target.name, columnName: col.name }).orm;
 }
 
 function describeTypeLoss(col: ColumnIR, choice: TypeChoice): string | null {

@@ -690,8 +690,8 @@ interface ManyToManyOption<T> {
 type CascadeOption = boolean | ("insert" | "update" | "delete" | "remove")[];
 
 interface RelationColumnOption {
-  name?: string;              // 외래 키 컬럼 이름 (생략하면 {propertyName}Id로 추론)
-  type?: ColumnType;          // 외래 키 컬럼 타입 (생략하면 대상 기본 키 타입으로 추론)
+  name?: string;              // 조인 컬럼 이름 (생략하면 {propertyName}Id로 추론)
+  type?: ColumnType;          // 조인 컬럼 타입 (생략하면 참조 컬럼의 타입)
   nullable?: boolean;         // 기본값: true
   referencedColumn?: string;  // 대상 참조 컬럼 (기본값: 기본 키)
 }

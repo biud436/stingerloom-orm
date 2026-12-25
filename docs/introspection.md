@@ -426,7 +426,7 @@ When the generator discovers a foreign key to a table it is also generating, it:
 author!: Relation<User>;
 ```
 
-`@RelationColumn` spells out the FK column's own `type` and `nullable` instead of leaving them to be inferred from the target's primary key — that inference defaults the column to NULL-able, which would quietly drop a `NOT NULL` from the source schema. The join column takes its length from the referenced primary key; when that would change the column (a `varchar` FK with a length of its own), the relation is flagged.
+`@RelationColumn` spells out the FK column's own `type` and `nullable` instead of leaving them to be inferred from the column it references — that inference defaults the column to NULL-able, which would quietly drop a `NOT NULL` from the source schema. The join column takes its length from the referenced column; when that would change the column (a `varchar` FK with a length of its own), the relation is flagged.
 
 On MySQL, `RESTRICT` is read as `NO ACTION` — InnoDB checks both immediately, and MariaDB reports `RESTRICT` for a key declared with neither.
 

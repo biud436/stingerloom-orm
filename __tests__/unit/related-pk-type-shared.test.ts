@@ -2,10 +2,7 @@
 import "reflect-metadata";
 import { SchemaGenerator } from "../../src/core/generators/SchemaGenerator";
 import { SchemaDiff } from "../../src/core/generators/SchemaDiff";
-import {
-  inferRelatedPkType,
-  findPrimaryKeyType,
-} from "../../src/core/generators/RelatedPkTypeResolver";
+import { inferJoinColumnShape, joinColumnShape } from "../../src/core/generators/RelatedPkTypeResolver";
 import { Entity } from "../../src/decorators/Entity";
 import { Column } from "../../src/decorators/Column";
 import { PrimaryGeneratedColumn } from "../../src/decorators/PrimaryGeneratedColumn";
@@ -13,12 +10,9 @@ import { PrimaryColumn } from "../../src/decorators/PrimaryColumn";
 import { ManyToOne } from "../../src/decorators/ManyToOne";
 import { RelationColumn } from "../../src/decorators/RelationColumn";
 
-// ─────────────────────────────────────────────────
-// SchemaGenerator(CREATE TABLE)와 SchemaDiff(마이그레이션 diff)가 각자
-// 들고 있던 findPrimaryKeyType/inferRelatedPkType 축자 복제를 공용 헬퍼로
-// 통합 — 한쪽만 고쳐져 DDL과 diff가 서로 다른 FK 타입을 산출하는 부류의
-// 회귀(무한 diff 루프)를 계약으로 고정한다.
-// ─────────────────────────────────────────────────
+// SchemaGenerator (CREATE TABLE) and SchemaDiff (migrations) share one source
+// for the type of a join column. If they disagreed, every diff would alter
+// the column again.
 
 @Entity()
 class RpkAccount {
@@ -27,16 +21,9 @@ class RpkAccount {
 
   @Column({ type: "varchar", length: 50 })
   handle!: string;
-}
 
-@Entity()
-class RpkSession {
-  @PrimaryGeneratedColumn()
-  id!: number;
-
-  @ManyToOne(() => RpkAccount, (a: any) => a.sessions)
-  @RelationColumn({ name: "account_id" })
-  account!: RpkAccount;
+  @Column({ type: "enum", enumValues: ["a", "b"] })
+  plan!: string;
 }
 
 @Entity()
@@ -48,31 +35,113 @@ class RpkCompositeParent {
   seq!: number;
 }
 
-describe("RelatedPkTypeResolver — DDL과 diff의 단일 FK 타입 소스", () => {
-  it("inferRelatedPkType이 대상 PK 타입(bigint)을 추론해야 함", () => {
-    expect(inferRelatedPkType(RpkSession, "account")).toBe("bigint");
+@Entity()
+class RpkSession {
+  @PrimaryGeneratedColumn()
+  id!: number;
+
+  @ManyToOne(() => RpkAccount, (a: any) => a.sessions)
+  @RelationColumn({ name: "account_id" })
+  account!: RpkAccount;
+
+  @ManyToOne(() => RpkAccount, (a: any) => a.sessions, { createForeignKeyConstraints: false })
+  @RelationColumn({ name: "handle_a", referencedColumn: "handle" })
+  byHandle!: RpkAccount;
+
+  @ManyToOne(() => RpkAccount, (a: any) => a.sessions, { references: "handle", createForeignKeyConstraints: false })
+  @RelationColumn({ name: "handle_b" })
+  byReferences!: RpkAccount;
+
+  @ManyToOne(() => RpkAccount, (a: any) => a.sessions, {
+    joinColumn: "handle_c",
+    references: "handle",
+    createForeignKeyConstraints: false,
+  })
+  byJoinColumn!: RpkAccount;
+
+  @ManyToOne(() => RpkAccount, (a: any) => a.sessions, { createForeignKeyConstraints: false })
+  @RelationColumn({ name: "plan", referencedColumn: "plan" })
+  byPlan!: RpkAccount;
+
+  @ManyToOne(() => RpkAccount, (a: any) => a.sessions, { createForeignKeyConstraints: false })
+  @RelationColumn({ name: "handle_typed", type: "varchar", referencedColumn: "handle" })
+  byTyped!: RpkAccount;
+
+  @ManyToOne(() => RpkCompositeParent, (p: any) => p.sessions, { createForeignKeyConstraints: false })
+  @RelationColumn({ name: "region_id" })
+  region!: RpkCompositeParent;
+}
+
+const varchar = (length: number): any => ({ options: { type: "varchar", length } });
+
+describe("the type and length of a join column", () => {
+  const shape = (propertyKey: string, options: object = {}) =>
+    inferJoinColumnShape(RpkSession, { propertyKey, ...options });
+
+  it("is that of the primary key, the first one of several", () => {
+    expect(shape("account").type).toBe("bigint");
+    expect(shape("region").type).toBe("uuid");
   });
 
-  it("CREATE TABLE의 FK 컬럼 타입과 diff ADD COLUMN 타입이 일치해야 함", async () => {
-    // CREATE TABLE path
-    const gen = new SchemaGenerator({ dialect: "postgres" });
-    const ddl = gen.generateCreateTableDDL(RpkSession);
-    expect(ddl).toContain('"account_id" BIGINT');
+  it("is that of the column the relation references", () => {
+    expect(shape("byHandle", { referencedColumn: "handle" })).toMatchObject({ type: "varchar", length: 50 });
+    expect(shape("byReferences")).toMatchObject({ type: "varchar", length: 50 });
+  });
 
-    // diff path: DB에 account_id가 없다고 응답 → ADD COLUMN 타입 확인
+  it("does not follow an enum, whose type is its own", () => {
+    expect(shape("byPlan", { referencedColumn: "plan" }).type).toBe("bigint");
+  });
+
+  it("is that of a decimal with its digits", () => {
+    const decimal: any = { options: { type: "decimal", precision: 20, scale: 4 } };
+    expect(joinColumnShape(varchar(36), decimal)).toEqual({ type: "decimal", precision: 20, scale: 4 });
+    expect(joinColumnShape(varchar(36), decimal, "decimal")).toEqual({ type: "decimal", precision: 20, scale: 4 });
+  });
+
+  it("is int for a relation without a target", () => {
+    expect(joinColumnShape(undefined, undefined).type).toBe("int");
+  });
+
+  it("leaves a declared text one, as long as the column it references", () => {
+    expect(shape("byTyped", { type: "varchar", referencedColumn: "handle" })).toMatchObject({
+      type: "varchar",
+      length: 50,
+    });
+    const key: any = { options: { type: "int", length: 11 } };
+    const lengthFor = (options: object) => joinColumnShape(key, { options }, "varchar").length;
+    expect(lengthFor({ type: "uuid" })).toBe(36);
+    expect(lengthFor({ type: "text", length: 0 })).toBe(255);
+    expect(lengthFor({ type: "char", length: 3 })).toBe(3);
+    // Without a limit on PostgreSQL, so the join column has none either.
+    expect(lengthFor({ type: "varchar" })).toBeUndefined();
+    expect(joinColumnShape(key, key, "varchar").length).toBe(11);
+  });
+
+  it("has no length for another declared type", () => {
+    expect(joinColumnShape(varchar(36), varchar(50), "bigint")).toEqual({ type: "bigint" });
+  });
+
+  it("is the same in CREATE TABLE and in the ADD COLUMN of a diff", async () => {
+    const ddl = new SchemaGenerator({ dialect: "postgres" }).generateCreateTableDDL(RpkSession);
+    expect(ddl).toContain('"account_id" BIGINT');
+    for (const column of ["handle_a", "handle_b", "handle_c", "handle_typed"]) {
+      expect(ddl).toContain(`"${column}" VARCHAR(50)`);
+    }
+
+    // The database reports a table without the join columns.
     const runner = {
       query: jest.fn(() =>
-        Promise.resolve([
-          { column_name: "id", data_type: "integer", is_nullable: "NO" },
-        ]),
+        Promise.resolve([{ column_name: "id", data_type: "integer", is_nullable: "NO" }]),
       ),
     };
     const diff = await new SchemaDiff().diff([RpkSession], runner, "postgres");
-    const fk = diff.addColumns.find((c) => c.columnName === "account_id");
-    expect(fk?.columnType).toBe("BIGINT");
-  });
-
-  it("복합 PK는 첫 primary 컬럼 타입만 반환 (문서화된 한계)", () => {
-    expect(findPrimaryKeyType(RpkCompositeParent)).toBe("uuid");
+    const added = Object.fromEntries(diff.addColumns.map((c) => [c.columnName, c.columnType]));
+    expect(added).toMatchObject({
+      account_id: "BIGINT",
+      handle_a: "VARCHAR(50)",
+      handle_b: "VARCHAR(50)",
+      handle_c: "VARCHAR(50)",
+      handle_typed: "VARCHAR(50)",
+    });
   });
 });

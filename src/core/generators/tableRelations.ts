@@ -1,6 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { ClazzType } from "../../utils";
-import { COLUMN_TOKEN } from "../../decorators/Column";
 import { ColumnMetadata } from "../../scanner/ColumnScanner";
 import type { ManyToOneMetadata } from "../../decorators/ManyToOne";
 import type { OneToOneMetadata } from "../../decorators/OneToOne";
@@ -14,6 +13,7 @@ import type { CreateTableForeignKey } from "../../dialects/SqlDriver";
 import { InheritanceResolver } from "../InheritanceResolver";
 import { RelationMetadataResolver, joinColumnPairsIn, pairsInKeyOrder } from "../RelationMetadataResolver";
 import type { NamingStrategy } from "./NamingStrategy";
+import { joinColumnShape, joinColumnSource, primaryOf } from "./RelatedPkTypeResolver";
 
 /** A relation whose join column a table holds, and the class declaring it. */
 export interface TableRelation<R> {
@@ -31,7 +31,15 @@ export interface TableForeignKey extends CreateTableForeignKey {
 /** A join column a relation needs that no entity column declares. */
 export interface JoinColumnDef {
   name: string;
-  options: { type: any; length?: number; nullable: boolean };
+  options: { type: any; length?: number; precision?: number; scale?: number; nullable: boolean };
+  /** See `EntityColumnDef.holdsOther`. */
+  holdsOther?: boolean;
+}
+
+/** The column a join column holds, and the primary key of its table: itself for a part of a composite key. */
+interface HeldColumn {
+  held?: ColumnMetadata;
+  key?: ColumnMetadata;
 }
 
 const inheritance = new InheritanceResolver();
@@ -123,23 +131,15 @@ export function collectTableRelations(
 
 /**
  * Builds a column definition for a join column that has no explicit entity
- * column, typed after the column it references — the referenced entity's
- * PK unless `referenced` names another (#284) — and nullable unless the
+ * column, typed after the column it references (#284) and nullable unless the
  * relation's `@RelationColumn` says otherwise.
  */
 export function buildJoinColumnDef(
   joinColumn: string,
-  referencedEntity: ClazzType<any>,
+  { held, key }: HeldColumn,
   owningEntity?: ClazzType<any>,
-  referenced?: ColumnMetadata,
 ): JoinColumnDef {
-  const columns = (Reflect.getMetadata(
-    COLUMN_TOKEN,
-    referencedEntity.prototype,
-  ) ?? []) as ColumnMetadata[];
-  const pkCol = referenced ?? columns.find((c) => c.options?.primary);
-
-  // An explicit @RelationColumn wins over the inferred target-PK shape: it
+  // An explicit @RelationColumn wins over the inferred shape: it
   // is the only place the FK column's own type and NOT NULL live. A key over
   // several columns declares them per column.
   let declared: { type?: RelationColumnMetadata["type"]; nullable?: boolean } | undefined;
@@ -160,10 +160,10 @@ export function buildJoinColumnDef(
   return {
     name: joinColumn,
     options: {
-      type: declared?.type ?? pkCol?.options?.type ?? "int",
-      length: pkCol?.options?.length,
+      ...joinColumnShape(key, held, declared?.type),
       nullable: declared?.nullable ?? true,
     },
+    holdsOther: held !== key,
   };
 }
 
@@ -226,14 +226,13 @@ export function collectTableForeignKeys(
 
   const pushJoinColumnIfMissing = (
     joinColumn: string,
-    referencedEntity: ClazzType<any>,
+    column: HeldColumn,
     { declaredBy, shared }: Omit<TableRelation<unknown>, "relation">,
-    referenced?: ColumnMetadata,
   ) => {
     const key = joinColumn.toLowerCase();
     if (existingCols.has(key)) return;
     existingCols.add(key);
-    const def = buildJoinColumnDef(joinColumn, referencedEntity, declaredBy, referenced);
+    const def = buildJoinColumnDef(joinColumn, column, declaredBy);
     if (shared) def.options.nullable = true;
     extraColumns.push(def);
   };
@@ -253,7 +252,7 @@ export function collectTableForeignKeys(
     const pairs = joinColumnPairsIn(joinColumns, referencedMeta.columns);
     if (!pairs) return;
     for (const pair of pairs) {
-      pushJoinColumnIfMissing(pair.joinColumn, referencedEntity, owned, pair.referenced);
+      pushJoinColumnIfMissing(pair.joinColumn, { held: pair.referenced, key: pair.referenced }, owned);
     }
     if (option?.createForeignKeyConstraints === false) return;
     const keyPairs = pairsInKeyOrder(pairs, referencedMeta.columns);
@@ -294,8 +293,12 @@ export function collectTableForeignKeys(
     }
     const referencedMeta = resolver.resolveEntityMetadata(referencedEntity);
     if (!referencedMeta) return;
+    const column = {
+      held: joinColumnSource(referencedMeta.columns, references),
+      key: primaryOf(referencedMeta.columns),
+    };
     if (option?.createForeignKeyConstraints === false) {
-      pushJoinColumnIfMissing(joinColumn, referencedEntity, owned);
+      pushJoinColumnIfMissing(joinColumn, column, owned);
       return;
     }
     const referencedColumn =
@@ -316,7 +319,7 @@ export function collectTableForeignKeys(
       onDelete: option?.onDelete,
       onUpdate: option?.onUpdate,
     });
-    pushJoinColumnIfMissing(joinColumn, referencedEntity, owned);
+    pushJoinColumnIfMissing(joinColumn, column, owned);
   };
 
   for (const owned of manyToOnes) {
