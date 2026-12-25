@@ -38,6 +38,7 @@ import {
   readPostgresDefault,
   readSqliteDefault,
 } from "./columnDefaults";
+import { enumValueChange, mergeEnumValues } from "./enumValueChange";
 import { convertsValues, generatedKeyDefault } from "./postgresTypeChange";
 import {
   readMariaDbColumnChecks,
@@ -184,8 +185,18 @@ export interface RenameCandidate {
 }
 
 export interface EnumChange {
+  /**
+   * The type a column of an existing table uses, which can differ from the
+   * declared `enumName`: PostgreSQL keeps a column's type when the column is
+   * renamed.
+   */
   enumName: string;
   addValues: string[];
+  /**
+   * The existing value that a value of `addValues` goes before, so that the
+   * type keeps the declared order. A value without an entry goes to the end.
+   */
+  addBefore?: Record<string, string>;
   removeValues: string[];
   isNew: boolean;
 }
@@ -484,6 +495,10 @@ interface DbColumnInfo {
   column_type?: string | null;
   /** The catalog's default text (PostgreSQL, MySQL / MariaDB). */
   column_default?: string | null;
+  /** PostgreSQL only: the type's own name, which `data_type` hides for an enum. */
+  udt_name?: string | null;
+  /** PostgreSQL only: the schema of that type. */
+  udt_schema?: string | null;
   /** MySQL / MariaDB only: `EXTRA`, which marks an expression default. */
   extra?: string | null;
   /** MySQL / MariaDB only. */
@@ -988,6 +1003,8 @@ export class SchemaDiff {
     // Compares a renamed column with what the database has under its old name.
     const compareRenamed = new Map<string, (rename: RenamedColumn) => Promise<void>>();
 
+    // PostgreSQL: by table, the type of each column that is not built in.
+    const namedTypes = new Map<string, Map<string, string>>();
     const existingSqliteTables = new Map<
       string,
       { entity: ClazzType<any>; dbColumns: DbColumnInfo[] }
@@ -1025,6 +1042,16 @@ export class SchemaDiff {
         dbColumnMap.set(nameKey(col.column_name), col);
       }
       if (sqliteRebuilds) existingSqliteTables.set(tableName, { entity, dbColumns });
+      if (dialect === "postgres") {
+        namedTypes.set(
+          tableName,
+          new Map(
+            dbColumns
+              .filter((c) => c.udt_name && c.udt_schema === (schema ?? "public"))
+              .map((c) => [c.column_name, c.udt_name!]),
+          ),
+        );
+      }
 
       const entityColumnNames = new Set<string>();
 
@@ -1290,17 +1317,18 @@ export class SchemaDiff {
       );
     }
 
-    // Detect ENUM changes (PostgreSQL only)
-    if (dialect === "postgres") {
-      await this.detectEnumChanges(result, entities, queryRunner, schema);
-    }
-
     // Detect column renames: match 1:1 add/drop pairs with same type per table
     this.detectRenames(result, dialect);
     // A renamed column may have changed in other ways too: its length, its
     // nullability, its default. Those changes run on its new name.
     for (const rename of result.renamedColumns ?? []) {
       await compareRenamed.get(rename.tableName)?.(rename);
+    }
+
+    // Detect ENUM changes (PostgreSQL only), once renames are known: a renamed
+    // column keeps the type named after its old name.
+    if (dialect === "postgres") {
+      await this.detectEnumChanges(result, entities, namedTypes, queryRunner, schema);
     }
 
     if (sqliteRebuilds) {
@@ -1928,7 +1956,7 @@ export class SchemaDiff {
 
     const pgSchema = schema ?? "public";
     rawResult = await queryRunner.query(
-      sql`SELECT column_name, data_type, is_nullable, character_maximum_length, numeric_precision, numeric_scale, column_default, (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attrelid = format('%I.%I', table_schema, table_name)::regclass AND a.attnum = ordinal_position) AS column_type FROM information_schema.columns WHERE table_schema = ${pgSchema} AND table_name = ${tableName}`,
+      sql`SELECT column_name, data_type, is_nullable, character_maximum_length, numeric_precision, numeric_scale, column_default, udt_name, udt_schema, (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attrelid = format('%I.%I', table_schema, table_name)::regclass AND a.attnum = ordinal_position) AS column_type FROM information_schema.columns WHERE table_schema = ${pgSchema} AND table_name = ${tableName}`,
     );
     return this.normalizeRows(rawResult);
   }
@@ -2199,77 +2227,64 @@ export class SchemaDiff {
   }
 
   /**
-   * Detect ENUM type changes for PostgreSQL.
-   * For new tables, marks enums as isNew. For existing tables, queries pg_enum/pg_type
-   * to compare current vs expected values.
+   * Detect ENUM type changes for PostgreSQL: compares the values each type has
+   * with those that all of its columns declare. A type that does not exist is
+   * marked as isNew.
    */
   private async detectEnumChanges(
     result: SchemaDiffResult,
     entities: ClazzType<any>[],
+    namedTypes: Map<string, Map<string, string>>,
     queryRunner: QueryRunner,
     schema?: string,
   ): Promise<void> {
-    const processedEnums = new Set<string>();
+    const valuesOf = new Map<string, Promise<string[]>>();
+    const currentValues = (enumName: string): Promise<string[]> => {
+      let values = valuesOf.get(enumName);
+      if (!values) {
+        values = this.getPostgresEnumValues(queryRunner, enumName, schema);
+        valuesOf.set(enumName, values);
+      }
+      return values;
+    };
 
+    // By type: the values that all of its columns declare.
+    const declaredValues = new Map<string, string[]>();
     for (const entity of entities) {
       const tableName = this.getTableName(entity);
-      const entityColumns = this.getEntityColumns(entity);
-      const isNewTable = result.addTables.includes(tableName);
 
-      for (const col of entityColumns) {
+      for (const col of this.getEntityColumns(entity)) {
         if (col.options?.type !== "enum") continue;
         const enumValues = col.options.enumValues;
         if (!enumValues || enumValues.length === 0) continue;
 
         const colName = col.name ?? "unknown";
-        const enumName = col.options.enumName ?? `${tableName}_${colName}_enum`;
+        let enumName = col.options.enumName ?? `${tableName}_${colName}_enum`;
 
-        if (processedEnums.has(enumName)) continue;
-        processedEnums.add(enumName);
+        // The type the column has, under its old name if it is being renamed.
+        const rename = result.renamedColumns?.find(
+          (r) => r.tableName === tableName && r.newColumnName === colName,
+        );
+        const usedName = namedTypes.get(tableName)?.get(rename?.oldColumnName ?? colName);
+        // No values: a type that is no enum, such as citext.
+        if (usedName && (await currentValues(usedName)).length > 0) enumName = usedName;
 
-        if (isNewTable) {
-          // New table — enum type needs to be created
-          result.enumChanges!.push({
-            enumName,
-            addValues: [...enumValues],
-            removeValues: [],
-            isNew: true,
-          });
-        } else {
-          // Existing table — query current enum values from pg_enum + pg_type
-          const currentValues = await this.getPostgresEnumValues(
-            queryRunner,
-            enumName,
-            schema,
-          );
+        const others = declaredValues.get(enumName);
+        declaredValues.set(
+          enumName,
+          others ? mergeEnumValues(others, enumValues) : [...enumValues],
+        );
+      }
+    }
 
-          if (currentValues.length === 0) {
-            // Enum type does not exist yet (new column on existing table)
-            result.enumChanges!.push({
-              enumName,
-              addValues: [...enumValues],
-              removeValues: [],
-              isNew: true,
-            });
-          } else {
-            // Compare current vs expected
-            const currentSet = new Set(currentValues);
-            const expectedSet = new Set(enumValues);
-            const addValues = enumValues.filter((v) => !currentSet.has(v));
-            const removeValues = currentValues.filter(
-              (v) => !expectedSet.has(v),
-            );
-
-            if (addValues.length > 0 || removeValues.length > 0) {
-              result.enumChanges!.push({
-                enumName,
-                addValues,
-                removeValues,
-                isNew: false,
-              });
-            }
-          }
-        }
+    for (const [enumName, values] of declaredValues) {
+      const current = await currentValues(enumName);
+      const change: EnumChange =
+        current.length === 0
+          ? { enumName, addValues: values, removeValues: [], isNew: true }
+          : enumValueChange(enumName, values, current);
+      if (change.addValues.length > 0 || change.removeValues.length > 0) {
+        result.enumChanges!.push(change);
       }
     }
   }

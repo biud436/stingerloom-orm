@@ -59,12 +59,14 @@ import { EntityManagerInternals } from "./EntityManagerInternals";
 import {
   SchemaDiff,
   ColumnChange,
+  EnumChange,
   SchemaDiffResult,
   storedMySqlEnumValue,
   alterSequenceSql,
   withDeclaredSize,
 } from "./generators/SchemaDiff";
 import { mySqlModifyDefinition } from "./generators/mySqlModifyColumn";
+import { enumValueChange, mergeEnumValues, valueAfter } from "./generators/enumValueChange";
 import { convertsUp, postgresTypeActions } from "./generators/postgresTypeChange";
 import { InheritanceResolver } from "./InheritanceResolver";
 import { isTpcPolymorphicRoot } from "./TpcUnionSource";
@@ -86,6 +88,17 @@ import { SynchronizePolicy } from "./DatabaseClientOptions";
 import { OrmError } from "../errors/OrmError";
 import { OrmErrorCode } from "../errors/OrmErrorCode";
 import { addColumnDefaultClause, isExpressionDefault } from "../dialects/columnDefault";
+
+/** What the enum passes of one boot share. */
+interface EnumSyncRun {
+  /** Values by enum type name; see `SchemaRegistrar.sharedEnumValues()`. */
+  sharedValues: Map<string, string[]>;
+  /**
+   * What was logged about enum types so far, as `type.value` or as a whole
+   * warning: a type that a new and an existing table share comes up for both.
+   */
+  logged: Set<string>;
+}
 
 /**
  * A schema change that `synchronize: "safe"` detected but declined to apply.
@@ -435,6 +448,13 @@ export class SchemaRegistrar {
     // Enum types are shared across entities (@Column({ enumName }) may name the
     // same type twice), so each one is inspected at most once per run.
     const syncedEnumTypes = new Set<string>();
+    const enumRun: EnumSyncRun = {
+      sharedValues:
+        synchronize && this.ctx.isPostgres()
+          ? this.sharedEnumValues(entityScanner.makeEntities())
+          : new Map(),
+      logged: new Set(),
+    };
 
     // Schemas that entities are pinned to (`@Entity({ schema })`), created
     // on first sight so the pinned CREATE TABLE has somewhere to land.
@@ -607,18 +627,6 @@ export class SchemaRegistrar {
         throw new PrimaryKeyNotFoundError(tableName ?? "Unknown");
       }
 
-      // PostgreSQL: an enum column is a reference to a named type, so that type
-      // has to exist before any statement naming it runs. Applies to existing
-      // tables too — that is where added enum columns and added enum values land.
-      if (synchronize) {
-        await this.syncEnumTypes(
-          metadata.columns,
-          tableName,
-          policy,
-          syncedEnumTypes,
-        );
-      }
-
       let tableExisted = false;
       // DDL for a pinned entity runs through a driver view bound to its
       // schema, so hasTable / createTable resolve there, not in the default.
@@ -634,6 +642,16 @@ export class SchemaRegistrar {
         }
         const hasTable = await driver?.hasTable(tableName);
         tableExisted = !!(hasTable && hasTable.length > 0);
+        // PostgreSQL: an enum column is a reference to a named type, so that
+        // type has to exist before any statement naming it runs. The types of
+        // an existing table are part of its diff (applyEnumChange).
+        await this.syncEnumTypes(
+          metadata.columns,
+          tableName,
+          policy,
+          syncedEnumTypes,
+          { ...enumRun, tableExisted },
+        );
         if (!tableExisted) {
           if (isDryRun) {
             this.logger.info(`[dry-run] Would CREATE TABLE ${tableName}`);
@@ -694,6 +712,7 @@ export class SchemaRegistrar {
           existingEntities.map((e) => e.TargetEntity),
           entityList,
           policy,
+          enumRun,
         );
       }
     }
@@ -839,12 +858,11 @@ export class SchemaRegistrar {
     tableName: string,
     policy: SynchronizePolicy,
     processed: Set<string>,
+    options: Partial<EnumSyncRun> & { tableExisted?: boolean } = {},
   ): Promise<void> {
     if (!this.ctx.isPostgres()) return;
     const driver = this.ctx.getDriver() as PostgresDriver | undefined;
     if (!driver || typeof driver.hasEnumType !== "function") return;
-
-    const isDryRun = policy.mode === "dry-run";
 
     for (const col of columns as any[]) {
       if (col.options?.type !== "enum") continue;
@@ -852,10 +870,15 @@ export class SchemaRegistrar {
       const columnName = col.name ?? col.propertyKey ?? "unknown";
       const enumName: string =
         col.options.enumName ?? `${tableName}_${columnName}_enum`;
+      const values = mergeEnumValues(
+        options.sharedValues?.get(enumName) ?? [],
+        col.options.enumValues ?? [],
+      );
+      // A new table that names the same type still has to create it.
+      if (options.tableExisted && values.length > 0) continue;
       if (processed.has(enumName)) continue;
       processed.add(enumName);
 
-      const values: string[] = col.options.enumValues ?? [];
       if (values.length === 0) {
         this.logger.warn(
           `[sync] Column ${tableName}.${columnName} is type "enum" but declares no enumValues. ` +
@@ -878,23 +901,11 @@ export class SchemaRegistrar {
       }
 
       if (!exists) {
-        const ddl = `CREATE TYPE ${enumName} AS ENUM (${values
-          .map((v) => `'${escapeSqlLiteral(v)}'`)
-          .join(", ")})`;
-        if (isDryRun) {
-          this.logger.info(`[dry-run] Would ${ddl}`);
-          continue;
-        }
-        this.logDdl(`[sync] ${ddl}`, policy);
-        try {
-          await driver.createEnumType(enumName, values);
-        } catch (err) {
-          this.handleDdlError(
-            err,
-            `Failed to create enum type ${enumName}`,
-            policy,
-          );
-        }
+        await this.applyEnumChange(
+          { enumName, addValues: values, removeValues: [], isNew: true },
+          policy,
+          options.logged,
+        );
         continue;
       }
 
@@ -910,53 +921,103 @@ export class SchemaRegistrar {
         );
         continue;
       }
+      await this.applyEnumChange(
+        enumValueChange(enumName, values, current),
+        policy,
+        options.logged,
+      );
+    }
+  }
 
-      // Keep the declared order: a new value is inserted BEFORE the nearest
-      // already-present value that follows it in the entity, so ORDER BY on the
-      // column keeps matching the enumValues array. `applied` tracks the live
-      // order because ADD VALUE ... BEFORE needs an existing anchor.
-      const applied = [...current];
-      for (const value of values) {
-        if (applied.includes(value)) continue;
-
-        const successor = values
-          .slice(values.indexOf(value) + 1)
-          .find((v) => applied.includes(v));
-        const placement = successor ? { before: successor } : undefined;
-
-        const ddl =
-          `ALTER TYPE ${enumName} ADD VALUE IF NOT EXISTS '${escapeSqlLiteral(value)}'` +
-          (successor ? ` BEFORE '${escapeSqlLiteral(successor)}'` : "");
-        if (isDryRun) {
-          this.logger.info(`[dry-run] Would ${ddl}`);
-          continue;
-        }
-        this.logDdl(`[sync] ${ddl}`, policy);
-        try {
-          await driver.addEnumValue(enumName, value, placement);
-          applied.splice(
-            successor ? applied.indexOf(successor) : applied.length,
-            0,
-            value,
-          );
-        } catch (err) {
-          this.handleDdlError(
-            err,
-            `Failed to add value "${value}" to enum type ${enumName}`,
-            policy,
-          );
-        }
-      }
-
-      const extra = current.filter((v) => !values.includes(v));
-      if (extra.length > 0) {
-        this.logger.warn(
-          `[sync] Enum type ${enumName} still has ${extra
-            .map((v) => `"${v}"`)
-            .join(", ")}, which the entity no longer declares. ` +
-            `PostgreSQL cannot drop an enum value in place, so it is left as is — write a migration if it must go.`,
+  /**
+   * The values of each enum type, merged over every entity of this connection.
+   * Several columns can share a type, by `enumName` or because one names the
+   * type another gets by default, and each may declare only some of its values.
+   */
+  private sharedEnumValues(
+    entities: Iterable<EntityScannerMetadata>,
+  ): Map<string, string[]> {
+    const shared = new Map<string, string[]>();
+    const scoped = this.ctx.getEntities();
+    for (const metadata of entities) {
+      const target = metadata.target as ClazzType<any>;
+      if (scoped.length > 0 && !scoped.includes(target)) continue;
+      const tableName = metadata.name || this.ctx.getNameStrategy(target);
+      for (const col of (metadata.columns ?? []) as any[]) {
+        if (col.options?.type !== "enum" || !col.options.enumValues) continue;
+        const enumName: string =
+          col.options.enumName ?? `${tableName}_${col.name ?? col.propertyKey}_enum`;
+        shared.set(
+          enumName,
+          mergeEnumValues(shared.get(enumName) ?? [], col.options.enumValues),
         );
       }
+    }
+    return shared;
+  }
+
+  /** Creates an enum type, or adds the values it lacks. */
+  private async applyEnumChange(
+    change: EnumChange,
+    policy: SynchronizePolicy,
+    logged = new Set<string>(),
+  ): Promise<void> {
+    const { enumName, addValues, removeValues, isNew } = change;
+    const driver = this.ctx.getDriver() as PostgresDriver;
+    const isDryRun = policy.mode === "dry-run";
+    const literal = (value: string) => `'${escapeSqlLiteral(value)}'`;
+    /** Whether this boot has not logged the text yet, which it then has. */
+    const first = (text: string) => !logged.has(text) && Boolean(logged.add(text));
+
+    if (isNew) {
+      const ddl = `CREATE TYPE ${enumName} AS ENUM (${addValues.map(literal).join(", ")})`;
+      if (isDryRun) {
+        // Another table's pass may have logged the type with more values.
+        const values = addValues.filter((value) => first(`${enumName}.${value}`));
+        if (values.length === addValues.length) this.logger.info(`[dry-run] Would ${ddl}`);
+        return;
+      }
+      this.logDdl(`[sync] ${ddl}`, policy);
+      try {
+        await driver.createEnumType(enumName, addValues);
+      } catch (err) {
+        this.handleDdlError(err, `Failed to create enum type ${enumName}`, policy);
+      }
+      return;
+    }
+
+    for (const value of addValues) {
+      const before = valueAfter(change, value);
+      const ddl =
+        `ALTER TYPE ${enumName} ADD VALUE IF NOT EXISTS ${literal(value)}` +
+        (before === undefined ? "" : ` BEFORE ${literal(before)}`);
+      if (isDryRun) {
+        if (first(`${enumName}.${value}`)) this.logger.info(`[dry-run] Would ${ddl}`);
+        continue;
+      }
+      this.logDdl(`[sync] ${ddl}`, policy);
+      try {
+        await driver.addEnumValue(
+          enumName,
+          value,
+          before === undefined ? undefined : { before },
+        );
+      } catch (err) {
+        this.handleDdlError(
+          err,
+          `Failed to add value "${value}" to enum type ${enumName}`,
+          policy,
+        );
+      }
+    }
+
+    if (removeValues.length > 0) {
+      const message =
+        `[sync] Enum type ${enumName} still has ${removeValues
+          .map((v) => `"${v}"`)
+          .join(", ")}, which the entity no longer declares. ` +
+        `PostgreSQL cannot drop an enum value in place, so it is left as is — write a migration if it must go.`;
+      if (first(message)) this.logger.warn(message);
     }
   }
 
@@ -967,6 +1028,7 @@ export class SchemaRegistrar {
     existingEntities: ClazzType<any>[],
     entityList: Array<{ TargetEntity: ClazzType<any>; tableName: string }>,
     policy: SynchronizePolicy,
+    enumRun: EnumSyncRun,
   ): Promise<void> {
     const connection = this.ctx.getConnection();
     if (!connection) return;
@@ -1037,6 +1099,7 @@ export class SchemaRegistrar {
       policy,
       dialect,
       tableSchemas,
+      enumRun,
     );
   }
 
@@ -1049,6 +1112,7 @@ export class SchemaRegistrar {
     policy: SynchronizePolicy,
     dialect: SchemaDialect,
     tableSchemas?: Map<string, string | undefined>,
+    enumRun?: EnumSyncRun,
   ): Promise<void> {
     const driver = this.ctx.getDriver();
     if (!driver) return;
@@ -1067,6 +1131,15 @@ export class SchemaRegistrar {
     // once at the end so a safe-mode boot is never silent about the schema
     // drift it left in place.
     const safeSkipped: SkippedSafeChange[] = [];
+
+    // 0. ENUM TYPES (PostgreSQL): created, or given their new values, before
+    // the statements that name them.
+    for (const change of diff.enumChanges ?? []) {
+      // The diff covers existing tables only; a new one may declare the value.
+      const shared = enumRun?.sharedValues.get(change.enumName) ?? [];
+      const removeValues = change.removeValues.filter((v) => !shared.includes(v));
+      await this.applyEnumChange({ ...change, removeValues }, policy, enumRun?.logged);
+    }
 
     // 1. RENAME COLUMNS (only in true mode; safe reports and skips). First, so
     // that every other change finds the column under the name the entity

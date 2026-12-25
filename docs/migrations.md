@@ -779,8 +779,8 @@ SchemaDiff now handles this automatically for PostgreSQL.
 
 **How it works.** During the diff step, after comparing tables and columns, SchemaDiff runs an additional check for PostgreSQL enum types:
 
-1. For each `@Column({ type: "enum" })` in your entities, it reads the current enum values from `pg_enum` and `pg_type` in the database.
-2. It compares the values in your entity definition against the values in the database.
+1. For each `@Column({ type: "enum" })` in your entities, it finds the enum type the column uses and reads its current values from `pg_enum` and `pg_type` in the database. A column that does not exist yet, or is not an enum yet, gets the declared type: `enumName`, or `{tableName}_{columnName}_enum` when it is omitted.
+2. It compares the values in your entity definition against the values in the database. When several columns use the same type, it first merges the values they declare.
 3. New values go into `addValues`. Removed values go into `removeValues`.
 
 The result is stored in the `enumChanges` array of the diff:
@@ -789,6 +789,7 @@ The result is stored in the `enumChanges` array of the diff:
 interface EnumChange {
   enumName: string;        // e.g. "users_role_enum"
   addValues: string[];     // values to add
+  addBefore?: Record<string, string>; // added value -> the existing value it goes before
   removeValues: string[];  // values that were removed
   isNew: boolean;          // true if the entire enum type needs to be created
 }
@@ -812,6 +813,14 @@ class AutoMigration_1708000000000 extends Migration {
 ```
 
 The `IF NOT EXISTS` clause makes this safe to run multiple times -- if the value already exists, PostgreSQL silently skips it.
+
+PostgreSQL sorts an enum column by the order of the type's values. A value that you add before an existing one in `enumValues` therefore gets a `BEFORE` clause, so `ORDER BY` keeps following the declared order:
+
+```sql
+ALTER TYPE "users_role_enum" ADD VALUE IF NOT EXISTS 'editor' BEFORE 'user';
+```
+
+**Renamed columns.** PostgreSQL keeps a column's enum type when the column is renamed, so a renamed `role` still uses `users_role_enum`. New values are added to that type. The same goes for a column whose `enumName` you change: neither `synchronize` nor `migrate:generate` renames the type or moves the column to another one. To rename the type, write `ALTER TYPE ... RENAME TO ...` in a migration.
 
 **Generated migration -- removing a value:**
 

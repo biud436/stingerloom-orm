@@ -14,6 +14,7 @@ import {
   alterSequenceSql,
   withDeclaredSize,
 } from "./SchemaDiff";
+import { valueAfter } from "./enumValueChange";
 import { mySqlModifyDefinition } from "./mySqlModifyColumn";
 import { postgresTypeActions } from "./postgresTypeChange";
 import {
@@ -1219,8 +1220,10 @@ export class SchemaDiffMigrationGenerator {
     } else {
       // Add new values with IF NOT EXISTS
       for (const val of ec.addValues) {
+        const before = valueAfter(ec, val);
         sqls.push(
-          `ALTER TYPE ${escapedName} ADD VALUE IF NOT EXISTS ${pgEnumLiteral(val)}`,
+          `ALTER TYPE ${escapedName} ADD VALUE IF NOT EXISTS ${pgEnumLiteral(val)}` +
+            (before === undefined ? "" : ` BEFORE ${pgEnumLiteral(before)}`),
         );
       }
       // Removed values: PostgreSQL cannot remove enum values — emit a warning comment

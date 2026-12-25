@@ -210,7 +210,7 @@ The bare forms (`true`, `"safe"`, `"dry-run"`, `false`) still work and normalize
 On PostgreSQL an enum column is a reference to a named type, not a value list carried by the column, so a table cannot be created before the type exists. Synchronize provisions those types before it touches any table:
 
 - A type named by an enum column but missing from the database is created (`CREATE TYPE "post_status" AS ENUM (...)`).
-- A value the entity declares but the type does not have is appended (`ALTER TYPE ... ADD VALUE`), inserted at its declared position so `ORDER BY` on the column keeps matching the `enumValues` order.
+- A value the entity declares but the type does not have is appended (`ALTER TYPE ... ADD VALUE`), inserted at its declared position so `ORDER BY` on the column keeps matching the `enumValues` order. It is added to the type the column uses, which keeps its name when the column is renamed. That type has to be in the schema of the connection; to add values to a type in another schema, write a migration by hand.
 - A value the database has but the entity no longer declares is **reported, never removed**. PostgreSQL cannot drop an enum value in place -- doing so means recreating the type and every column that uses it, which belongs in a migration you review.
 
 Both operations are additive, so `"safe"` applies them: withholding them would break the CREATE TABLE and ADD COLUMN that safe mode does perform. `"dry-run"` logs the statements instead:

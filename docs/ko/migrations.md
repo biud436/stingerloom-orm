@@ -799,8 +799,8 @@ SchemaDiff는 PostgreSQL에서 이 작업을 자동으로 처리합니다.
 
 동작 방식은 다음과 같습니다. SchemaDiff는 diff 단계에서 테이블과 컬럼을 비교한 뒤 PostgreSQL enum 타입을 한 번 더 검사합니다.
 
-1. 엔티티의 `@Column({ type: "enum" })`마다 데이터베이스의 `pg_enum`과 `pg_type`에서 현재 enum 값을 읽습니다.
-2. 엔티티 정의의 값과 데이터베이스의 값을 비교합니다.
+1. 엔티티의 `@Column({ type: "enum" })`마다 컬럼이 사용하는 enum 타입을 찾습니다. 그리고 데이터베이스의 `pg_enum`과 `pg_type`에서 그 타입의 현재 값을 읽습니다. 아직 없거나 enum이 아닌 컬럼에는 선언한 타입을 사용합니다. 선언한 타입의 이름은 `enumName`입니다. `enumName`을 생략하면 `{tableName}_{columnName}_enum`입니다.
+2. 엔티티 정의의 값과 데이터베이스의 값을 비교합니다. 여러 컬럼이 같은 타입을 사용하면 각 컬럼이 선언한 값을 합쳐서 비교합니다.
 3. 새 값은 `addValues`에 들어가고 제거된 값은 `removeValues`에 들어갑니다.
 
 결과는 diff의 `enumChanges` 배열에 저장됩니다.
@@ -809,6 +809,7 @@ SchemaDiff는 PostgreSQL에서 이 작업을 자동으로 처리합니다.
 interface EnumChange {
   enumName: string;        // e.g. "users_role_enum"
   addValues: string[];     // values to add
+  addBefore?: Record<string, string>; // added value -> the existing value it goes before
   removeValues: string[];  // values that were removed
   isNew: boolean;          // true if the entire enum type needs to be created
 }
@@ -832,6 +833,16 @@ class AutoMigration_1708000000000 extends Migration {
 ```
 
 `IF NOT EXISTS` 절 덕분에 여러 번 실행해도 안전합니다. 값이 이미 있으면 PostgreSQL이 에러 없이 건너뜁니다.
+
+PostgreSQL은 enum 컬럼을 타입에 정의된 값의 순서로 정렬합니다. 그래서 `enumValues`에서 기존 값보다 앞에 추가한 값에는 `BEFORE` 절을 붙입니다. 이렇게 하면 `ORDER BY` 결과가 선언한 순서와 계속 일치합니다.
+
+```sql
+ALTER TYPE "users_role_enum" ADD VALUE IF NOT EXISTS 'editor' BEFORE 'user';
+```
+
+**이름을 바꾼 컬럼**
+
+PostgreSQL에서는 컬럼 이름을 바꿔도 컬럼의 enum 타입이 그대로입니다. 예를 들어 `role`의 이름을 바꿔도 컬럼은 계속 `users_role_enum`을 사용합니다. 새 값은 이 타입에 추가합니다. `enumName`을 바꾼 컬럼도 마찬가지입니다. `synchronize`와 `migrate:generate`는 타입의 이름을 바꾸지 않고 컬럼을 다른 타입으로 옮기지도 않습니다. 타입의 이름을 바꾸려면 마이그레이션에 `ALTER TYPE ... RENAME TO ...`를 직접 작성하세요.
 
 **생성되는 마이그레이션: 값 제거**
 
