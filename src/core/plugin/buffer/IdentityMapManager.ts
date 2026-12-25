@@ -101,7 +101,7 @@ export interface PendingForeignKey {
   target: EntityInstance;
 }
 
-function columnsOf(entityClass: ClazzType<any>): readonly ColumnMetadata[] {
+export function columnsOf(entityClass: ClazzType<any>): readonly ColumnMetadata[] {
   return Reflect.getMetadata(COLUMN_TOKEN, entityClass.prototype) ?? [];
 }
 

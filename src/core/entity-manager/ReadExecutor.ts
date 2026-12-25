@@ -1676,18 +1676,12 @@ export class ReadExecutor {
 
     for (const rel of lazyRelations) {
       const RelatedEntity = rel.getMappingEntity() as ClazzType<any>;
-      // By the row's own class: a subclass may declare a join column that its
-      // SINGLE_TABLE root and siblings do not.
-      const partsOf = new Map<unknown, ReturnType<typeof this.lazyKeyParts>>();
+      const partsOf = this.resolver.byRowClass(op.entity, (rowClass) =>
+        this.lazyKeyParts(rowClass, rel, RelatedEntity),
+      );
 
       for (const item of entities) {
-        const rowClass = (item as any).constructor;
-        let parts = partsOf.get(rowClass);
-        if (!parts) {
-          const known = rowClass !== op.entity && this.resolver.resolveEntityMetadata(rowClass);
-          parts = this.lazyKeyParts(known ? rowClass : op.entity, rel, RelatedEntity);
-          partsOf.set(rowClass, parts);
-        }
+        const parts = partsOf(item as any);
         if (parts.length === 0) continue;
         const where: Record<string, unknown> = {};
         for (const { target, sources } of parts) {
@@ -1751,14 +1745,7 @@ export class ReadExecutor {
     }
     const referenced = this.resolver.resolveReferencedColumn(rel.references, RelatedEntity);
     if (!referenced) return [];
-    // ResultTransformer remaps an @RelationColumn / snake_case FK column onto
-    // its shadow property (e.g. user_id -> userId), so a row carries the key
-    // there unless a @Column declares the join column under another name. A
-    // plain @ManyToOne keeps it under the DB column name.
-    const joinColumn = rel.joinColumn ?? rel.columnName;
-    const shadow = rel.option?.fkProperty ?? `${rel.columnName}Id`;
-    const property = rel.joinColumn ? this.resolver.joinColumnProperty(entity, rel.joinColumn) : joinColumn;
-    return [part(property !== joinColumn ? [property] : [shadow, joinColumn], referenced)];
+    return [part(this.resolver.relationKeyProperties(entity, rel.columnName, rel), referenced)];
   }
 
   /** Notifies subscribers of the afterLoad event, once per hydrated entity. */

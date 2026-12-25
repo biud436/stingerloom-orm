@@ -794,10 +794,10 @@ export class CascadeHandler {
     for (const { RelatedEntity, fkColumn, parentKey, pairs } of dependents) {
       if (pairs) {
         const childCriteria = CascadeHandler.compositeCriteria(
-          pairs.map((pair) => pair.joinColumn),
+          pairs.map((pair) => this.criteriaField(RelatedEntity, pair.joinColumn)),
           removed.map((row) =>
             pairs.map(({ joinColumn, referenced }) =>
-              this.keyInColumn(entity, referenced, row, RelatedEntity, joinColumn),
+              this.keyInColumn(entity, referenced, row, RelatedEntity, this.criteriaField(RelatedEntity, joinColumn)),
             ),
           ),
         );
@@ -806,17 +806,18 @@ export class CascadeHandler {
         continue;
       }
       const key = parentKey ?? this.keyColumnsOf(entity)[0];
+      const field = this.criteriaField(RelatedEntity, fkColumn);
       const parentIds = [
         ...new Set(
           removed
-            .map((row) => this.keyInColumn(entity, key, row, RelatedEntity, fkColumn))
+            .map((row) => this.keyInColumn(entity, key, row, RelatedEntity, field))
             .filter((id) => id !== undefined && id !== null),
         ),
       ];
       if (parentIds.length === 0) continue;
       // One statement for every dependent: `fk = ?` or `fk IN (...)`.
       const childCriteria = {
-        [fkColumn]: parentIds.length === 1 ? parentIds[0] : parentIds,
+        [field]: parentIds.length === 1 ? parentIds[0] : parentIds,
       } as any;
       await this.removeDependents(RelatedEntity, childCriteria, mode);
     }
@@ -854,6 +855,18 @@ export class CascadeHandler {
       { entity: to, columns: this.resolver.resolveEntityMetadata(to)?.columns, field: column },
     );
     return convert ? convert(row[field]) : row[field];
+  }
+
+  /**
+   * What names `joinColumn` in criteria on `entity`: its database name, or
+   * the property that declares it when another column's property has that
+   * name, since criteria are resolved by property first.
+   */
+  private criteriaField(entity: ClazzType<any>, joinColumn: string): string {
+    const taken = this.resolver
+      .resolveEntityMetadata(entity)
+      ?.columns.some((col: ColumnMetadata) => col.propertyKey === joinColumn && col.name !== joinColumn);
+    return taken ? this.resolver.joinColumnProperty(entity, joinColumn) : joinColumn;
   }
 
   /** Issues the removal operation on the dependent rows `criteria` names. */
@@ -1043,13 +1056,15 @@ export class CascadeHandler {
       if (isCompositeJoin(rel)) {
         const pairs = this.resolver.resolveJoinColumnPairs(rel, RelatedEntity);
         if (!pairs) continue;
-        const readers = pairs.map(({ joinColumn, referenced }) => {
-          const key = this.resolver.joinColumnProperty(entity, joinColumn);
-          return (row: any) => this.keyInColumn(entity, key, row, RelatedEntity, referenced.name);
-        });
+        const readersOf = this.resolver.byRowClass(entity, (rowClass) =>
+          pairs.map(({ joinColumn, referenced }) => {
+            const key = this.resolver.joinColumnProperty(rowClass, joinColumn);
+            return (row: any) => this.keyInColumn(rowClass, key, row, RelatedEntity, referenced.name);
+          }),
+        );
         const targetCriteria = CascadeHandler.compositeCriteria(
           pairs.map((pair) => pair.referenced.propertyKey ?? pair.referenced.name),
-          rowArray.map((row: any) => readers.map((read) => read(row))),
+          rowArray.map((row: any) => readersOf(row).map((read) => read(row))),
         );
         if (targetCriteria) owned.push({ RelatedEntity, criteria: targetCriteria });
         continue;
@@ -1058,18 +1073,17 @@ export class CascadeHandler {
         .resolveEntityMetadata(RelatedEntity)
         ?.columns.find((col: any) => col.options?.primary);
       if (!relatedPk) continue;
-      // A read row carries the key under the FK shadow (or the configured
-      // fkProperty); a join column without a shadow mapping keeps its name.
-      const shadow = this.resolver.relationKeyProperty(entity, rel.propertyKey, rel);
-      const keysOf = [rel.option?.fkProperty, shadow, rel.joinColumn!].filter(
-        (key): key is string => !!key,
+      const readersOf = this.resolver.byRowClass(entity, (rowClass) =>
+        this.resolver
+          .relationKeyProperties(rowClass, rel.propertyKey, rel)
+          .map((key) => (row: any) => this.keyInColumn(rowClass, key, row, RelatedEntity, relatedPk.name)),
       );
       const ids = [
         ...new Set(
           rowArray
             .map((row: any) =>
-              keysOf
-                .map((key) => this.keyInColumn(entity, key, row, RelatedEntity, relatedPk.name))
+              readersOf(row)
+                .map((read) => read(row))
                 .find((v) => v !== undefined && v !== null),
             )
             .filter((id: unknown) => id !== undefined && id !== null),

@@ -32,6 +32,7 @@ import {
   ColumnValueMap,
   ForeignKeyField,
   OneToManyKeyPart,
+  columnsOf,
 } from "./IdentityMapManager";
 import type { EntityManager } from "../../EntityManager";
 import type { FlushEventType } from "./BufferPreview";
@@ -386,21 +387,23 @@ export class CascadeProcessor {
     if (key) return (child) => this.giveKey(child, ChildEntity, mappedBy, instance, key);
     // A foreign key held in the relation property itself.
     const keys = resolveFkWriteKeys(mappedBy, ChildEntity);
-    const values = foreignKeyValues(keys, keyFor);
+    const onRelation = columnsOf(ChildEntity).some((col) => col.propertyKey === mappedBy);
+    const relationField = onRelation ? mappedBy : keys.fkColumn;
+    const values = onRelation ? { [mappedBy]: keyFor(mappedBy) } : foreignKeyValues(keys, keyFor);
     // The relation property is written without being read: a read fires the
     // lazy-load getter, a hidden query mid-flush, and returns a Promise that
     // would always compare as changed. save() reads the key from the others.
-    const relationKey = values[keys.fkColumn];
+    const relationKey = values[relationField];
     const read = Object.fromEntries(
       Object.entries(values).filter(([property]) => property === keys.shadowKey || property === keys.fkPropertyKey),
     );
     return (child) => {
       const changed = this.assignKeyDetectingChange(child, read);
-      child[keys.fkColumn] = relationKey;
+      child[relationField] = relationKey;
       return {
         changed,
         assign: (target) => Object.assign(target, values),
-        diff: { [keys.fkColumn]: relationKey },
+        diff: { [relationField]: relationKey },
         relation: mappedBy,
       };
     };

@@ -97,6 +97,29 @@ export function relationKeyProperty(
   return declared ? (declared.propertyKey ?? declared.name) : (fkProperty ?? property);
 }
 
+/**
+ * The properties a row that was read may hold the single-column key of
+ * `relation` under; the first one with a value counts.
+ *
+ * A read puts the key under the property that declares the join column. When
+ * that property has the column's own name, or no `@Column` declares the
+ * column, the key is under the `fkProperty` or `${relation}Id` instead, and
+ * under the column's name for a relation without `@RelationColumn`. Without a
+ * join column the relation's own name stands for it.
+ */
+export function relationKeyProperties(
+  relation: string,
+  joinColumn: string | undefined,
+  columns: readonly ColumnMetadata[] | undefined,
+  fkProperty?: string,
+): string[] {
+  if (!joinColumn) return [fkProperty ?? `${relation}Id`, relation];
+  const declared = columns?.find((col) => col.name === joinColumn);
+  const property = declared?.propertyKey ?? joinColumn;
+  if (property !== joinColumn) return [property];
+  return [fkProperty ?? relationKeyProperty(relation, joinColumn, columns), joinColumn];
+}
+
 /** A property or column of an entity that holds a key. */
 export interface KeyField {
   entity: { name: string };

@@ -10,7 +10,9 @@
 import "reflect-metadata";
 import {
   Column,
+  DiscriminatorValue,
   Entity,
+  Inheritance,
   ManyToOne,
   OneToMany,
   OneToOne,
@@ -20,7 +22,9 @@ import {
 } from "../../../src";
 import { createTestConnection } from "./test-connection";
 
-const TABLES = ["rk_locker", "rk_badge", "rk_tag", "rk_club"];
+const TABLES = [
+  "rk_locker", "rk_badge", "rk_tag", "rk_leg", "rk_seat", "rk_cell", "rk_van", "rk_car", "rk_beast", "rk_swap", "rk_note", "rk_club",
+];
 
 /** `locker` is the entity under test, `key` the property that holds its foreign key. */
 const SHAPES = [
@@ -36,6 +40,8 @@ function define() {
     @OneToMany(() => Locker, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) lockers!: any[];
     @OneToMany(() => Badge, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) badges!: any[];
     @OneToMany(() => Tag, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) tags!: any[];
+    @OneToMany(() => Swap, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) swaps!: any[];
+    @OneToMany(() => Note, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) notes!: any[];
   }
 
   @Entity({ name: "rk_locker" })
@@ -73,7 +79,93 @@ function define() {
     clubKey!: number | null;
   }
 
-  return { Club, Locker, Badge, Tag };
+  /** The key is under `clubRef`, and there is no `clubId`. */
+  @Entity({ name: "rk_seat" })
+  class Seat {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Column({ type: "int", name: "club_ref", nullable: true }) clubRef!: number | null;
+    @ManyToOne(() => Club, (club) => club.id)
+    @RelationColumn({ name: "club_ref", nullable: true })
+    club!: any;
+    @OneToMany(() => Leg, { mappedBy: "seat" }) legs!: any[];
+  }
+
+  @Entity({ name: "rk_leg" })
+  class Leg {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @ManyToOne(() => Seat, (seat) => seat.legs)
+    @RelationColumn({ name: "seat_id", nullable: true })
+    seat!: any;
+  }
+
+  @Entity({ name: "rk_cell" })
+  class Cell {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Column({ type: "int", name: "host_ref", nullable: true }) hostRef!: number | null;
+    @OneToOne(() => Club, { cascade: ["delete"] })
+    @RelationColumn({ name: "host_ref", nullable: true })
+    host!: any;
+  }
+
+  /** A JOINED subclass has the unrelated `clubId`. */
+  @Entity({ name: "rk_car" })
+  @Inheritance({ strategy: "JOINED" })
+  class Car {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Column({ type: "int", name: "club_ref", nullable: true }) clubRef!: number | null;
+    @ManyToOne(() => Club, (club) => club.id)
+    @RelationColumn({ name: "club_ref", nullable: true })
+    club!: any;
+  }
+  @Entity({ name: "rk_van" })
+  @DiscriminatorValue("van")
+  class Van extends Car {
+    @Column({ type: "int", name: "old_club", nullable: true }) clubId!: number | null;
+  }
+
+  /** Only one SINGLE_TABLE subclass declares the join column. */
+  @Entity({ name: "rk_beast" })
+  @Inheritance({ strategy: "SINGLE_TABLE" })
+  class Beast {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @ManyToOne(() => Club, (club) => club.id)
+    @RelationColumn({ name: "club_ref", nullable: true })
+    club!: any;
+  }
+  @Entity()
+  @DiscriminatorValue("lion")
+  class Lion extends Beast {
+    @Column({ type: "int", name: "club_ref", nullable: true }) clubRef!: number | null;
+  }
+  @Entity()
+  @DiscriminatorValue("bear")
+  class Bear extends Beast {
+    @Column({ type: "int", nullable: true }) weight!: number | null;
+  }
+
+  /** The join column is `spare`, the name of another column's property. */
+  @Entity({ name: "rk_swap" })
+  class Swap {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Column({ type: "int", name: "spare", nullable: true }) clubRef!: number | null;
+    @Column({ type: "int", name: "old_spare", nullable: true }) spare!: number | null;
+    @ManyToOne(() => Club, (club) => club.swaps)
+    @RelationColumn({ name: "spare", nullable: true })
+    club!: any;
+  }
+
+  /** The relation property itself declares the join column. */
+  @Entity({ name: "rk_note" })
+  class Note {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Column({ type: "int", name: "old_club", nullable: true }) clubId!: number | null;
+    @Column({ type: "int", name: "club_ref", nullable: true })
+    @ManyToOne(() => Club, (club) => club.notes)
+    @RelationColumn({ name: "club_ref", nullable: true })
+    club!: any;
+  }
+
+  return { Club, Locker, Badge, Tag, Seat, Leg, Cell, Car, Van, Beast, Lion, Bear, Swap, Note };
 }
 
 export function defineRelationKeyNameSuite(label: string, options: () => Record<string, any>): void {
@@ -167,6 +259,9 @@ export function defineRelationKeyNameSuite(label: string, options: () => Record<
         item.club = await other.findOne(e.Club, { where: { id: 99 } });
         await other.flush();
         expect(await rows()).toEqual([row(1, 8, 99)]);
+
+        const lazy = await em.buffer({ lazy: true }).findOne(e[entity], { where: { id: 1 } });
+        expect(await lazy.club).toMatchObject({ id: 99 });
       }, 60000);
     });
 
@@ -176,6 +271,52 @@ export function defineRelationKeyNameSuite(label: string, options: () => Record<
       const locker = await em.findOne(e.Locker, { where: { id: 1 }, relations: ["host"] });
       expect(locker).toMatchObject({ hostId: 8, hostRef: 7, host: { id: 7 } });
       expect(await em.query("SELECT old_host, host_ref FROM rk_locker")).toEqual([{ old_host: 8, host_ref: 7 }]);
+    }, 60000);
+
+    it("relations are read by the declared property", async () => {
+      const clubsOf = async (Entity: any) =>
+        (await em.findWithCursor(Entity, { relations: ["club"], take: 9 })).data.map((item: any) => item.club?.id ?? null);
+      await em.insertMany(e.Seat, [{ id: 1, clubRef: 7 }, { id: 2, clubRef: null }]);
+      await em.save(e.Leg, { id: 1, seat: { id: 1 } });
+      expect(await clubsOf(e.Seat)).toEqual([7, null]);
+      expect(await em.find(e.Leg, { relations: ["seat.club"] })).toMatchObject([{ seat: { club: { id: 7 } } }]);
+
+      await em.save(e.Van, { id: 1, clubRef: 7, clubId: 99 });
+      await em.save(e.Van, { id: 2, clubId: 99 });
+      expect(await clubsOf(e.Car)).toEqual([7, null]);
+
+      await em.save(e.Lion, { id: 1, club: { id: 7 } });
+      await em.save(e.Bear, { id: 2, club: { id: 8 } });
+      expect(await clubsOf(e.Beast)).toEqual([7, 8]);
+    }, 60000);
+
+    it("delete() cascades to the row a declared join column names", async () => {
+      await em.save(e.Cell, { id: 1, hostRef: 8 });
+      await em.delete(e.Cell, { id: 1 });
+      expect(await em.query("SELECT id FROM rk_club ORDER BY id")).toEqual([{ id: 7 }, { id: 99 }]);
+    }, 60000);
+
+    it("a join column named like another property is still the key", async () => {
+      await em.query("INSERT INTO rk_swap (id, spare, old_spare) VALUES (1, 7, 99), (2, 99, 7)");
+      const clubs = async (read: Promise<any[]>) => (await read).map((item) => [item.id, item.club.id]).sort();
+      expect(await clubs(em.find(e.Swap, { relations: ["club"] }))).toEqual([[1, 7], [2, 99]]);
+      expect(await clubs(em.createQueryBuilder(e.Swap, "s").leftJoinRelationAndSelect("club", "c").getMany())).toEqual([[1, 7], [2, 99]]);
+      expect(await em.createQueryBuilder(e.Swap, "s").whereHas("club", (qb: any) => qb.where("id", 7)).getMany()).toMatchObject([{ id: 1 }]);
+      const club = await em.buffer({ lazy: true }).findOne(e.Club, { where: { id: 7 } });
+      expect(await club.swaps).toMatchObject([{ id: 1 }]);
+      await em.delete(e.Club, { id: 7 });
+      expect(await em.query("SELECT id FROM rk_swap")).toEqual([{ id: 2 }]);
+    }, 60000);
+
+    it("a cascade writes a key the relation property itself declares", async () => {
+      await em.save(e.Club, { id: 7, notes: [{ id: 1, clubId: 99 }] });
+      const buf = em.buffer();
+      const club = await buf.findOne(e.Club, { where: { id: 7 }, relations: ["notes"] });
+      club.notes.push(Object.assign(new e.Note(), { id: 2, clubId: 99 }));
+      await buf.flush();
+      expect(await em.query("SELECT id, old_club, club_ref FROM rk_note ORDER BY id")).toEqual([
+        { id: 1, old_club: 99, club_ref: 7 }, { id: 2, old_club: 99, club_ref: 7 },
+      ]);
     }, 60000);
   });
 }

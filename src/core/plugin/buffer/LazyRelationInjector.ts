@@ -5,9 +5,10 @@ import { ONE_TO_MANY_TOKEN, OneToManyMetadata } from "../../../decorators/OneToM
 import { ONE_TO_ONE_TOKEN } from "../../../decorators/OneToOne";
 import { MANY_TO_MANY_TOKEN } from "../../../decorators/ManyToMany";
 import { PluginContext } from "../PluginContext";
-import { IdentityMapManager, EntityInstance, type ForeignKeyField } from "./IdentityMapManager";
+import { IdentityMapManager, EntityInstance, columnsOf, type ForeignKeyField } from "./IdentityMapManager";
 import { joinTableOf, resolveFkColumn } from "./CollectionTracker";
 import { injectLazyProxy, suppressUnhandledRejection } from "../../LazyLoader";
+import { relationKeyProperties } from "../../relationKeys";
 import type { ManyToOneMetadata } from "../../../decorators/ManyToOne";
 import type { OneToOneMetadata } from "../../../decorators/OneToOne";
 import type { ManyToManyMetadata } from "../../../decorators/ManyToMany";
@@ -128,17 +129,11 @@ export class LazyRelationInjector {
       const field = this.idMap
         .foreignKeyFields(entityClass)
         .find((f) => f.relation === rel.columnName);
-      // FK value: a hydrated entity stores an @RelationColumn / snake_case FK
-      // under the @Column that declares the join column under another name.
-      // Otherwise it is under the shadow property (e.g. user_id -> userId),
-      // or under the raw join column for a plain @ManyToOne. The relation
-      // property itself is left out: the proxy sits there once injected, and
-      // reading it would re-enter the getter.
-      const fkProperties = (
-        field?.declared && field.property !== field.column
-          ? [field.property]
-          : [rel.option?.fkProperty ?? `${rel.columnName}Id`, rel.joinColumn]
-      ).filter((property): property is string => !!property && property !== rel.columnName);
+      // The relation property itself is left out: the proxy sits there once
+      // injected, and reading it would re-enter the getter.
+      const fkProperties = relationKeyProperties(
+        rel.columnName, field?.column ?? rel.joinColumn, columnsOf(entityClass), rel.option?.fkProperty,
+      ).filter((property) => property !== rel.columnName);
       const readFk = (): { property: string; value: unknown } | undefined => {
         for (const property of fkProperties) {
           const value = instance[property];
@@ -280,7 +275,10 @@ export class LazyRelationInjector {
         continue;
       }
 
-      const fkColumn = resolveFkColumn(rel, ChildEntity);
+      // By property when a @Column declares the key: another column's
+      // property may have the name of the join column.
+      const field = this.idMap.foreignKeyFields(ChildEntity).find((f) => f.relation === rel.mappedBy);
+      const fkColumn = field?.declared ? field.property : resolveFkColumn(rel, ChildEntity);
       const parentPk = this.idMap.oneToManyParentKey(instance, entityClass, ChildEntity, rel.mappedBy);
       if (parentPk === undefined || parentPk === null) continue;
 

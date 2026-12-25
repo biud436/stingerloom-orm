@@ -299,7 +299,7 @@ qb.where(m.wsId.eq(42));
 
 `fkProperty`가 없으면 `qAlias(Member).wsId.eq(42)`는 SQL에서 `m.wsId`로 렌더링됩니다. 그러면 데이터베이스는 없는 컬럼이라며 쿼리를 거부합니다. 컨벤션 이름(`workspaceId`)은 영향을 받지 않고 명시적 오버라이드와 함께 계속 동작합니다.
 
-`@OneToOne`에도 `fkProperty` 옵션이 있습니다. 컨벤션 이름(`{relProp}Id`)과 명시적 `fkProperty`가 함께 있으면 둘 다 같은 조인 컬럼에 매핑됩니다. 다만 컨벤션 이름의 속성을 다른 컬럼의 `@Column`으로 선언했으면 외래 키로 취급하지 않습니다.
+`@OneToOne`에도 `fkProperty` 옵션이 있습니다. 컨벤션 이름(`{relProp}Id`)과 명시적 `fkProperty`가 함께 있으면 둘 다 같은 조인 컬럼에 매핑됩니다. 컨벤션 이름의 속성을 외래 키가 아닌 컬럼에 쓰려면 `fkProperty`를 지정하거나 조인 컬럼을 `@Column`으로 선언하세요. 둘 다 없으면 그 속성을 외래 키로 취급합니다.
 
 ### 기본 키가 아닌 컬럼 참조 (references)
 
