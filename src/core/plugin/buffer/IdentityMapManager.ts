@@ -33,6 +33,7 @@ import { readLoadedRelationValue, type CounterpartRelation } from "./CollectionT
 import { ONE_TO_ONE_TOKEN } from "../../../decorators/OneToOne";
 import { PluginContext } from "../PluginContext";
 import { EntityState } from "./EntityUnitState";
+import { holdsSameKey } from "./BufferStrategy";
 import type { TrackedEntry } from "./BufferEntry";
 import type { EntityManager } from "../../EntityManager";
 
@@ -518,9 +519,8 @@ export class IdentityMapManager {
             `Pass the related ${target.name} (an object with its key properties is enough), or null to clear the key.`,
           );
         }
-        const key = this.carriedKey(entityClass, field.property, own.value);
-        this.assertSharedKeyAgrees(instance, field, key, stated);
-        values.set(field.property, key);
+        this.assertSharedKeyAgrees(instance, field, own.value, stated);
+        values.set(field.property, own.value);
         continue;
       }
       const target = readLoadedRelationValue(instance, field.relation);
@@ -575,9 +575,7 @@ export class IdentityMapManager {
   private loadedKeyOf(instance: EntityInstance, field: ForeignKeyField): unknown {
     const own = Object.getOwnPropertyDescriptor(instance, field.relation);
     if (!own || !("value" in own) || own.value === undefined || own.value === null) return undefined;
-    if (typeof own.value !== "object") {
-      return field.keyColumns ? undefined : this.carriedKey(field.entity, field.property, own.value);
-    }
+    if (typeof own.value !== "object") return field.keyColumns ? undefined : own.value;
     const target = readLoadedRelationValue(instance, field.relation);
     if (!target || Array.isArray(target)) return undefined;
     return this.referencedKeyOf(target, field);
@@ -686,7 +684,9 @@ export class IdentityMapManager {
     exceptRelation?: string,
   ): PendingForeignKey[] {
     const { values, pending } = this.resolveForeignKeys(instance, entityClass, exceptRelation);
-    for (const [property, value] of values) instance[property] = value;
+    for (const [property, value] of values) {
+      if (!holdsSameKey(instance[property], value)) instance[property] = value;
+    }
     return pending;
   }
 
@@ -707,7 +707,7 @@ export class IdentityMapManager {
     const { values, pending } = this.resolveForeignKeys(instance, entityClass);
     let view: EntityInstance | undefined;
     for (const [property, value] of values) {
-      if (instance[property] === value) continue;
+      if (holdsSameKey(instance[property], value)) continue;
       view ??= Object.create(instance);
       Object.defineProperty(view, property, { value, enumerable: true, writable: true });
     }

@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { sameKeyValue } from "../../entity-manager/CompositeKey";
 
 /**
  * Strategy interface for snapshotting and diffing entity state.
@@ -64,6 +65,18 @@ export function deepEquals(a: any, b: any): boolean {
   if (keysA.length !== keysB.length) return false;
 
   return keysA.every((key) => deepEquals(a[key], b[key]));
+}
+
+/**
+ * Whether a foreign key property already holds `key`. A driver, an entity and
+ * a transformer give one key in several forms, such as a bigint as `"7"` and
+ * 7, or a new Buffer each time, and none of them makes the row dirty.
+ */
+export function holdsSameKey(held: unknown, key: unknown): boolean {
+  if (held === key) return true;
+  if (held === null || held === undefined || key === null || key === undefined) return false;
+  const isObject = typeof held === "object" && !(held instanceof Date) && !Buffer.isBuffer(held);
+  return isObject ? deepEquals(held, key) : sameKeyValue(held, key);
 }
 
 /**

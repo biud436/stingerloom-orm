@@ -336,7 +336,7 @@ ssn: string;
 |------|------|
 | `save` / `insertMany` / `upsert` 계열 / `updateMany` data | `to` |
 | 관계 대상 인스턴스(`author: { id }`)로 넘긴 조인 컬럼 값: `save`(캐스케이드 포함) / `insertMany` / `upsert` 계열 | 참조하는 컬럼의 `to` |
-| 키 값 그대로(`author: 7`), 선언하지 않은 `authorId`, `attachRelation` / `detachRelation`의 키 | 적용하지 않습니다. 저장 표현으로 넘기세요. 다만 `upsert` 계열과 `updateMany` data에서는 `@Column`으로 선언한 조인 컬럼에 그 컬럼의 `to`를 적용합니다 |
+| 키 값 그대로(`author: 7`), 선언하지 않은 `authorId`, `attachRelation` / `detachRelation`의 키 | 적용하지 않습니다. 저장 표현으로 넘기세요. 다만 `upsert` 계열, `updateMany` data, [쓰기 버퍼](./write-buffer.md)에서는 `@Column`으로 선언한 조인 컬럼에 그 컬럼의 `to`를 적용합니다 |
 | 하이드레이트 (`find`, `findOne`, `pluck`, 쿼리 빌더 `getMany`) | `from` |
 | where: 동등 비교, `eq` / `ne` / `not`, `gt` / `gte` / `lt` / `lte`, `in` / `notIn`, 배열 축약형, `between` | 원소마다 `to` |
 | where: `like` / `notLike` / `ilike` / `contains` / `startsWith` / `endsWith` / `search` | 적용하지 않습니다. 패턴은 저장 표현으로 작성하세요 |

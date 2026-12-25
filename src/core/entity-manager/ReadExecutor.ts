@@ -47,6 +47,7 @@ import {
 } from "../PagePagination";
 import { EntityManagerInternals } from "../EntityManagerInternals";
 import { RelationMetadataResolver, isCompositeJoin } from "../RelationMetadataResolver";
+import { keyConversion } from "../relationKeys";
 import { relationJoinColumns } from "../../decorators/RelationColumn";
 import {
   requestedRelationNames,
@@ -1674,43 +1675,19 @@ export class ReadExecutor {
       : [entityResult];
 
     for (const rel of lazyRelations) {
-      const joinColumn = rel.joinColumn ?? rel.columnName;
-      // ResultTransformer remaps an @RelationColumn / snake_case FK column
-      // onto its shadow property (e.g. user_id -> userId), so the hydrated
-      // entity carries the FK value under the shadow, not under joinColumn.
-      // Read the shadow first, then fall back to the raw join column for
-      // plain @ManyToOne entities whose FK stays under the DB column name.
-      const fkShadow = rel.option?.fkProperty ?? `${rel.columnName}Id`;
       const RelatedEntity = rel.getMappingEntity() as ClazzType<any>;
-      // A key over several columns: each column under the property the row
-      // carries it by, matched to the target column it holds.
-      const pairs = isCompositeJoin(rel)
-        ? (this.resolver.resolveJoinColumnPairs(rel, RelatedEntity) ?? []).map(
-            ({ joinColumn: column, referenced }) => ({
-              property: this.resolver.joinColumnProperty(op.entity, column),
-              target: this.ctx.propKey(referenced),
-            }),
-          )
-        : undefined;
+      const parts = this.lazyKeyParts(op.entity, rel, RelatedEntity);
+      if (parts.length === 0) continue;
 
       for (const item of entities) {
-        let where: Record<string, unknown>;
-        if (pairs) {
-          const values = pairs.map(({ property }) => (item as any)[property]);
-          if (pairs.length === 0 || values.some((v) => v === undefined || v === null)) continue;
-          where = Object.fromEntries(pairs.map(({ target }, i) => [target, values[i]]));
-        } else {
-          const fkValue =
-            (item as any)[fkShadow] ?? (item as any)[joinColumn];
-          if (fkValue === undefined || fkValue === null) continue;
-
-          const relatedMetadata = this.resolver.resolveEntityMetadata(RelatedEntity);
-          if (!relatedMetadata) continue;
-
-          const relatedPk = this.resolver.resolveReferencedColumn(rel.references, RelatedEntity);
-          if (!relatedPk) continue;
-          where = { [this.ctx.propKey(relatedPk)]: fkValue };
+        const where: Record<string, unknown> = {};
+        for (const { target, sources } of parts) {
+          const source = sources.find(({ property }) => (item as any)[property] != null);
+          if (!source) break;
+          const value = (item as any)[source.property];
+          where[target] = source.convert ? source.convert(value) : value;
         }
+        if (Object.keys(where).length < parts.length) continue;
 
         const em = this;
         const proxyWithDeleted = findOption.withDeleted;
@@ -1728,6 +1705,52 @@ export class ReadExecutor {
         });
       }
     }
+  }
+
+  /**
+   * The columns of a lazy relation's key: the property of the target each
+   * one matches, and the properties a row may hold it under, the first one
+   * with a value counting. `convert` gives the value in the form a condition
+   * on the target takes, when the two differ.
+   */
+  private lazyKeyParts(
+    entity: ClazzType<any>,
+    rel: ManyToOneMetadata<any>,
+    RelatedEntity: ClazzType<any>,
+  ): Array<{
+    target: string;
+    sources: Array<{ property: string; convert?: (value: unknown) => unknown }>;
+  }> {
+    const columns = this.resolver.resolveEntityMetadata(entity)?.columns;
+    const targetColumns = this.resolver.resolveEntityMetadata(RelatedEntity)?.columns;
+    const part = (properties: string[], referenced: ColumnMetadata) => {
+      const target = this.ctx.propKey(referenced);
+      const to = { entity: RelatedEntity, columns: targetColumns, field: target };
+      return {
+        target,
+        sources: properties.map((property) => ({
+          property,
+          convert: keyConversion({ entity, columns, field: property }, to),
+        })),
+      };
+    };
+    if (isCompositeJoin(rel)) {
+      return (this.resolver.resolveJoinColumnPairs(rel, RelatedEntity) ?? []).map(
+        ({ joinColumn, referenced }) =>
+          part([this.resolver.joinColumnProperty(entity, joinColumn)], referenced),
+      );
+    }
+    const referenced = this.resolver.resolveReferencedColumn(rel.references, RelatedEntity);
+    if (!referenced) return [];
+    // ResultTransformer remaps an @RelationColumn / snake_case FK column onto
+    // its shadow property (e.g. user_id -> userId), so a row carries the key
+    // there unless a @Column declares the join column. A plain @ManyToOne
+    // keeps it under the DB column name.
+    const joinColumn = rel.joinColumn ?? rel.columnName;
+    const shadow = rel.option?.fkProperty ?? `${rel.columnName}Id`;
+    const declared = columns?.some((col) => col.name === joinColumn);
+    const property = this.resolver.joinColumnProperty(entity, joinColumn);
+    return [part(declared ? [property, shadow] : [shadow, joinColumn], referenced)];
   }
 
   /** Notifies subscribers of the afterLoad event, once per hydrated entity. */

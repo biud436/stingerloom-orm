@@ -8,7 +8,7 @@ import {
   BulkUpdateEntry, BulkDeleteEntry,
   ResolvedBufferOptions,
 } from "./BufferPreview";
-import { BufferStrategy } from "./BufferStrategy";
+import { holdsSameKey, type BufferStrategy } from "./BufferStrategy";
 import {
   IdentityMapManager,
   EntityInstance,
@@ -139,7 +139,7 @@ export class FlushExecutor {
           `persist() the ${targetName} in the same buffer, or save it first.`,
         );
       }
-      if (instance[field.property] === key) continue;
+      if (holdsSameKey(instance[field.property], key)) continue;
       this.idMap.assertSharedKeyAgrees(instance, field, key);
       instance[field.property] = key;
       rows.set(instance, entity);

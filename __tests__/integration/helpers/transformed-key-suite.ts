@@ -19,6 +19,7 @@ import {
   PrimaryColumn,
   PrimaryGeneratedColumn,
   RelationColumn,
+  Version,
   bufferPlugin,
 } from "../../../src";
 import { WriteExecutor } from "../../../src/core/entity-manager/WriteExecutor";
@@ -37,7 +38,7 @@ const prefixed = (prefix: string) => ({
   },
 });
 
-const TABLES = ["tk_parcel", "tk_pass", "tk_seat", "tk_entry", "tk_day", "tk_club", "tk_part", "tk_kit", "tk_card", "tk_badge", "tk_item", "tk_owner_tag", "tk_dog", "tk_animal", "tk_line", "tk_order", "tk_owner", "tk_tag", "tk_gen"];
+const TABLES = ["tk_locker", "tk_ticket", "tk_wide_item", "tk_wide", "tk_parcel", "tk_pass", "tk_seat", "tk_entry", "tk_day", "tk_club", "tk_part", "tk_kit", "tk_pet", "tk_card", "tk_badge", "tk_item", "tk_owner_tag", "tk_dog", "tk_animal", "tk_line", "tk_order", "tk_owner", "tk_tag", "tk_gen"];
 
 function define() {
   const user = prefixed("U-");
@@ -87,6 +88,16 @@ function define() {
     @OneToOne(() => Owner, { cascade: ["insert", "delete"] })
     @RelationColumn({ name: "owner_id" })
     owner!: Owner;
+  }
+
+  /** Its removal removes the owner, whose key it declares under the column's name. */
+  @Entity({ name: "tk_pet" })
+  class Pet {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Column({ type: "int", transformer: user }) ownerId!: any;
+    @OneToOne(() => Owner, { cascade: ["delete"] })
+    @RelationColumn({ name: "ownerId" })
+    owner!: any;
   }
 
   @Entity({ name: "tk_order" })
@@ -164,6 +175,53 @@ function define() {
     club!: Club;
   }
 
+  /** Its `clubId` has nothing to do with the relation. */
+  @Entity({ name: "tk_locker" })
+  class Locker {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Column({ type: "int" }) clubId!: number;
+    @Column({ type: "int", name: "club_ref" }) clubRef!: number;
+    @ManyToOne(() => Club, (club) => club.id)
+    @RelationColumn({ name: "club_ref" })
+    club!: any;
+  }
+
+  /** Its relations are read on access, outside a write buffer. */
+  @Entity({ name: "tk_ticket" })
+  class Ticket {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Column({ type: "int", name: "club_ref", transformer: prefixed("C-"), nullable: true }) clubRef!: any;
+    @ManyToOne(() => Club, (club) => club.id, { lazy: true })
+    @RelationColumn({ name: "club_ref" })
+    club!: any;
+    @ManyToOne(() => Owner, (owner) => owner.id, { lazy: true })
+    @RelationColumn({ name: "owner_id", nullable: true })
+    owner!: any;
+    @ManyToOne(() => Order, (order) => order.lines, { lazy: true })
+    @RelationColumn([
+      { name: "order_region", referencedColumn: "region" },
+      { name: "order_no", referencedColumn: "no" },
+    ])
+    order!: any;
+  }
+
+  /** Its key has no transformer, but a driver may give it as text. */
+  @Entity({ name: "tk_wide" })
+  class Wide {
+    @PrimaryColumn({ type: "bigint" }) id!: number;
+    @Column({ type: "varchar", length: 20 }) name!: string;
+    @OneToMany(() => WideItem, { mappedBy: "wide", cascade: ["insert", "update"] }) items!: any[];
+  }
+
+  @Entity({ name: "tk_wide_item" })
+  class WideItem {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Version() version!: number;
+    @ManyToOne(() => Wide, (wide) => wide.items)
+    @RelationColumn({ name: "wide_id" })
+    wide!: Wide;
+  }
+
   @Entity({ name: "tk_day" })
   class Day {
     @PrimaryColumn({ type: "date" }) day!: any;
@@ -197,7 +255,7 @@ function define() {
     kit!: Kit;
   }
 
-  return { Owner, Tag, Item, Badge, Card, Order, Line, Parcel, Generated, Animal, Dog, Club, Seat, Pass, Day, Entry, Kit, Part };
+  return { Owner, Tag, Item, Badge, Card, Pet, Order, Line, Parcel, Generated, Animal, Dog, Club, Seat, Pass, Day, Entry, Kit, Part, Locker, Ticket, Wide, WideItem };
 }
 
 export function defineTransformedKeySuite(label: string, type: string, options: () => Record<string, any>): void {
@@ -404,6 +462,16 @@ export function defineTransformedKeySuite(label: string, type: string, options: 
       expect(await rows("SELECT id, name FROM tk_owner")).toEqual([{ id: 1, name: "new" }]);
     }, 60000);
 
+    it("loads lazy relations", async () => {
+      await em.save(e.Club, { id: 7 });
+      await em.save(e.Order, { region: 3, no: "O-5" });
+      await em.save(e.Ticket, { id: 1, club: { id: 7 }, owner: { id: "U-1" }, order: { region: 3, no: "O-5" } });
+      const ticket = await em.findOne(e.Ticket, { where: { id: 1 } });
+      expect(await ticket.club).toMatchObject({ id: 7 });
+      expect(await ticket.owner).toMatchObject({ id: "U-1" });
+      expect(await ticket.order).toMatchObject({ region: 3, no: "O-5" });
+    }, 60000);
+
     describe("a write buffer", () => {
       const make = (Entity: any, values: any = {}) => Object.assign(new Entity(), values);
       const open = () => em.buffer({ cascade: { persist: true, remove: true }, manyToManySync: true });
@@ -456,12 +524,22 @@ export function defineTransformedKeySuite(label: string, type: string, options: 
         await buf.findOne(e.Owner, { where: { id: "U-2" }, relations: ["items", "badge"] });
         await buf.find(e.Item, { relations: ["owner"] });
         expect(await buf.flush()).toMatchObject({ inserts: 0, updates: 0, deletes: 0 });
+
+        await em.save(e.Wide, { id: 7, name: "w", items: [{ id: 1 }, { id: 2 }] });
+        const wides = open();
+        await wides.find(e.WideItem, { relations: ["wide"] });
+        expect(await wides.flush()).toMatchObject({ updates: 0 });
+        const wide = await wides.findOne(e.Wide, { where: { id: 7 }, relations: ["items"] });
+        wide.name = "new";
+        expect(await wides.flush()).toMatchObject({ updates: 1 });
+        expect(await rows("SELECT version FROM tk_wide_item")).toEqual([{ version: 1 }, { version: 1 }]);
       }, 60000);
 
       it("loads relations on access", async () => {
         await em.save(e.Owner, { id: "U-2", name: "bob", items: [{ name: "a" }], badge: {}, tags: [{ id: "T-7" }] });
         await em.save(e.Order, { region: 3, no: "O-5", lines: [{}] });
         await em.save(e.Club, { id: 7, seats: [{}], pass: {} });
+        await em.save(e.Locker, { id: 1, clubId: 99, club: { id: 7 } });
         const buf = em.buffer({ lazy: true });
         const bob = await buf.findOne(e.Owner, { where: { id: "U-2" } });
         expect(await bob.items).toMatchObject([{ name: "a" }]);
@@ -482,6 +560,8 @@ export function defineTransformedKeySuite(label: string, type: string, options: 
         expect(await club.pass).toMatchObject({ clubRef: "C-7" });
         const [seat] = await em.buffer({ lazy: true }).find(e.Seat);
         expect(await seat.club).toMatchObject({ id: 7 });
+        const [locker] = await em.buffer({ lazy: true }).find(e.Locker);
+        expect(await locker.club).toMatchObject({ id: 7 });
       }, 60000);
 
       it("removes a row with its children", async () => {
@@ -500,6 +580,13 @@ export function defineTransformedKeySuite(label: string, type: string, options: 
         await other.flush();
         expect(await rows("SELECT id FROM tk_item")).toEqual([]);
         expect(await rows("SELECT id FROM tk_owner")).toEqual([]);
+
+        await em.saveMany(e.Owner, [{ id: "U-2", name: "b" }, { id: "U-3", name: "c" }]);
+        await em.save(e.Pet, { id: 1, owner: { id: "U-2" } });
+        const last = open();
+        last.delete(e.Pet, { ownerId: { in: ["U-2"] } });
+        await last.flush();
+        expect(await rows("SELECT id FROM tk_owner")).toEqual([{ id: 3 }]);
       }, 60000);
     });
   });
