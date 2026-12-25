@@ -66,6 +66,12 @@ import {
   alterSequenceSql,
   withDeclaredSize,
 } from "./generators/SchemaDiff";
+import {
+  addLinkedForeignKeySql,
+  columnChangeSteps,
+  dropLinkedForeignKeySql,
+  type LinkedColumnChanges,
+} from "./generators/linkedColumnChanges";
 import { mySqlModifyDefinition } from "./generators/mySqlModifyColumn";
 import { enumValueChange, mergeEnumValues, valueAfter } from "./generators/enumValueChange";
 import { convertsUp, postgresTypeActions } from "./generators/postgresTypeChange";
@@ -1145,6 +1151,7 @@ export class SchemaRegistrar {
     // 1. RENAME COLUMNS (only in true mode; safe reports and skips). First, so
     // that every other change finds the column under the name the entity
     // declares: its own ALTER, and a computed column that reads it.
+    let renamesFailed = false;
     if ((isFull || isDryRun) && diff.renamedColumns) {
       for (const rename of diff.renamedColumns) {
         const ddl = `ALTER TABLE ${this.ctx.wrapTable(rename.tableName)} RENAME COLUMN ${this.ctx.wrap(rename.oldColumnName)} TO ${this.ctx.wrap(rename.newColumnName)}`;
@@ -1166,6 +1173,7 @@ export class SchemaRegistrar {
           try {
             await driver.executeRaw(ddl);
           } catch (err) {
+            renamesFailed = true;
             this.handleDdlError(
               err,
               `Failed to rename column ${rename.tableName}.${rename.oldColumnName} → ${rename.newColumnName}`,
@@ -1266,44 +1274,11 @@ export class SchemaRegistrar {
 
     // 3. ALTER COLUMNS (only in true mode; safe reports and skips)
     if (isFull || isDryRun) {
-      for (const col of diff.alterColumns) {
-        const ddl = this.buildAlterColumnDDL(col, dialect);
-        if (!ddl) continue; // SQLite: unsupported
-        const statements = [
-          ddl,
-          ...(col.typeChanged === false
-            ? []
-            : alterSequenceSql(col, this.buildColumnTypeExpr(col))),
-        ];
-        const typeChange = `${col.currentColumnType ?? col.currentType} → ${col.columnType}`;
-        if (this.isNarrowingAlter(col)) {
-          this.assertDestructiveAllowed(
-            "ALTER COLUMN (narrowing)",
-            `${col.tableName}.${col.columnName} (${typeChange})`,
-            policy,
-          );
-        }
-        const change =
-          col.typeChanged === false
-            ? `nullability ${col.currentNullable ? "NULL" : "NOT NULL"} → ${col.nullable === false ? "NOT NULL" : "NULL"}`
-            : typeChange;
-        if (isDryRun) {
-          for (const statement of statements) this.logger.info(`[dry-run] ${statement}`);
-        } else {
-          this.logger.warn(
-            `[sync] Altering column ${col.tableName}.${col.columnName}: ${change}`,
-          );
-          for (const statement of statements) this.logDdl(`[sync] ${statement}`, policy);
-          try {
-            for (const statement of statements) await driver.executeRaw(statement);
-          } catch (err) {
-            this.handleDdlError(
-              err,
-              `Failed to alter column ${col.tableName}.${col.columnName}`,
-              policy,
-            );
-          }
-        }
+      // A constraint is added again under the new names of its columns, so
+      // after a failed rename none is taken off.
+      const linked = renamesFailed ? undefined : diff.linkedColumns;
+      for (const step of columnChangeSteps(diff.alterColumns, linked)) {
+        await this.applyColumnChanges(step, policy, dialect);
       }
     } else if (isSafe) {
       for (const col of diff.alterColumns) {
@@ -1582,6 +1557,152 @@ export class SchemaRegistrar {
         `It is added as NULL, and existing rows keep NULL. Backfill the column and enforce NOT NULL in a migration if it must be required.`,
     );
     return `${type} NULL`;
+  }
+
+  /**
+   * Changes a column, or on MySQL the columns that foreign keys join, with
+   * those constraints off. A failure on the way puts the columns and the
+   * constraints of the step back as they were, since MySQL cannot roll back
+   * DDL and a constraint left out would let any value in.
+   */
+  private async applyColumnChanges(
+    { columns, foreignKeys, lengthsOnly }: LinkedColumnChanges,
+    policy: SynchronizePolicy,
+    dialect: SchemaDialect,
+  ): Promise<void> {
+    const driver = this.ctx.getDriver();
+    if (!driver) return;
+    const isDryRun = policy.mode === "dry-run";
+
+    let changes: Array<{ col: ColumnChange; statements: string[]; what: string }> = [];
+    for (const col of columns) {
+      const ddl = this.buildAlterColumnDDL(col, dialect);
+      if (!ddl) continue; // SQLite: unsupported
+      const typeChange = `${col.currentColumnType ?? col.currentType} → ${col.columnType}`;
+      if (this.isNarrowingAlter(col)) {
+        this.assertDestructiveAllowed(
+          "ALTER COLUMN (narrowing)",
+          `${col.tableName}.${col.columnName} (${typeChange})`,
+          policy,
+        );
+      }
+      changes.push({
+        col,
+        statements: [
+          ddl,
+          ...(col.typeChanged === false
+            ? []
+            : alterSequenceSql(col, this.buildColumnTypeExpr(col))),
+        ],
+        what:
+          col.typeChanged === false
+            ? `nullability ${col.currentNullable ? "NULL" : "NOT NULL"} → ${col.nullable === false ? "NOT NULL" : "NULL"}`
+            : typeChange,
+      });
+    }
+
+    const drops = foreignKeys.map(dropLinkedForeignKeySql);
+    const adds = foreignKeys.map(addLinkedForeignKeySql);
+    if (isDryRun) {
+      for (const statement of [...drops, ...changes.flatMap((c) => c.statements), ...adds]) {
+        this.logger.info(`[dry-run] ${statement}`);
+      }
+      return;
+    }
+
+    if (lengthsOnly) {
+      const refused: typeof changes = [];
+      for (const change of changes) {
+        try {
+          for (const statement of change.statements) await driver.executeRaw(statement);
+          this.logger.warn(
+            `[sync] Altered column ${change.col.tableName}.${change.col.columnName}: ${change.what}`,
+          );
+          for (const statement of change.statements) this.logDdl(`[sync] ${statement}`, policy);
+        } catch {
+          refused.push(change);
+        }
+      }
+      if (refused.length === 0) return;
+      changes = refused;
+    }
+
+    /** What undoes the statements that have run, the last one first. */
+    const undo: string[] = [];
+    const run = async (statement: string, reverse?: string) => {
+      this.logDdl(`[sync] ${statement}`, policy);
+      await driver.executeRaw(statement);
+      if (reverse) undo.unshift(reverse);
+    };
+    let step = "";
+    try {
+      for (const [i, fk] of foreignKeys.entries()) {
+        step = `Failed to drop foreign key ${fk.tableName}.${fk.constraintName}`;
+        await run(drops[i], adds[i]);
+      }
+      for (const { col, statements, what } of changes) {
+        step = `Failed to alter column ${col.tableName}.${col.columnName}`;
+        this.logger.warn(`[sync] Altering column ${col.tableName}.${col.columnName}: ${what}`);
+        for (const statement of statements) {
+          await run(
+            statement,
+            foreignKeys.length > 0
+              ? `ALTER TABLE ${this.ctx.wrapTable(col.tableName)} MODIFY COLUMN ${this.ctx.wrap(col.columnName)} ${mySqlModifyDefinition(col, this.buildColumnTypeExpr(col), "down")}`
+              : undefined,
+          );
+        }
+      }
+      for (const [i, fk] of foreignKeys.entries()) {
+        step = `Failed to add foreign key ${fk.tableName}.${fk.constraintName} again`;
+        await run(adds[i], drops[i]);
+      }
+    } catch (err) {
+      if (undo.length > 0) await this.undoColumnChanges(undo, policy);
+      this.handleDdlError(err, step, policy);
+    }
+  }
+
+  /**
+   * MySQL: runs the statements that undo a failed step, in one session that
+   * does not check foreign keys. A constraint that was there goes back
+   * whatever the rows are, as it was before.
+   */
+  private async undoColumnChanges(
+    statements: string[],
+    policy: SynchronizePolicy,
+  ): Promise<void> {
+    const left = [...statements];
+    const byHand = (statement: string, err: unknown) => {
+      const reason = err instanceof Error ? err.message : String(err);
+      this.logger.error(
+        `[sync] Could not put back what the failed change had altered (${reason}). Run this by hand: ${statement}`,
+      );
+    };
+    const undoIn = async (driver: ISqlDriver) => {
+      while (left.length > 0) {
+        const statement = left.shift()!;
+        this.logDdl(`[sync] ${statement}`, policy);
+        await driver.executeRaw(statement).catch((err: unknown) => byHand(statement, err));
+      }
+    };
+    const driver = this.ctx.getDriver();
+    if (!driver) return;
+    try {
+      if (!driver.runInTransaction) return await undoIn(driver);
+      await driver.runInTransaction(async ({ driver: session }) => {
+        await session.executeRaw(
+          "SET @stg_foreign_key_checks = @@SESSION.foreign_key_checks, SESSION foreign_key_checks = 0",
+        );
+        try {
+          await undoIn(session);
+        } finally {
+          await session.executeRaw("SET SESSION foreign_key_checks = @stg_foreign_key_checks");
+        }
+      });
+    } catch (err) {
+      // No connection, for one. The caller reports what failed first.
+      for (const statement of left) byHand(statement, err);
+    }
   }
 
   /**

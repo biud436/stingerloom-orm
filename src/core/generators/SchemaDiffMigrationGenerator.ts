@@ -16,6 +16,11 @@ import {
 } from "./SchemaDiff";
 import { dropColumnSql } from "./columnDropIndexes";
 import { valueAfter } from "./enumValueChange";
+import {
+  addLinkedForeignKeySql,
+  columnChangeSteps,
+  dropLinkedForeignKeySql,
+} from "./linkedColumnChanges";
 import { mySqlModifyDefinition } from "./mySqlModifyColumn";
 import { postgresTypeActions } from "./postgresTypeChange";
 import {
@@ -781,9 +786,6 @@ export class SchemaDiffMigrationGenerator {
       sqls.push(...this.buildEnumUpSql(ec, dialect));
     }
 
-    // New tables, with their indexes, foreign keys and join tables
-    sqls.push(...this.newTableUpSql(diff, dialect));
-
     // Rename columns, before the changes made under their new names
     for (const rename of diff.renamedColumns ?? []) {
       sqls.push(this.buildRenameColumnSql(rename, dialect));
@@ -798,9 +800,11 @@ export class SchemaDiffMigrationGenerator {
     sqls.push(...this.computedAddSql(diff, dialect));
 
     // Alter columns (type and/or nullability; SQLite cannot alter — skipped)
-    for (const col of diff.alterColumns) {
-      sqls.push(...this.alterColumnUpSql(col, dialect));
-    }
+    sqls.push(...this.alterColumnsSql(diff, "up", dialect));
+
+    // New tables, with their indexes, foreign keys and join tables, once the
+    // columns they reference have their new names and types
+    sqls.push(...this.newTableUpSql(diff, dialect));
 
     // SQLite: tables recreated with all of their changes
     sqls.push(...this.rebuildSql(input, rebuilds, "up"));
@@ -866,13 +870,14 @@ export class SchemaDiffMigrationGenerator {
     // Reverse of computed column adds
     sqls.push(...this.computedDropSql(diff, dialect));
 
-    // Reverse of alter columns — restore previous type and nullability
-    for (const col of diff.alterColumns) {
-      sqls.push(...this.alterColumnDownSql(col, dialect));
-    }
-
     // SQLite: tables recreated as they were
     sqls.push(...this.rebuildSql(input, rebuilds, "down"));
+
+    // Reverse of add tables, which may reference a column that changes back
+    sqls.push(...this.newTableDownSql(diff, dialect));
+
+    // Reverse of alter columns — restore previous type and nullability
+    sqls.push(...this.alterColumnsSql(diff, "down", dialect));
 
     // Previous column defaults, once the columns have their old types
     for (const change of diff.alterDefaults ?? []) {
@@ -899,9 +904,6 @@ export class SchemaDiffMigrationGenerator {
     for (const change of diff.alterForeignKeys ?? []) {
       sqls.push(...this.alterForeignKeySql(change, "down", dialect));
     }
-
-    // Reverse of add tables
-    sqls.push(...this.newTableDownSql(diff, dialect));
 
     // Reverse of enum changes, last: up() creates a type before the columns
     // and tables that use it, and PostgreSQL refuses to drop a type in use.
@@ -931,11 +933,6 @@ export class SchemaDiffMigrationGenerator {
       }
     }
 
-    // New tables, with their indexes, foreign keys and join tables
-    for (const ddl of this.newTableUpSql(diff, dialect)) {
-      stmts.push(this.wrapSqlInQuery(ddl));
-    }
-
     // Rename columns, before the changes made under their new names
     for (const rename of diff.renamedColumns ?? []) {
       stmts.push(this.wrapSqlInQuery(this.buildRenameColumnSql(rename, dialect)));
@@ -952,10 +949,14 @@ export class SchemaDiffMigrationGenerator {
     }
 
     // Alter columns (type and/or nullability)
-    for (const col of diff.alterColumns) {
-      for (const s of this.alterColumnUpSql(col, dialect)) {
-        stmts.push(this.wrapSqlInQuery(s));
-      }
+    for (const sqlStr of this.alterColumnsSql(diff, "up", dialect)) {
+      stmts.push(this.wrapSqlInQuery(sqlStr));
+    }
+
+    // New tables, with their indexes, foreign keys and join tables, once the
+    // columns they reference have their new names and types
+    for (const ddl of this.newTableUpSql(diff, dialect)) {
+      stmts.push(this.wrapSqlInQuery(ddl));
     }
 
     // SQLite: tables recreated with all of their changes
@@ -1079,15 +1080,18 @@ export class SchemaDiffMigrationGenerator {
       stmts.push(this.wrapSqlInQuery(sqlStr));
     }
 
-    // Reverse of alter columns — restore previous type and nullability
-    for (const col of diff.alterColumns) {
-      for (const s of this.alterColumnDownSql(col, dialect)) {
-        stmts.push(this.wrapSqlInQuery(s));
-      }
-    }
-
     // SQLite: tables recreated as they were
     stmts.push(...this.rebuildStatements(input, rebuilds, "down"));
+
+    // Reverse of new tables, which may reference a column that changes back
+    for (const ddl of this.newTableDownSql(diff, dialect)) {
+      stmts.push(this.wrapSqlInQuery(ddl));
+    }
+
+    // Reverse of alter columns — restore previous type and nullability
+    for (const sqlStr of this.alterColumnsSql(diff, "down", dialect)) {
+      stmts.push(this.wrapSqlInQuery(sqlStr));
+    }
 
     // Previous column defaults, once the columns have their old types
     for (const change of diff.alterDefaults ?? []) {
@@ -1120,11 +1124,6 @@ export class SchemaDiffMigrationGenerator {
       for (const sqlStr of this.alterForeignKeySql(change, "down", dialect)) {
         stmts.push(this.wrapSqlInQuery(sqlStr));
       }
-    }
-
-    // Reverse of new tables — drop them
-    for (const ddl of this.newTableDownSql(diff, dialect)) {
-      stmts.push(this.wrapSqlInQuery(ddl));
     }
 
     // Reverse of enum changes, after the columns and tables that use them
@@ -1424,6 +1423,26 @@ export class SchemaDiffMigrationGenerator {
           : "0"
         : renderDefaultValue(value, dialect);
     return `${target} SET DEFAULT ${sqlValue}`;
+  }
+
+  /**
+   * The statements that change the columns, or change them back. On MySQL,
+   * foreign keys that join changed columns are off around them.
+   */
+  private alterColumnsSql(
+    diff: SchemaDiffResult,
+    direction: "up" | "down",
+    dialect: SchemaDialect,
+  ): string[] {
+    return columnChangeSteps(diff.alterColumns, diff.linkedColumns).flatMap((step) => [
+      ...step.foreignKeys.map(dropLinkedForeignKeySql),
+      ...step.columns.flatMap((col) =>
+        direction === "up"
+          ? this.alterColumnUpSql(col, dialect)
+          : this.alterColumnDownSql(col, dialect),
+      ),
+      ...step.foreignKeys.map(addLinkedForeignKeySql),
+    ]);
   }
 
   /**

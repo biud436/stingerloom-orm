@@ -923,6 +923,16 @@ On a table that already exists, the diff compares columns: their presence, type,
 
 MariaDB stores a JSON column as a `longtext` with a `json_valid()` check, and the diff reads such a column as JSON. An entity that declares it `text` or `longtext` therefore differs from it, as on MySQL. Applying the change removes the check, and `synchronize.failOnDestructiveChange` does not refuse it.
 
+MySQL / MariaDB refuse to change the type of a column that a foreign key uses. When a primary key goes from `int` to `bigint`, so do the join columns that reference it, except one that declares its own type. When both sides of a constraint change together like this, `synchronize` and a generated migration do the following:
+
+1. Drop the foreign key constraint.
+2. Change the type of the columns on both sides.
+3. Add the constraint again as it was.
+
+Adding a constraint checks every row, which takes time on a large table. If a step fails, `synchronize` puts the columns and the constraints back. A generated migration does not: the statements that ran before the failure stay applied (see [MySQL and MariaDB](#mysql-and-mariadb)).
+
+When only one side changes to another type, the constraint could not be added again. It stays, and the server refuses the change. The other columns that foreign keys join to it keep their types as well. A primary key that the join table of a `@ManyToMany` relation references also changes on one side only, because the diff does not compare the columns of a join table that already exists. Change the type of such a key in a migration you write yourself.
+
 An index or a constraint counts as present when the table has one with the same name, the name the [naming strategy](./configuration.md#naming-strategy) gives it. On PostgreSQL the name is compared as the server stores it, cut to 63 bytes.
 
 `migrate:generate` also reads the key columns and uniqueness of each index on the table:

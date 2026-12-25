@@ -97,11 +97,14 @@ function catalogRunner(dialect: SchemaDialect, catalog: Catalog) {
 
 const indexQueries = (queries: RecordedQuery[]) =>
   queries.filter((q) => /index_list/.test(q.text) || INDEX_QUERY.test(q.text));
+// Not the types of joined columns, which MySQL needs to change any of them:
+// the catalog above says `text` for every column, so some change here.
 const foreignKeyQueries = (queries: RecordedQuery[]) =>
   queries.filter(
     (q) =>
       /TABLE_CONSTRAINTS|REFERENTIAL_CONSTRAINTS|pg_constraint|foreign_key_list/.test(q.text) &&
-      !INDEX_QUERY.test(q.text),
+      !INDEX_QUERY.test(q.text) &&
+      !/AS referenced_type/.test(q.text),
   );
 
 @Entity({ name: "sdif_owner" })
