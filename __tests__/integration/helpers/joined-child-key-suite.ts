@@ -19,6 +19,8 @@ import {
   PrimaryColumn,
   PrimaryGeneratedColumn,
   RelationColumn,
+  SnakeNamingStrategy,
+  raw,
   sql,
 } from "../../../src";
 import { WriteExecutor } from "../../../src/core/entity-manager/WriteExecutor";
@@ -30,7 +32,7 @@ const ROOT = "jck_root";
 const CHILD = "jck_child";
 const ACCOUNT = "jck_account";
 
-type Key = "generated" | "uuid" | "stated" | "composite" | "date" | "default" | "relation";
+type Key = "generated" | "uuid" | "stated" | "composite" | "named" | "camel" | "date" | "default" | "relation";
 
 function define(key: Key) {
   class Account {
@@ -53,6 +55,11 @@ function define(key: Key) {
     PrimaryColumn({ type: "int" })(Root.prototype, "region");
     PrimaryColumn({ type: "int" })(Root.prototype, "id");
   }
+  if (key === "named") {
+    PrimaryColumn({ type: "int", name: "region_no" })(Root.prototype, "region");
+    PrimaryColumn({ type: "int", name: "animal_no" })(Root.prototype, "id");
+  }
+  if (key === "camel") PrimaryColumn({ type: "int" })(Root.prototype, "rootNo");
   if (key === "date") PrimaryColumn({ type: "datetime" })(Root.prototype, "id");
   if (key === "default") PrimaryColumn({ type: "varchar", length: 20, default: "k9" })(Root.prototype, "id");
   if (key === "relation") {
@@ -182,10 +189,22 @@ export function defineJoinedChildKeySuite(
       }, 60000);
     }
 
-    describe("with a composite key", () => {
+    it("gives both rows a key that a naming strategy names", async () => {
+      await connected("camel", async (em, { Child }) => {
+        const child = { rootNo: 7, name: "n", extra: "e" };
+        expect(await em.save(Child, { ...child })).toMatchObject(child);
+        expect(await em.find(Child)).toMatchObject([child]);
+        expect(await em.query(`SELECT root_no, extra FROM ${CHILD}`)).toEqual([{ root_no: 7, extra: "e" }]);
+      }, { namingStrategy: new SnakeNamingStrategy() });
+    }, 60000);
+
+    describe.each<[string, Key, string, string]>([
+      ["a composite key", "composite", "region", "id"],
+      ["a composite key whose columns have other names", "named", "region_no", "animal_no"],
+    ])("with %s", (_, key, regionColumn, idColumn) => {
       /** Two rows that share the first column of the key, and one that does not. */
       const filled = (body: (em: any, entities: { Root: any; Child: any }) => Promise<void>) =>
-        connected("composite", async (em, entities) => {
+        connected(key, async (em, entities) => {
           for (const [region, id] of [[3, 5], [3, 6], [4, 5]]) {
             const saved = await em.save(entities.Child, { region, id, name: `n${region}${id}`, extra: `e${region}${id}` });
             expect(saved).toMatchObject({ region, id, name: `n${region}${id}`, extra: `e${region}${id}` });
@@ -219,13 +238,13 @@ export function defineJoinedChildKeySuite(
           expect(shown(await em.find(Child))).toEqual([all[0], all[2]]);
           expect((await em.delete(Root, { region: 3, id: 5 })).affected).toBe(1);
           expect(shown(await em.find(Root))).toEqual([all[2]]);
-          expect(await em.query(`SELECT region, id FROM ${CHILD}`)).toEqual([{ region: 4, id: 5 }]);
+          expect(await em.query(`SELECT ${regionColumn} AS region, ${idColumn} AS id FROM ${CHILD}`)).toEqual([{ region: 4, id: 5 }]);
         });
       }, 60000);
 
       it("keeps a tenant to the rows whose whole key is its own", async () => {
         await connected(
-          "composite",
+          key,
           async (em, { Child }) => {
             const as = <T>(tenant: string, body: () => Promise<T>) => MetadataContext.run(tenant, body);
             await as("a", () => em.save(Child, { region: 3, id: 5, name: "a", extra: "a" }));
@@ -235,9 +254,9 @@ export function defineJoinedChildKeySuite(
               expect(shown(await em.find(Child))).toEqual(["35 a a"]);
               expect(shown(await em.createQueryBuilder(Child, "c").getMany())).toEqual(["35 a a"]);
               expect(shown((await em.findWithCursor(Child, { take: 5, orderBy: "id" })).data)).toEqual(["35 a a"]);
-              await em.createUpdateBuilder(Child).set({ extra: "new" }).where(sql`region = ${3}`).execute();
+              await em.createUpdateBuilder(Child).set({ extra: "new" }).where(sql`${raw(regionColumn)} = ${3}`).execute();
             });
-            expect(await em.query(`SELECT id, extra FROM ${CHILD} ORDER BY id`)).toEqual([
+            expect(await em.query(`SELECT ${idColumn} AS id, extra FROM ${CHILD} ORDER BY ${idColumn}`)).toEqual([
               { id: 5, extra: "new" },
               { id: 6, extra: "b" },
             ]);
@@ -248,7 +267,7 @@ export function defineJoinedChildKeySuite(
 
       it("references the root's row by every column", async () => {
         await filled(async (em) => {
-          const orphan = em.query(`INSERT INTO ${CHILD} (region, id, extra) VALUES (4, 6, 'x')`);
+          const orphan = em.query(`INSERT INTO ${CHILD} (${regionColumn}, ${idColumn}, extra) VALUES (4, 6, 'x')`);
           expect(await orphan.then(() => false, () => true)).toBe(true);
         });
       }, 60000);

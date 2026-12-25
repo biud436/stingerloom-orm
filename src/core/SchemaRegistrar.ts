@@ -555,15 +555,9 @@ export class SchemaRegistrar {
           const ownColNames = new Set(
             ownCols.map((c: any) => c.propertyKey ?? c.name),
           );
-          const pkColNames = new Set(
-            metadata.columns
-              .filter((c: any) => c.options?.primary)
-              .map((c: any) => c.name ?? c.propertyKey),
+          tptDdlColumns = metadata.columns.filter(
+            (c: any) => c.options?.primary || ownColNames.has(c.propertyKey ?? c.name),
           );
-          tptDdlColumns = metadata.columns.filter((c: any) => {
-            const key = c.propertyKey ?? c.name;
-            return pkColNames.has(key) || ownColNames.has(key);
-          });
         }
       }
 
