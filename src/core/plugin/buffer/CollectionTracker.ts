@@ -302,7 +302,7 @@ export function resolveFkColumn(
  * fkProperty), not just the raw column, or the FK is silently dropped when the
  * FK is declared via @RelationColumn with no backing @Column.
  * Shared with CascadeHandler.cascadeSaveOneToMany via
- * {@link fkWriteKeysFromManyToOne} / {@link assignFkValue}.
+ * {@link fkWriteKeysFromManyToOne} / {@link foreignKeyValues}.
  */
 export interface FkWriteKeys {
   /** Legacy raw target: joinColumn option, else the relation property name. */
@@ -347,15 +347,19 @@ export function resolveFkWriteKeys(
 }
 
 /**
- * Write a resolved parent PK to every FK target of a cascade-inserted child so
- * the FK survives em.save regardless of how it is declared.
+ * What a cascade writes on a child: its parent's key under every FK target,
+ * so the FK survives em.save regardless of how it is declared. `keyFor` gives
+ * the key in the form the child carries under a property: one may be a
+ * `@Column` with a transformer while the others are not.
  */
-export function assignFkValue(
-  target: any,
+export function foreignKeyValues(
   keys: FkWriteKeys,
-  value: any,
-): void {
-  target[keys.fkColumn] = value;
-  target[keys.shadowKey] = value;
-  if (keys.fkPropertyKey) target[keys.fkPropertyKey] = value;
+  keyFor: (property: string) => unknown,
+): Record<string, unknown> {
+  const values: Record<string, unknown> = {
+    [keys.fkColumn]: keyFor(keys.fkColumn),
+    [keys.shadowKey]: keyFor(keys.shadowKey),
+  };
+  if (keys.fkPropertyKey) values[keys.fkPropertyKey] = keyFor(keys.fkPropertyKey);
+  return values;
 }

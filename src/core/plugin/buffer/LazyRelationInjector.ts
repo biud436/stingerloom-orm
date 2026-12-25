@@ -125,15 +125,31 @@ export class LazyRelationInjector {
         continue;
       }
 
+      const field = this.idMap
+        .foreignKeyFields(entityClass)
+        .find((f) => f.relation === rel.columnName);
       // FK value: a hydrated entity stores an @RelationColumn / snake_case FK
-      // under its shadow property (e.g. user_id -> userId), so read the shadow
-      // first and fall back to the raw join column for plain @ManyToOne FKs.
-      const fkShadow = rel.option?.fkProperty ?? `${rel.columnName}Id`;
-      const fkColumn = rel.joinColumn ?? rel.columnName;
-      const fkValue = instance[fkShadow] ?? instance[fkColumn];
+      // under the @Column that declares the join column under another name.
+      // Otherwise it is under the shadow property (e.g. user_id -> userId),
+      // or under the raw join column for a plain @ManyToOne. The relation
+      // property itself is left out: the proxy sits there once injected, and
+      // reading it would re-enter the getter.
+      const fkProperties = (
+        field?.declared && field.property !== field.column
+          ? [field.property]
+          : [rel.option?.fkProperty ?? `${rel.columnName}Id`, rel.joinColumn]
+      ).filter((property): property is string => !!property && property !== rel.columnName);
+      const readFk = (): { property: string; value: unknown } | undefined => {
+        for (const property of fkProperties) {
+          const value = instance[property];
+          if (value !== undefined && value !== null) return { property, value };
+        }
+        return undefined;
+      };
+      const hydratedFk = readFk();
       // A PK-only stub has no FK yet — inject anyway when it can hydrate
       // itself on first access.
-      if ((fkValue === undefined || fkValue === null) && !hydrateStub) continue;
+      if (!hydratedFk && !hydrateStub) continue;
 
       const RelatedEntity = rel.getMappingEntity() as any as ClazzType<any>;
       if (!this.idMap.isRegistered(RelatedEntity)) continue;
@@ -141,9 +157,6 @@ export class LazyRelationInjector {
       // The target property the FK holds: the referenced column
       // (`references` / @RelationColumn `referencedColumn`), else the single PK.
       const relatedPkCols = this.idMap.getColumnInfo(RelatedEntity).pkColumns;
-      const field = this.idMap
-        .foreignKeyFields(entityClass)
-        .find((f) => f.relation === rel.columnName);
       const refColumn = field?.references
         ? this.idMap.referencedProperty(field)
         : relatedPkCols.length === 1
@@ -151,35 +164,41 @@ export class LazyRelationInjector {
           : null;
       if (!refColumn) continue;
 
-      // Inside the loader the proxy is already installed on rel.columnName —
-      // when the legacy fallback makes fkColumn that same property, reading it
-      // would re-enter the getter and recurse infinitely. Only the shadow (and
-      // a genuinely distinct fkColumn) may be read after injection.
-      const readFk = (): any => {
-        const shadow = instance[fkShadow];
-        if (shadow !== undefined && shadow !== null) return shadow;
-        return fkColumn !== rel.columnName ? instance[fkColumn] : undefined;
-      };
-
       // Deferred loads replay the context that hydrated the instance —
       // access-time context may belong to another tenant (or be absent).
       const hydrationContext = MetadataContext.capture();
       injectLazyProxy(instance, rel.columnName, async () =>
         MetadataContext.runCaptured(hydrationContext, async () => {
-          let fk = fkValue ?? readFk();
-          if ((fk === undefined || fk === null) && hydrateStub) {
+          let fk = hydratedFk ?? readFk();
+          if (!fk && hydrateStub) {
             await hydrateStub();
             fk = readFk();
           }
-          if (fk === undefined || fk === null) return undefined;
+          if (!fk) return undefined;
+          const key = this.targetKey(entityClass, fk.property, fk.value, RelatedEntity, refColumn);
           const result = await this.ctx.em.findOne(RelatedEntity, {
-            where: { [refColumn]: fk } as any,
+            where: { [refColumn]: key } as any,
           });
           if (result) return this.resolveIdentity(RelatedEntity, result);
           return undefined;
         }),
       );
     }
+  }
+
+  /**
+   * A foreign key that a row of `entityClass` holds under `property`, in the
+   * form a condition on `targetProperty` of the related entity takes.
+   */
+  private targetKey(
+    entityClass: ClazzType<any>,
+    property: string,
+    key: unknown,
+    RelatedEntity: ClazzType<any>,
+    targetProperty: string,
+  ): unknown {
+    const convert = this.idMap.keyConversion(entityClass, property, RelatedEntity, targetProperty);
+    return convert ? convert(key) : key;
   }
 
   /**
@@ -214,7 +233,9 @@ export class LazyRelationInjector {
       for (let i = 0; i < fields.length; i++) {
         const value = instance[fields[i].property];
         if (value === undefined || value === null) return undefined;
-        where[targetProperties[i]!] = value;
+        where[targetProperties[i]!] = this.targetKey(
+          fields[i].entity, fields[i].property, value, RelatedEntity, targetProperties[i]!,
+        );
       }
       return where;
     };
@@ -264,7 +285,7 @@ export class LazyRelationInjector {
       if (parentPk === undefined || parentPk === null) continue;
 
       this.injectLazyCollectionProxy(instance, rel.propertyKey, ChildEntity, {
-        [fkColumn]: parentPk,
+        [fkColumn]: this.idMap.carriedKey(ChildEntity, fkColumn, parentPk),
       });
     }
   }
@@ -341,7 +362,7 @@ export class LazyRelationInjector {
         }
         if (fk === undefined || fk === null) return undefined;
         const result = await this.ctx.em.findOne(RelatedEntity, {
-          where: { [refProperty]: fk } as any,
+          where: { [refProperty]: this.targetKey(field.entity, field.property, fk, RelatedEntity, refProperty) } as any,
         });
         if (result) return this.resolveIdentity(RelatedEntity, result);
         return undefined;
@@ -366,8 +387,7 @@ export class LazyRelationInjector {
 
     const where: Record<string, unknown> = {};
     for (const field of owningFields) {
-      const keyProperty = this.idMap.referencedProperty(field);
-      const value = keyProperty ? instance[keyProperty] : undefined;
+      const value = this.idMap.referencedKeyOf(instance, field);
       if (value === undefined || value === null) return;
       where[field.column] = value;
     }
@@ -398,7 +418,7 @@ export class LazyRelationInjector {
       const RelatedEntity = rel.getRelatedEntity();
       if (!this.idMap.isRegistered(RelatedEntity)) continue;
 
-      const parentPk = this.idMap.getParentPkValue(instance, entityClass);
+      const parentPk = this.idMap.storedPkValue(instance, entityClass);
       if (parentPk === undefined || parentPk === null) continue;
 
       const joinTable = joinTableOf(rel);
@@ -526,7 +546,9 @@ export class LazyRelationInjector {
                 [parentPk],
               ),
             );
-            const ids = rows.map((r: any) => r[inverseJoinColumn]);
+            const ids = rows.map((r: any) =>
+              this.idMap.carriedKey(RelatedEntity, relatedPk, r[inverseJoinColumn]),
+            );
             if (ids.length === 0) return [] as any[];
 
             // Batched IN query instead of N+1 individual findOne() calls

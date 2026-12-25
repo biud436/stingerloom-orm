@@ -8,7 +8,7 @@ import {
   BulkUpdateEntry, BulkDeleteEntry,
   ResolvedBufferOptions,
 } from "./BufferPreview";
-import { BufferStrategy } from "./BufferStrategy";
+import { holdsSameKey, type BufferStrategy } from "./BufferStrategy";
 import {
   IdentityMapManager,
   EntityInstance,
@@ -139,7 +139,7 @@ export class FlushExecutor {
           `persist() the ${targetName} in the same buffer, or save it first.`,
         );
       }
-      if (instance[field.property] === key) continue;
+      if (holdsSameKey(instance[field.property], key)) continue;
       this.idMap.assertSharedKeyAgrees(instance, field, key);
       instance[field.property] = key;
       rows.set(instance, entity);
@@ -582,7 +582,7 @@ export class FlushExecutor {
     const synced: TrackedEntry[] = [];
     for (const tracked of trackedEntries.values()) {
       if (tracked.entity !== entry.entity) continue;
-      if (!this.idMap.matchesWhere(tracked.instance, entry.where)) continue;
+      if (!this.idMap.matchesWhere(tracked.instance, entry.where, tracked.entity)) continue;
       for (const [col, val] of Object.entries(entry.set)) {
         tracked.instance[col] = val;
       }
@@ -665,7 +665,7 @@ export class FlushExecutor {
     const toEvict: EntityInstance[] = [];
     for (const tracked of trackedEntries.values()) {
       if (tracked.entity !== entity) continue;
-      if (!this.idMap.matchesWhere(tracked.instance, where)) continue;
+      if (!this.idMap.matchesWhere(tracked.instance, where, tracked.entity)) continue;
       toEvict.push(tracked.instance);
     }
     for (const instance of toEvict) {
