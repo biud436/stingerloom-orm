@@ -167,6 +167,26 @@ export function buildJoinColumnDef(
   };
 }
 
+/**
+ * The key columns a JOINED child's table shares with its root's, in the
+ * root's order, which a foreign key on MySQL has to follow. Undefined when
+ * either table has no key.
+ */
+export function joinedKeyColumns(
+  child: readonly DeclaredColumn[],
+  root: readonly DeclaredColumn[] | undefined,
+): string[] | undefined {
+  const own = new Set(child.filter((c) => c.options?.primary).map((c) => c.name));
+  const key = (root ?? []).filter((c) => c.options?.primary).map((c) => c.name);
+  if (key.length === 0 || key.some((name) => !name || !own.has(name))) return undefined;
+  return key as string[];
+}
+
+interface DeclaredColumn {
+  name?: string;
+  options?: { primary?: boolean };
+}
+
 export interface TableForeignKeyEnv {
   resolver: RelationMetadataResolver;
   namingStrategy: NamingStrategy;
@@ -324,24 +344,24 @@ export function collectTableForeignKeys(
     );
   }
 
-  // TPT (JOINED) child: PK references the root table's PK.
+  // TPT (JOINED) child: PK references the root table's PK, in its order.
   if (
     inheritance.isChildEntity(entity) &&
     inheritance.getStrategy(entity) === "JOINED"
   ) {
     const root = inheritance.getRoot(entity);
     const rootMeta = root ? resolver.resolveEntityMetadata(root) : undefined;
-    const pk = columns.find((c) => c.options?.primary);
-    const rootPk = rootMeta?.columns.find((c: any) => c.options?.primary);
-    if (root && pk?.name && rootPk?.name && rootMeta?.name) {
+    const key = joinedKeyColumns(columns, rootMeta?.columns);
+    if (root && key && rootMeta?.name) {
       foreignKeys.push({
-        columnName: pk.name,
+        columnName: key[0],
         referencedTable: rootMeta.name,
-        referencedColumn: rootPk.name,
+        referencedColumn: key[0],
+        ...(key.length > 1 ? { columnNames: key, referencedColumns: key } : {}),
         referencedEntity: root,
         constraintName: namingStrategy.foreignKeyName(
           tableName,
-          pk.name,
+          key.join("_"),
           rootMeta.name,
         ),
       });

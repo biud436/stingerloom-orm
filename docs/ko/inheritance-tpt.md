@@ -120,7 +120,26 @@ await em.register({
 });
 ```
 
-ORM은 루트 테이블을 먼저 생성하고 그다음 자식 테이블을 생성합니다. 마지막으로 각 자식의 `id`가 루트의 `id`를 참조하는 외래 키 제약 조건을 추가합니다.
+ORM은 루트 테이블을 먼저 생성하고 그다음 자식 테이블을 생성합니다. 마지막으로 각 자식의 `id`가 루트의 `id`를 참조하는 외래 키 제약 조건을 추가합니다. 복합 기본 키를 사용하면 자식 테이블에도 키의 모든 컬럼이 있습니다. ORM은 그 컬럼 전체를 묶은 복합 외래 키 하나를 추가합니다.
+
+::: warning 업그레이드 시 복합 기본 키
+이전 버전은 `JOINED` 계층에서 복합 기본 키의 첫 번째 컬럼만 사용했습니다. 새 버전을 처음 실행하기 전에 이런 계층의 자식 테이블을 확인하고 잘못 저장된 행을 고치세요. 아래 예시에서 루트 테이블은 `animal`이고 기본 키는 `(region, id)`입니다. 자식 테이블은 `cat`이고 구분 값은 `'cat'`입니다. 구분 컬럼은 기본 이름인 `dtype`을 사용합니다.
+
+- PostgreSQL과 MariaDB: 루트 행의 키가 `(3, 5)`일 때 자식 행은 `(3, 3)`으로 저장됐습니다. 새 버전의 `find(Cat)`은 이런 행을 반환하지 않습니다. `find(Animal)`은 `cat`의 컬럼을 `null`로 채워 반환합니다. 이런 행이 있으면 새 외래 키도 생성할 수 없습니다. 아래 SQL로 각 자식 행의 키를 루트 행의 키로 고치세요. 이 SQL은 `region`마다 `cat` 행이 하나일 때만 올바르게 동작합니다. 그래서 새 버전이 행을 저장하기 전에 실행해야 합니다.
+
+  ```sql
+  -- PostgreSQL
+  UPDATE cat SET id = animal.id FROM animal
+  WHERE animal.region = cat.region AND animal.dtype = 'cat';
+
+  -- MariaDB
+  UPDATE cat JOIN animal ON animal.region = cat.region AND animal.dtype = 'cat'
+  SET cat.id = animal.id;
+  ```
+
+- MySQL과 MariaDB: `region`만 참조하는 이전 외래 키가 새 외래 키와 함께 남습니다. 이전 외래 키는 `region`이 같은 자식 행이 하나라도 있으면 루트 행의 삭제를 막습니다. `SHOW CREATE TABLE cat`으로 외래 키 이름을 확인하고 `ALTER TABLE cat DROP FOREIGN KEY <이름>`으로 삭제하세요.
+- SQLite: 이전 외래 키 때문에 자식 테이블에 쓰는 작업이 모두 `foreign key mismatch` 에러로 실패합니다. `synchronize`는 이 외래 키를 바꾸지 않습니다. `migrate:generate`로 마이그레이션을 만들어 적용하세요. 이 마이그레이션이 테이블을 다시 생성합니다.
+:::
 
 ## 3. INSERT: 2단계 삽입
 

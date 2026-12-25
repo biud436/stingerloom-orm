@@ -14,6 +14,7 @@ import {
   pruneTpcSiblingColumns,
 } from "../TpcUnionSource";
 import {
+  joinedKeyCondition,
   joinedRootColumnQualifier,
   joinedSubclassColumns,
 } from "../JoinedChildSource";
@@ -105,8 +106,9 @@ export abstract class SelectQueryBuilderInheritance<T> extends SelectQueryBuilde
     const metadata = resolver.resolveEntityMetadata(this.entity);
     if (!metadata) return;
 
-    const pk = metadata.columns.find((c: any) => c.options?.primary);
-    if (!pk) return;
+    if (!metadata.columns.some((c: any) => c.options?.primary)) return;
+    const onKey = (root: typeof metadata, joinedAlias: string) =>
+      sql`${raw(joinedKeyCondition((n) => this.em.wrap(n), root, this.em.wrap(this.alias), this.em.wrap(joinedAlias)) ?? "1 = 0")}`;
 
     if (this.isInheritanceChild) {
       // TPT child: INNER JOIN parent table
@@ -161,13 +163,11 @@ export abstract class SelectQueryBuilderInheritance<T> extends SelectQueryBuilde
       this.tptSelectColumns = selectCols;
 
       // Add INNER JOIN
-      const joinCond = sql`${raw(`${this.em.wrap(this.alias)}.${this.em.wrap(pk.name)}`)
-        } = ${raw(`${this.em.wrap(parentAlias)}.${this.em.wrap(pk.name)}`)}`;
       this.joinClauses.push({
         type: "INNER",
         table: rootTableName,
         alias: parentAlias,
-        condition: joinCond,
+        condition: onKey(rootMeta, parentAlias),
       });
 
       // Register parent in alias registry
@@ -191,13 +191,11 @@ export abstract class SelectQueryBuilderInheritance<T> extends SelectQueryBuilde
         const dv = ir.getDiscriminatorValue(ChildEntity);
 
         // LEFT JOIN child table on PK
-        const joinCond = sql`${raw(`${this.em.wrap(this.alias)}.${this.em.wrap(pk.name)}`)
-          } = ${raw(`${this.em.wrap(childTableName)}.${this.em.wrap(pk.name)}`)}`;
         this.joinClauses.push({
           type: "LEFT",
           table: childTableName,
           alias: childTableName,
-          condition: joinCond,
+          condition: onKey(metadata, childTableName),
         });
 
         if (dv) {

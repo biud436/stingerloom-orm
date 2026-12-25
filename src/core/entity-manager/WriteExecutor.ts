@@ -19,7 +19,7 @@ import {
 import { EntityMetadataNotFoundError } from "../../errors/EntityMetadataNotFoundError";
 import { EntityNotFoundError } from "../../errors/EntityNotFoundError";
 import { InvalidQueryError } from "../../errors/InvalidQueryError";
-import { assertCompositeKey, pickCompositeKey } from "./CompositeKey";
+import { keyIn, assertCompositeKey, pickCompositeKey } from "./CompositeKey";
 import { OptimisticLockError } from "../../errors/OptimisticLockError";
 import { PrimaryKeyNotFoundError } from "../../errors/PrimaryKeyNotFoundError";
 import { DeleteWithoutConditionsError } from "../../errors/DeleteWithoutConditionsError";
@@ -46,6 +46,7 @@ import { InheritanceResolver } from "../InheritanceResolver";
 import { isTpcPolymorphicRoot, resolveTpcTables } from "../TpcUnionSource";
 import {
   joinedChildJoinColumns,
+  joinedKeyCondition,
   joinedRootColumns,
 } from "../JoinedChildSource";
 import { columnMetadataRead, hasCustomRead } from "../ColumnReadTransform";
@@ -122,7 +123,8 @@ function batchKey(value: unknown): string {
  */
 interface JoinedWriteScope {
   rootMeta: EntityScannerMetadata;
-  pk: ColumnMetadata;
+  /** The columns of the shared key. */
+  key: ColumnMetadata[];
   /** The subclass tables the write reaches: a child's own, or every one a root has. */
   childTables: string[];
   /** The columns the root table holds besides the shared key. */
@@ -1086,7 +1088,6 @@ export class WriteExecutor {
       itemFields,
       pkColumns,
       pk,
-      primaryKeyValue,
     } = op;
     const { insertableColumns, columns, values } = plan;
 
@@ -1106,6 +1107,8 @@ export class WriteExecutor {
     const parentVals: RawValue[] = [];
     const childCols: Sql[] = [];
     const childVals: RawValue[] = [];
+    /** The names behind {@link childCols}, for finding the key among them. */
+    const childColNames: string[] = [];
 
     for (let i = 0; i < insertableColumns.length; i++) {
       const col = insertableColumns[i];
@@ -1119,18 +1122,27 @@ export class WriteExecutor {
       if (isPk || !isRoot) {
         childCols.push(columns[i]);
         childVals.push(values[i]);
+        childColNames.push(col.name);
       }
     }
 
     // Appended columns (discriminator, FK) belong to the root, except the
     // join columns of the relations the child declares.
     const childJoinColumns = joinedChildJoinColumns(this.resolver, entity, root);
+    // A relation's join column that is part of the key goes into both rows.
     for (let i = insertableColumns.length; i < columns.length; i++) {
-      const toChild = childJoinColumns.has(
-        plan.appended[i - insertableColumns.length],
-      );
-      (toChild ? childCols : parentCols).push(columns[i]);
-      (toChild ? childVals : parentVals).push(values[i]);
+      const name = plan.appended[i - insertableColumns.length];
+      const isPk = pkColNames.has(name);
+      const isChildColumn = childJoinColumns.has(name);
+      if (isPk || !isChildColumn) {
+        parentCols.push(columns[i]);
+        parentVals.push(values[i]);
+      }
+      if (isPk || isChildColumn) {
+        childCols.push(columns[i]);
+        childVals.push(values[i]);
+        childColNames.push(name);
+      }
     }
 
     // 1. INSERT into the parent table
@@ -1144,59 +1156,73 @@ export class WriteExecutor {
       parentInsertSql,
     )) as DriverExecResult;
 
-    // Obtain the generated PK value
-    let generatedPkValue: unknown;
-    const parentRows = resultRows(parentResult);
-    if (useReturning && parentRows.length > 0) {
-      generatedPkValue = parentRows[0][pk.name];
-    } else if (this.ctx.isMySqlFamily()) {
-      generatedPkValue = okPacket(parentResult)?.insertId;
-    } else if (this.ctx.isSqlite()) {
-      generatedPkValue = Number(
-        sqliteRunResult(parentResult)?.lastInsertRowid,
-      );
+    // The key the parent row was stored with: what RETURNING gave, else the
+    // one the server generated. A key the item states is bound already.
+    const parentRow = useReturning ? resultRows(parentResult)[0] : undefined;
+    const storedKey = new Map<ColumnMetadata, unknown>();
+    const isUnset = (col: ColumnMetadata) => {
+      const value = childVals[childColNames.indexOf(col.name)];
+      return value === undefined || value === null;
+    };
+    if (parentRow) {
+      for (const col of pkColumns) storedKey.set(col, parentRow[col.name]);
+    } else {
+      const unset = pkColumns.filter(isUnset);
+      const declared = pkColumns.find((col) => col.options?.autoIncrement);
+      if (this.ctx.isSqlite()) {
+        if (declared) {
+          storedKey.set(declared, Number(sqliteRunResult(parentResult)?.lastInsertRowid));
+        }
+      } else {
+        // MySQL gives 0 when it generated nothing. A column can be
+        // AUTO_INCREMENT without the entity declaring it.
+        const insertId = okPacket(parentResult)?.insertId;
+        const generated = declared ?? (unset.length === 1 ? unset[0] : undefined);
+        if (generated && Number(insertId ?? 0) !== 0) storedKey.set(generated, insertId);
+      }
     }
 
     // 2. INSERT into the child table (reusing the same PK)
-    if (generatedPkValue != null) {
-      // Find the PK position via its insertableColumns index mapping
-      let pkFoundInChild = false;
-      for (let ci = 0, ii = 0; ii < insertableColumns.length; ii++) {
-        const col = insertableColumns[ii];
-        const isPk = pkColNames.has(col.name);
-        const isRoot = rootColNames.has(col.name);
-        if (isPk || !isRoot) {
-          // This column exists in childCols
-          if (isPk) {
-            childVals[ci] = bindParam(generatedPkValue);
-            pkFoundInChild = true;
-          }
-          ci++;
-        }
-      }
-      // If the PK is missing from childCols, add it
-      if (!pkFoundInChild) {
-        childCols.unshift(raw(this.ctx.wrap(pk.name)));
-        childVals.unshift(bindParam(generatedPkValue));
+    for (const [col, value] of storedKey) {
+      if (value === undefined || value === null) continue;
+      const bound = childColNames.indexOf(col.name);
+      if (bound >= 0) {
+        childVals[bound] = bindParam(value);
+      } else {
+        childCols.unshift(raw(this.ctx.wrap(col.name)));
+        childVals.unshift(bindParam(value));
+        childColNames.unshift(col.name);
       }
     }
-
-    if (childCols.length > 0) {
-      const childInsertSql = sql`INSERT INTO ${raw(this.ctx.wrapTable(metadata.name))}
-        (${join(childCols, ", ")})
-        VALUES (${join(childVals, ", ")})`;
-      await session.query<T>(childInsertSql);
+    const unknown = pkColumns.find(isUnset);
+    if (unknown) {
+      const prop = this.ctx.propKey(unknown);
+      throw new OrmError(
+        OrmErrorCode.INVALID_QUERY,
+        `save(${entity.name}) cannot store the row of "${metadata.name}": the database gave the row of "${rootMeta.name}" its ${prop}, and this server does not report it.`,
+        `Set ${prop} before saving, or let the ORM generate it with @PrimaryGeneratedColumn().`,
+      );
     }
 
-    // Read the resulting row back
-    const pkVal = generatedPkValue ?? primaryKeyValue;
-    // The rows it cascades to may refer to it through another relation too.
-    if (!this.statesKey(op)) {
-      itemFields[this.ctx.propKey(pk)] = this.entityKey(entity, pk, pkVal);
+    const childInsertSql = sql`INSERT INTO ${raw(this.ctx.wrapTable(metadata.name))}
+      (${join(childCols, ", ")})
+      VALUES (${join(childVals, ", ")})`;
+    await session.query<T>(childInsertSql);
+
+    // Read the row back by the key it was stored with: the server may have
+    // rounded the one the item states.
+    const pkVal = storedKey.get(pk) ?? itemFields[this.ctx.propKey(pk)];
+    const where: Record<string, unknown> = {};
+    for (const col of pkColumns) {
+      const prop = this.ctx.propKey(col);
+      const stored = this.entityKey(entity, col, storedKey.get(col));
+      where[prop] = stored ?? itemFields[prop];
+      // The rows it cascades to may refer to it through another relation too.
+      if (stored != null && !this.statesKey(op, col)) itemFields[prop] = stored;
     }
     const result = await this.ctx.findOneInternal(
       entity,
-      { where: whereByProps<T>({ [this.ctx.propKey(pk)]: pkVal }) },
+      { where: whereByProps<T>(where) },
       session,
     );
 
@@ -4005,17 +4031,17 @@ export class WriteExecutor {
   ): JoinedWriteScope | null {
     const root = this.inheritanceResolver.getRoot(entity);
     const rootMeta = root ? this.resolver.resolveEntityMetadata(root) : undefined;
-    const pk = metadata.columns.find(
+    const key = rootMeta?.columns.filter(
       (column: ColumnMetadata) => column.options?.primary,
     );
-    if (!root || !rootMeta || !pk) {
+    if (!root || !rootMeta || !key?.length) {
       return null;
     }
 
     const isChild = root !== entity;
     const rootAlias = this.ctx.wrap("tpt_root");
     const childAlias = this.ctx.wrap("tpt_child");
-    const pkCol = this.ctx.wrap(pk.name);
+    const onKey = joinedKeyCondition((n) => this.ctx.wrap(n), rootMeta, childAlias, rootAlias)!;
     const rootColumns = joinedRootColumns(this.resolver, root);
     const childTables = isChild
       ? [metadata.name]
@@ -4027,13 +4053,13 @@ export class WriteExecutor {
 
     return {
       rootMeta,
-      pk,
+      key,
       childTables,
       rootColumns,
       qualify: (column) =>
         `${isChild && !rootColumns.has(column) ? childAlias : rootAlias}.${this.ctx.wrap(column)}`,
       from: isChild
-        ? sql`${raw(this.ctx.wrapTable(metadata.name))} AS ${raw(childAlias)} INNER JOIN ${raw(this.ctx.wrapTable(rootMeta.name))} AS ${raw(rootAlias)} ON ${raw(childAlias)}.${raw(pkCol)} = ${raw(rootAlias)}.${raw(pkCol)}`
+        ? sql`${raw(this.ctx.wrapTable(metadata.name))} AS ${raw(childAlias)} INNER JOIN ${raw(this.ctx.wrapTable(rootMeta.name))} AS ${raw(rootAlias)} ON ${raw(onKey)}`
         : sql`${raw(this.ctx.wrapTable(rootMeta.name))} AS ${raw(rootAlias)}`,
     };
   }
@@ -4084,28 +4110,30 @@ export class WriteExecutor {
     session: TransactionSessionManager,
     orderBySql?: Sql,
     limit?: number,
-  ): Promise<RawValue[]> {
-    let query = sql`SELECT ${raw(this.ctx.wrap("tpt_root"))}.${raw(this.ctx.wrap(scope.pk.name))} AS ${raw(this.ctx.wrap("pk"))} FROM ${scope.from}`;
+  ): Promise<unknown[][]> {
+    const aliases = scope.key.map((_, i) => (i === 0 ? "pk" : `pk_${i}`));
+    const selected = scope.key.map(
+      (col, i) => `${this.ctx.wrap("tpt_root")}.${this.ctx.wrap(col.name)} AS ${this.ctx.wrap(aliases[i])}`,
+    );
+    let query = sql`SELECT ${raw(selected.join(", "))} FROM ${scope.from}`;
     if (predicates.length > 0) query = sql`${query} WHERE ${join(predicates, " AND ")}`;
     if (orderBySql) query = sql`${query} ${orderBySql}`;
     if (limit !== undefined) query = sql`${query} LIMIT ${raw(String(limit))}`;
     if (!this.ctx.isSqlite()) query = sql`${query} FOR UPDATE`;
     const matched = await session.query(query);
-    return resultRows(matched).map((row) => row.pk as RawValue);
+    return resultRows(matched).map((row) => aliases.map((alias) => row[alias]));
   }
 
-  /** Runs `write` over `ids` in `IN (...)` lists of {@link TPT_KEY_CHUNK}. */
+  /** Runs `write` over the rows of `ids`, binding {@link TPT_KEY_CHUNK} values at a time. */
   private async forEachKeyChunk(
-    ids: RawValue[],
-    write: (keys: Sql) => Promise<void>,
+    scope: JoinedWriteScope,
+    ids: unknown[][],
+    write: (byKey: Sql) => Promise<void>,
   ): Promise<void> {
-    for (let i = 0; i < ids.length; i += TPT_KEY_CHUNK) {
-      await write(
-        join(
-          ids.slice(i, i + TPT_KEY_CHUNK).map((id) => sql`${id}`),
-          ", ",
-        ),
-      );
+    const columns = scope.key.map((col) => this.ctx.wrap(col.name));
+    const size = Math.floor(TPT_KEY_CHUNK / columns.length);
+    for (let i = 0; i < ids.length; i += size) {
+      await write(keyIn(columns, ids.slice(i, i + size)));
     }
   }
 
@@ -4163,11 +4191,10 @@ export class WriteExecutor {
     session: TransactionSessionManager,
   ): Promise<number> {
     const ids = await this.selectJoinedKeys(scope, predicates, session);
-    const pkCol = this.ctx.wrap(scope.pk.name);
     let affected = 0;
-    await this.forEachKeyChunk(ids, async (keys) => {
+    await this.forEachKeyChunk(scope, ids, async (byKey) => {
       const byPk = (tableName: string) =>
-        sql`DELETE FROM ${raw(this.ctx.wrapTable(tableName))} WHERE ${raw(pkCol)} IN (${keys})`;
+        sql`DELETE FROM ${raw(this.ctx.wrapTable(tableName))} WHERE ${byKey}`;
       await this.executePerTable(entity, scope.childTables, byPk, session);
       affected += await this.executePerTable(
         entity,
@@ -4206,16 +4233,15 @@ export class WriteExecutor {
     );
     const rootSet = setEntries.filter((entry) => scope.rootColumns.has(entry.column));
     const childSet = setEntries.filter((entry) => !scope.rootColumns.has(entry.column));
-    const pkCol = this.ctx.wrap(scope.pk.name);
 
     let rootAffected = 0;
     let childAffected = 0;
-    await this.forEachKeyChunk(ids, async (keys) => {
+    await this.forEachKeyChunk(scope, ids, async (byKey) => {
       const byPk = (assignments: SetEntry[]) => (tableName: string) =>
         sql`UPDATE ${raw(this.ctx.wrapTable(tableName))} SET ${join(
           assignments.map((entry) => entry.clause),
           ", ",
-        )} WHERE ${raw(pkCol)} IN (${keys})`;
+        )} WHERE ${byKey}`;
       if (rootSet.length > 0) {
         rootAffected += await this.executePerTable(
           entity,
@@ -4844,9 +4870,9 @@ export class WriteExecutor {
    * on an INSERT is unset or `0`, which MySQL replaces with a new one, and
    * a raw `sql` fragment only names the key.
    */
-  private statesKey<T>(op: SaveOperation<T>): boolean {
-    const value = op.itemFields[this.ctx.propKey(op.pk)];
-    return !op.hasAutoIncrementPk && value != null && !isSqlFragment(value);
+  private statesKey<T>(op: SaveOperation<T>, col: ColumnMetadata = op.pk): boolean {
+    const value = op.itemFields[this.ctx.propKey(col)];
+    return !col.options?.autoIncrement && value != null && !isSqlFragment(value);
   }
 
   /** A key the driver gave, as an entity holds it. */

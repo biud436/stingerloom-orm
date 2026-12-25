@@ -1,5 +1,7 @@
 import { ColumnMetadata } from "../../scanner";
 import { InvalidQueryError } from "../../errors/InvalidQueryError";
+import sql, { type RawValue, Sql, join, raw } from "../../utils/sqlTag";
+import { Conditions } from "../Conditions";
 
 /** How a key column reads in a message: its property name. */
 type PropKey = (col: ColumnMetadata) => string;
@@ -87,6 +89,19 @@ export function compositeKeyOf(values: readonly unknown[]): string | undefined {
     else parts.push(value);
   }
   return JSON.stringify(parts);
+}
+
+/**
+ * The rows whose `columns` (wrapped) hold one of `keys`: `column IN (...)`
+ * for a single column, `(c1 = ? AND c2 = ?) OR ...` for several.
+ */
+export function keyIn(columns: readonly string[], keys: readonly (readonly unknown[])[]): Sql {
+  if (columns.length === 1) return Conditions.in(columns[0], keys.map((key) => key[0]));
+  if (keys.length === 0) return sql`1 = 0`;
+  const branches = keys.map(
+    (key) => sql`(${join(columns.map((column, i) => sql`${raw(column)} = ${key[i] as RawValue}`), " AND ")})`,
+  );
+  return sql`(${join(branches, " OR ")})`;
 }
 
 /** Criteria as JSON text, for a message, a log or a Set: a `BigInt`, which JSON has no form for, as `7n`. */

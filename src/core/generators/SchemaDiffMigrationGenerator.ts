@@ -10,6 +10,7 @@ import {
   ColumnDefaultChange,
   ForeignKeyActionChange,
   TableRebuild,
+  type SqliteForeignKey,
   sqliteForeignKeyClause,
   alterSequenceSql,
   withDeclaredSize,
@@ -332,20 +333,8 @@ export class SchemaDiffMigrationGenerator {
     }
     // The new table has its renamed columns under their new names, so a key or
     // a UNIQUE constraint that comes along names them that way.
-    const renamed = (column: string): string =>
-      renames.find((rename) => same(rename.oldColumnName)(column))?.newColumnName ?? column;
-    const foreignKeys = sg.declaredForeignKeys(entity);
-    const keptForeignKeys = rebuild.foreignKeys
-      .map((fk) => ({ ...fk, columns: fk.columns.map(renamed) }))
-      .filter(
-        (fk) =>
-          !foreignKeys.some(
-            (declaredKey) =>
-              fk.columns.length === declaredKey.columns.length &&
-              fk.columns.every((column, i) => same(column)(declaredKey.columns[i])) &&
-              same(fk.referencedTable)(declaredKey.referencedTable),
-          ),
-      );
+    const renamed = this.renamedColumn(rebuild, diff);
+    const { kept: keptForeignKeys } = this.undeclaredForeignKeys(rebuild, diff);
     const temporary = rebuildName(tableName);
     const create = sg.generateSqliteRebuildDDL(
       entity,
@@ -397,6 +386,59 @@ export class SchemaDiffMigrationGenerator {
       ...otherIndexes,
       ...rebuild.triggers.map((trigger) => trigger.definition),
     ];
+  }
+
+  /** The name a column of `rebuild`'s table has once its renames ran. */
+  private renamedColumn(rebuild: TableRebuild, diff: SchemaDiffResult): (column: string) => string {
+    const renames = (diff.renamedColumns ?? []).filter(
+      (rename) => rename.tableName === rebuild.tableName,
+    );
+    return (column) =>
+      renames.find((rename) => sameName(rename.oldColumnName, column))?.newColumnName ?? column;
+  }
+
+  /**
+   * The foreign keys of `rebuild`'s table that its entity does not declare,
+   * on the renamed columns: those the new table keeps, and those a declared
+   * key replaces. Of the composite key a JOINED child shares with its root,
+   * earlier versions declared the first column only, and SQLite refuses every
+   * write to a table with such a key.
+   */
+  private undeclaredForeignKeys(
+    rebuild: TableRebuild,
+    diff: SchemaDiffResult,
+  ): { kept: SqliteForeignKey[]; replaced: SqliteForeignKey[] } {
+    const renamed = this.renamedColumn(rebuild, diff);
+    const declared = this.schemaGenerator("sqlite").declaredForeignKeys(rebuild.entity);
+    const kept: SqliteForeignKey[] = [];
+    const replaced: SqliteForeignKey[] = [];
+    for (const current of rebuild.foreignKeys) {
+      const fk = { ...current, columns: current.columns.map(renamed) };
+      const over = declared.filter(
+        (key) =>
+          sameName(fk.referencedTable, key.referencedTable) &&
+          fk.columns.every((column, i) => sameName(column, key.columns[i] ?? "")),
+      );
+      if (over.some((key) => key.columns.length === fk.columns.length)) continue;
+      const isReplaced =
+        fk.columns.length === 1 &&
+        fk.onDelete === "NO ACTION" &&
+        fk.onUpdate === "NO ACTION" &&
+        over.some((key) => sameName(fk.referencedColumns[0] ?? "", key.referencedColumns[0]));
+      (isReplaced ? replaced : kept).push(fk);
+    }
+    return { kept, replaced };
+  }
+
+  /**
+   * Whether down() can end with `PRAGMA foreign_key_check`. It fails on a key
+   * that references no unique columns, which a table up() recreated without
+   * it has again.
+   */
+  private canCheckOldKeys(rebuilds: TableRebuild[], diff: SchemaDiffResult): boolean {
+    return rebuilds.every(
+      (rebuild) => this.undeclaredForeignKeys(rebuild, diff).replaced.length === 0,
+    );
   }
 
   /** down(): `rebuild`'s table, recreated from the statement it had. */
@@ -479,13 +521,13 @@ export class SchemaDiffMigrationGenerator {
    * them off only outside a transaction. `PRAGMA foreign_key_check` finds any
    * row the change left pointing at no row before the commit.
    */
-  private inOwnTransaction(sqls: string[], rebuilds: TableRebuild[]): string[] {
+  private inOwnTransaction(sqls: string[], rebuilds: TableRebuild[], check = true): string[] {
     if (rebuilds.length === 0) return sqls;
     return [
       "PRAGMA foreign_keys = OFF",
       "BEGIN",
       ...sqls,
-      "PRAGMA foreign_key_check",
+      ...(check ? ["PRAGMA foreign_key_check"] : []),
       "COMMIT",
       "PRAGMA foreign_keys = ON",
     ];
@@ -499,6 +541,7 @@ export class SchemaDiffMigrationGenerator {
   private inOwnTransactionStatements(
     stmts: string[],
     rebuilds: TableRebuild[],
+    check = true,
   ): string[] {
     if (rebuilds.length === 0) return stmts;
     return [
@@ -508,10 +551,14 @@ export class SchemaDiffMigrationGenerator {
       "  await query(`BEGIN`);",
       "  try {",
       ...stmts.map((stmt) => `    ${stmt}`),
-      "    const violations = await query(`PRAGMA foreign_key_check`);",
-      "    if (violations.length > 0) {",
-      "      throw new Error(`Rows point at no row through a foreign key: ${JSON.stringify(violations)}`);",
-      "    }",
+      ...(check
+        ? [
+            "    const violations = await query(`PRAGMA foreign_key_check`);",
+            "    if (violations.length > 0) {",
+            "      throw new Error(`Rows point at no row through a foreign key: ${JSON.stringify(violations)}`);",
+            "    }",
+          ]
+        : []),
       "    await query(`COMMIT`);",
       "  } catch (error) {",
       "    await query(`ROLLBACK`);",
@@ -911,7 +958,7 @@ export class SchemaDiffMigrationGenerator {
       sqls.push(...this.buildEnumDownSql(ec, dialect));
     }
 
-    return this.inOwnTransaction(sqls, rebuilds);
+    return this.inOwnTransaction(sqls, rebuilds, this.canCheckOldKeys(rebuilds, input));
   }
 
   // ─────────────────────────────────────────────────
@@ -1142,7 +1189,7 @@ export class SchemaDiffMigrationGenerator {
       stmts.push("// No changes to revert");
     }
 
-    return this.inOwnTransactionStatements(stmts, rebuilds);
+    return this.inOwnTransactionStatements(stmts, rebuilds, this.canCheckOldKeys(rebuilds, input));
   }
 
   // ─────────────────────────────────────────────────
@@ -1619,6 +1666,11 @@ export class SchemaDiffMigrationGenerator {
     );
     return foreignKeys.map((fk) => fk.referencedTable);
   }
+}
+
+/** SQLite compares names without case. */
+function sameName(a: string, b: string): boolean {
+  return a.toLowerCase() === b.toLowerCase();
 }
 
 /** A SQLite identifier, double-quoted. */

@@ -40,6 +40,7 @@ import { dropColumnSql } from "./generators/columnDropIndexes";
 import { collectTableComputedColumns, tableOwnerEntity } from "./generators/entityColumns";
 import {
   collectTableForeignKeys,
+  joinedKeyColumns,
   collectTableRelations,
 } from "./generators/tableRelations";
 import { EntityMetadataNotFoundError } from "../errors/EntityMetadataNotFoundError";
@@ -751,27 +752,34 @@ export class SchemaRegistrar {
             const root = this.inheritanceResolver.getRoot(TargetEntity);
             if (root) {
               const rootMeta = this.resolver.resolveEntityMetadata(root);
-              const pk = metadata.columns.find((c: any) => c.options?.primary);
-              const rootPk = rootMeta?.columns.find(
-                (c: any) => c.options?.primary,
-              );
+              const key = joinedKeyColumns(metadata.columns, rootMeta?.columns);
               const tptDriver = this.driverForEntity(TargetEntity);
-              if (pk && rootPk && rootMeta && tptDriver) {
+              if (key && rootMeta && tptDriver) {
                 const rootTableName = rootMeta.name;
                 const fkName = this.namingStrategy.foreignKeyName(
                   tableName,
-                  pk.name,
+                  key.join("_"),
                   rootTableName,
                 );
                 try {
                   const fkExists = await tptDriver.hasForeignKey(tableName, fkName);
-                  if (!fkExists) {
+                  if (!fkExists && key.length > 1) {
+                    await this.addCompositeForeignKeyThrough(
+                      tptDriver,
+                      tableName,
+                      key,
+                      rootTableName,
+                      key,
+                      fkName,
+                      this.effectiveSchema(root),
+                    );
+                  } else if (!fkExists) {
                     await this.addForeignKeyThrough(
                       tptDriver,
                       tableName,
-                      pk.name,
+                      key[0],
                       rootTableName,
-                      rootPk.name,
+                      key[0],
                       fkName,
                       this.effectiveSchema(root),
                     );
@@ -2129,6 +2137,20 @@ export class SchemaRegistrar {
     return this.driverFor(this.effectiveSchema(entity));
   }
 
+  /** `driver.addForeignKeyColumns()`, which a custom driver may lack. */
+  private addCompositeForeignKeyThrough(
+    driver: ISqlDriver,
+    ...args: Parameters<NonNullable<ISqlDriver["addForeignKeyColumns"]>>
+  ): Promise<unknown> {
+    if (typeof driver.addForeignKeyColumns !== "function") {
+      throw new OrmError(
+        OrmErrorCode.UNSUPPORTED_OPERATION,
+        `The driver does not implement addForeignKeyColumns(), which a foreign key over several columns needs.`,
+      );
+    }
+    return driver.addForeignKeyColumns(...args);
+  }
+
   /**
    * `driver.addForeignKey()` with the trailing arguments appended only when
    * they carry something: the referenced table's schema (PostgreSQL) and the
@@ -2556,13 +2578,8 @@ export class SchemaRegistrar {
       onUpdate: rel.option?.onUpdate,
     };
     try {
-      if (typeof driver.addForeignKeyColumns !== "function") {
-        throw new OrmError(
-          OrmErrorCode.UNSUPPORTED_OPERATION,
-          `The driver does not implement addForeignKeyColumns(), which a foreign key over several columns needs.`,
-        );
-      }
-      await driver.addForeignKeyColumns(
+      await this.addCompositeForeignKeyThrough(
+        driver,
         tableName,
         columnNames,
         relatedTableName,
