@@ -141,9 +141,9 @@ const result = await em.findWithPage(Post, {
 
 Each page is a query of its own, so the rows need a fixed order between two pages. `find()` and `findAndCount()` with `skip` or `take`, `findWithPage()` and `paginate()` add the primary key to the end of your `orderBy`, in the direction of its last column. When you give no `orderBy`, they order by the primary key. That is the `"id" DESC` in the SQL above. Without it, rows with the same `createdAt` could change places between two pages, and some rows were on no page while others were on two.
 
-[The Batching SQL](#the-batching-sql) says what is added to a `groupBy` or `distinct` read, and what to do for an entity without a primary key.
+[The Batching SQL](#the-batching-sql) says what is added to a `groupBy` or `distinct` read.
 
-When one root row can match several rows of a joined entity, `paginate()` adds the key of that entity too. When it loads those rows as children, as `leftJoinRelationAndSelect()` does, it counts pages in root rows and adds the root's key only. The ORM does not know the key of a table joined by name, so add a column that differs in each of its rows with `addOrderBy()`.
+When one root row can match several rows of a joined entity, `paginate()` adds the key of that entity too. When it loads those rows as children, as `leftJoinRelationAndSelect()` does, it counts pages in root rows and adds the root's key only. The ORM does not know the key of a table joined by name, so use `addOrderBy()` to add a column whose value differs in every row of that table.
 
 These reads keep the order you give them:
 
@@ -303,11 +303,11 @@ Each batch is a query of its own, so the rows need a fixed order between them. `
 SELECT ... FROM "post" ORDER BY "createdAt" DESC, "id" DESC LIMIT 500 OFFSET 0
 ```
 
-Without it, rows with the same `createdAt` could change places between two batches, and the stream would skip some and repeat others. A `groupBy` read adds its group columns instead, and a `distinct` read with a `select` its selected columns. When such a `distinct` read also has `relations`, or reads a JOINED root, rows can still tie on those columns. Order it by columns that tell its rows apart. An entity without a primary key gets nothing added, so give it an `orderBy` that no two rows share.
+Without it, rows with the same `createdAt` could change places between two batches, and the stream would skip some and repeat others. A `groupBy` read adds its group columns instead, and a `distinct` read with a `select` its selected columns. When such a `distinct` read also loads a to-one relation, or reads a JOINED root, rows can still tie on those columns. Add a column that tells them apart to `select`, such as the relation's join column.
 
 The loop may update the rows it reads, but not the columns in the stream's `where` or `orderBy`. Each row that stops matching moves the later rows forward, and the next batch skips one row for it. Deleting rows in the loop has the same effect. For such work, collect the keys first. If each processed row stops matching `where`, you can instead repeat `find()` with a `take` until it returns nothing.
 
-The query builder has the same pair, `stream()` and `streamBatch()`, and completes the order the same way. When it selects a collection with `leftJoinRelationAndSelect()`, the batch size and `limit()` count the root rows. A table joined by name has no key the ORM knows: if several of its rows can match one root row, add a column that differs in each of its rows with `addOrderBy()`.
+The query builder has the same pair, `stream()` and `streamBatch()`, and completes the order the same way. When it selects a collection with `leftJoinRelationAndSelect()`, the batch size and `limit()` count the root rows. A table joined by name has no key the ORM knows: if several of its rows can match one root row, use `addOrderBy()` to add a column whose value differs in every row of that table.
 
 Each batch is fetched, yielded one entity at a time through the AsyncGenerator, and then the batch is garbage-collected before the next one is fetched. Memory usage stays proportional to the batch size (500), not the total number of users (2 million).
 
