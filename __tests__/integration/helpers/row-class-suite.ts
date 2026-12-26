@@ -151,25 +151,44 @@ export function defineRowClassSuite(
     let em: any;
     let fixture: Fixture;
     let cleanup: (() => Promise<void>) | undefined;
+    /** Whether the open connection has the tables most tests use. */
+    let reusable = false;
 
     const dropTables = async () => {
       for (const table of TABLES) await em.query(`DROP TABLE IF EXISTS ${table}`);
     };
-    const connect = async (shape: Shape = {}) => {
-      // Tables an aborted run left behind may have other columns.
-      const before = await createTestConnection({ ...options(), synchronize: false, logging: false }, () => ({
-        entities: [],
-      }));
-      em = before.em;
+    const disconnect = async () => {
+      if (!cleanup) return;
       await dropTables();
-      await before.cleanup();
-      const conn: any = await createTestConnection({ ...options(), synchronize: true, logging: false }, () => {
-        fixture = define(strategy, shape);
-        return { entities: [fixture.Owner, fixture.Animal, fixture.Dog, fixture.Cat] };
-      });
+      await cleanup();
+      cleanup = undefined;
+      reusable = false;
+    };
+    const boot = async (synchronize: boolean, entities: () => any[]) => {
+      const conn: any = await createTestConnection({ ...options(), synchronize, logging: false }, () => ({
+        entities: entities(),
+      }));
       em = conn.em;
-      em.extend(bufferPlugin());
       cleanup = conn.cleanup;
+    };
+    /** Empty tables. A test that names no shape shares them with the ones before it. */
+    const connect = async (shape?: Shape) => {
+      if (!shape && reusable) {
+        for (const table of TABLES) {
+          if (strategy !== "SINGLE_TABLE" || (table !== DOG && table !== CAT)) await em.query(`DELETE FROM ${table}`);
+        }
+        return;
+      }
+      await disconnect();
+      // Tables an aborted run left behind may have other columns.
+      await boot(false, () => []);
+      await disconnect();
+      await boot(true, () => {
+        fixture = define(strategy, shape ?? {});
+        return [fixture.Owner, fixture.Animal, fixture.Dog, fixture.Cat];
+      });
+      em.extend(bufferPlugin());
+      reusable = !shape;
     };
 
     const make = (Class: any, values: object) => Object.assign(new Class(), values);
@@ -179,12 +198,7 @@ export function defineRowClassSuite(
     const stored = async () =>
       (await em.find(fixture.Animal, { orderBy: { id: "ASC" } })).map(seen);
 
-    afterEach(async () => {
-      if (!cleanup) return;
-      await dropTables();
-      await cleanup();
-      cleanup = undefined;
-    });
+    afterAll(disconnect);
 
     describe("save() and saveMany()", () => {
       it("insert and update the row as its own class", async () => {
@@ -221,6 +235,21 @@ export function defineRowClassSuite(
         await em.saveMany(fixture.Animal, again);
         const names = (await stored()).map((row: any) => `${row.as} ${row.name}`).sort();
         expect(names).toEqual(["Animal c!", "Cat d!", "Dog a!", "Dog b!", "Dog e!"]);
+      });
+
+      it("return the row of the root when a subclass row has the same key", async () => {
+        await connect({ generatedKeys: true });
+        await em.save(fixture.Dog, { name: "rex", barks: 3 });
+        const animal = await em.save(fixture.Animal, { name: "one" });
+        expect(seen(animal)).toEqual({ as: "Animal", id: Number(animal.id), name: "one" });
+        const changed = await em.save(fixture.Animal, { id: animal.id, name: "two" });
+        expect(seen(changed)).toEqual({ as: "Animal", id: Number(animal.id), name: "two" });
+        const [batched] = await em.saveMany(fixture.Animal, [
+          { id: animal.id, name: "three" },
+          { name: "four" },
+        ]);
+        expect(seen(batched)).toEqual({ as: "Animal", id: Number(animal.id), name: "three" });
+        if (strategy === "TABLE_PER_CLASS") expect(Number(animal.id)).toBe(1);
       });
 
       it("roll the whole list back when a later class fails", async () => {

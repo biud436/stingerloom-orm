@@ -773,11 +773,7 @@ export class WriteExecutor {
       this.ctx.hasSubscriberFor(entity, "beforeUpdate") ||
       this.ctx.hasSubscriberFor(entity, "afterUpdate");
     const databaseEntity: T | null = wantsDatabaseEntity
-      ? ((await this.ctx.findOneInternal(
-          entity,
-          { where: buildPkFindWhere() },
-          session,
-        )) as T | null)
+      ? await this.storedRow(entity, { where: buildPkFindWhere() }, session)
       : null;
 
     await this.cascadeHandler.runHooks(entity, item, "beforeUpdate");
@@ -870,11 +866,42 @@ export class WriteExecutor {
       }) as T;
     }
 
-    const result = await this.ctx.findOneInternal(entity, {
-      where: buildPkFindWhere(),
-    }, session);
+    return (await this.storedRow(entity, { where: buildPkFindWhere() }, session)) as T;
+  }
 
-    return result as T;
+  /**
+   * The rows of `entity` that `option` matches, for a read of what a write
+   * stored or is about to change. A read of a TABLE_PER_CLASS root spans the
+   * tables of its subclasses, whose keys are their own, so a subclass row
+   * with the key of the written one is left out.
+   */
+  private async storedRows<T>(
+    entity: ClazzType<T>,
+    option: FindOption<T>,
+    session: TransactionSessionManager,
+  ): Promise<T[]> {
+    const spansTables = isTpcPolymorphicRoot(this.inheritanceResolver, entity);
+    const found = await this.ctx.findInternal(
+      entity,
+      spansTables ? { ...option, take: undefined } : option,
+      session,
+    );
+    const rows = (Array.isArray(found) ? found : found ? [found] : []) as T[];
+    if (!spansTables) return rows;
+    const own = rows.filter((row) => rowClassOf(entity, row) === entity);
+    return option.take === undefined ? own : own.slice(0, option.take);
+  }
+
+  /** The first of {@link storedRows}. */
+  private async storedRow<T>(
+    entity: ClazzType<T>,
+    option: FindOption<T>,
+    session: TransactionSessionManager,
+  ): Promise<T | null> {
+    if (!isTpcPolymorphicRoot(this.inheritanceResolver, entity)) {
+      return (await this.ctx.findOneInternal(entity, option, session)) as T | null;
+    }
+    return (await this.storedRows(entity, option, session))[0] ?? null;
   }
 
   /**
@@ -1367,11 +1394,7 @@ export class WriteExecutor {
           fields: [],
         }) as T;
       }
-      const findWhere = buildPkFindWhere(returnedRow);
-      const result = await this.ctx.findOneInternal(entity, {
-        where: findWhere,
-      }, session);
-      return result as T;
+      return (await this.storedRow(entity, { where: buildPkFindWhere(returnedRow) }, session)) as T;
     }
 
     // SQLite without RETURNING: look up the inserted entity by its key
@@ -1440,13 +1463,12 @@ export class WriteExecutor {
     if (generated || unset.length === 0) {
       saved = await this.findInserted(entity, pkColumns, key, session);
     } else if (unset.length < pkColumns.length) {
-      const found = await this.ctx.findInternal(
+      const [only, another] = await this.storedRows(
         entity,
         { where: whereKey<T>(this.withoutTimeOfDates(pkColumns, key)), take: 2, withDeleted: true },
         session,
       );
-      const [only, another] = Array.isArray(found) ? found : [found];
-      if (only && !another) saved = only as T;
+      if (only && !another) saved = only;
     }
     // A fragment such as `UUID()` gives another value the second time.
     const unknown = generated
@@ -1490,7 +1512,7 @@ export class WriteExecutor {
   ): Promise<T | null> {
     const exact = this.withoutTimeOfDates(pkColumns, key);
     const find = (by: Record<string, unknown>, withDeleted = false) =>
-      this.ctx.findOneInternal(entity, { where: whereKey<T>(by), withDeleted }, session) as Promise<T | null>;
+      this.storedRow(entity, { where: whereKey<T>(by), withDeleted }, session);
     const found = await find(exact);
     if (found || !this.ctx.isMySqlFamily()) return found;
 
@@ -2337,15 +2359,14 @@ export class WriteExecutor {
     session: TransactionSessionManager,
   ): Promise<Map<string, T>> {
     const keys = ops.map((op) => op.itemFields[this.ctx.propKey(pk)]);
-    const found = await this.ctx.findInternal(
+    const rows = await this.storedRows(
       entity,
       { where: whereByProps<T>({ [this.ctx.propKey(pk)]: keys }) },
       session,
     );
-    const rows = Array.isArray(found) ? found : found ? [found] : [];
     const byKey = new Map<string, T>();
     for (const row of rows) {
-      byKey.set(batchKey(keyParam(pk, fieldsOf(row)[this.ctx.propKey(pk)])), row as T);
+      byKey.set(batchKey(keyParam(pk, fieldsOf(row)[this.ctx.propKey(pk)])), row);
     }
     return byKey;
   }
@@ -3019,16 +3040,15 @@ export class WriteExecutor {
   ): Promise<(T | undefined)[]> {
     // withDeleted: a row inserted with its @DeletedAt already set is still
     // one of the saved entities.
-    const found = await this.ctx.findInternal(
+    const rows = await this.storedRows(
       entity,
       { where: whereByProps<T>({ [this.ctx.propKey(pk)]: pkValues }), withDeleted: true },
       session,
     );
-    const rows = Array.isArray(found) ? found : found ? [found] : [];
     // Matched back by value: an item may state its key in another form than
     // the read gives it, and a date or bytes are a new object.
     const keyOf = (value: unknown) => relationKeyOf([storedKeyValue(pk, value)], [pk]);
-    const byKey = new Map(rows.map((row) => [keyOf(fieldsOf(row)[this.ctx.propKey(pk)]), row as T]));
+    const byKey = new Map(rows.map((row) => [keyOf(fieldsOf(row)[this.ctx.propKey(pk)]), row]));
     return pkValues.map((id) => byKey.get(keyOf(id)));
   }
 
@@ -3046,8 +3066,7 @@ export class WriteExecutor {
     const rows: (T | undefined)[] = [];
     for (const key of pkValues) {
       const where = whereKey<T>({ [this.ctx.propKey(pk)]: key });
-      const row = await this.ctx.findOneInternal(entity, { where, withDeleted: true }, session);
-      rows.push((row as T | null) ?? undefined);
+      rows.push((await this.storedRow(entity, { where, withDeleted: true }, session)) ?? undefined);
     }
     return rows;
   }

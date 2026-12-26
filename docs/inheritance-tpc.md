@@ -317,7 +317,7 @@ The other direction reads the whole hierarchy too: `Store`'s `@OneToMany(() => P
 Two limits follow from the layout:
 
 - **A root read loads the root's relations only.** A relation a subclass declares is not in the root's `relations` (it is rejected as unknown); its join column still comes back on that subclass's instances, and `em.find(Subclass, { relations: [...] })` loads it.
-- **A foreign key cannot reference a UNION.** A `@ManyToOne` whose target is the root itself references the root's own table, so it can point only at instances of the root class -- not at a `CreditCardPayment`, which lives in another table.
+- **A foreign key cannot reference a UNION.** A `@ManyToOne` whose target is the root itself references the root's own table, so it can point only at instances of the root class -- not at a `CreditCardPayment`, which lives in another table. The database refuses such a row, and the same goes for the join table of a `@ManyToMany` that targets the root. With `createForeignKeyConstraints: false` a `@ManyToOne` or `@OneToOne` stores the key, but a key alone does not say which table it is from (see [ID Conflicts](#_15-id-conflicts)).
 
 ## 7. SELECT -- With findOne
 

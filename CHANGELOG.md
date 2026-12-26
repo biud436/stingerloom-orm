@@ -12,6 +12,12 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
 
 - **`select()` with aggregates or `.as("alias")` expressions is typed by its aliases instead of `any`.** `getMany()`, `getPartialMany()` and `getRawMany()` return a row with one key per literal alias, so a mistyped key is a compile error. The values are typed as drivers return them: `count()` is `number | string`, `sum()` / `avg()` are `number | string | null`, and other expressions `unknown`. Code that read these rows as `any`, such as `rows[0].total.toFixed()`, now needs a `coerce` map with a declared row type (`getRawMany<{ total: number }>({ coerce: { total: "number" } })`) or a conversion. Types only: nothing changes at run time.
 
+- **An object of a subclass is written as its own class where the root is declared.** `em.save(Animal, dog)` stored `dog` as an `Animal`, and so did a cascade from a relation to `Animal`, `saveMany()`, `insertMany()`, `insertManyAndReturn()`, `upsert()`, `insertIgnore()`, `batchUpsert()` and a write buffer. The row lost the columns only `Dog` has and came back as an `Animal`. It now gets the discriminator value, the columns and the table of `Dog`. This holds for all three `@Inheritance` strategies. A plain object is still written as the class you name. When you upgrade:
+  - The hooks and validation rules of `Dog` run, and event subscribers of `Dog` receive the write instead of those of `Animal`.
+  - `insertMany()` and the other bulk methods refuse a `JOINED` subclass object, as they refuse the subclass itself. Use `save()` or `saveMany()`.
+  - With `TABLE_PER_CLASS`, a foreign key or join table that references the root refuses a `Dog`, which is in a table of its own.
+  - Rows stored earlier keep the class they were stored as. Correct them in the database if they should be subclass rows.
+
 ### Added
 
 - **`addSelect()`, `withCount()` and `addSelectSubquery()` add their column to the result type.** `SelectQueryBuilder` gains a third type parameter, the row type of `getRawMany()` (default `Record<string, unknown>`), which `getRawMany()` / `getRawOne()` use when given no type argument. `pipe()` returns what its function returns.
@@ -126,6 +132,8 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
 - **A generated `down()` drops a new PostgreSQL enum type after the columns and tables that use it.** It dropped the type first, and PostgreSQL refused with "cannot drop type ... because other objects depend on it", so a migration that added an enum column or a table with one could not be rolled back.
 - **A JOINED child entity no longer takes its parent's indexes.** A child of `@Inheritance({ strategy: "JOINED" })` read the parent's `@Index`, `@UniqueIndex` and `@FullTextIndex` declarations as its own. `synchronize` tried to create them on the child's table, which does not hold the parent's columns, and logged "Could not create index" for each; a generated migration that created the child table failed on the same statements. Each index now goes on the table that holds its columns only.
 - **`@JsonIndex` on a subclass no longer adds the index to its parent.** The decorator appended to the list it read, which for a subclass is the parent's list, so the parent and every sibling subclass declared the index too.
+- **`save()` returns the row it stored for the root of a `TABLE_PER_CLASS` hierarchy.** Without `RETURNING`, or with an eager relation, the row is read back by its key, and that read spans the tables of the subclasses, which have keys of their own. It could return a subclass row with the same key.
+- **A write buffer with `orphanRemoval` deletes only the removed child of a `TABLE_PER_CLASS` hierarchy.** It deleted the rows of every class in the hierarchy that had the same key, among them children still in the collection.
 
 ### Internal
 
