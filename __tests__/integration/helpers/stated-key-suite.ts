@@ -24,7 +24,7 @@ import { WriteExecutor } from "../../../src/core/entity-manager/WriteExecutor";
 import { TransactionSessionManager } from "../../../src/dialects/TransactionSessionManager";
 import { createTestConnection } from "./test-connection";
 
-const TABLES = ["sk_badge", "sk_guest", "sk_ticket", "sk_seat", "sk_pass", "sk_plot", "sk_shed", "sk_path", "sk_club", "sk_zone"];
+const TABLES = ["sk_sticker", "sk_label", "sk_badge", "sk_guest", "sk_ticket", "sk_seat", "sk_pass", "sk_plot", "sk_shed", "sk_path", "sk_club", "sk_zone"];
 
 function define() {
   @Entity({ name: "sk_club" })
@@ -108,6 +108,21 @@ function define() {
     to!: any;
   }
 
+  /** Reads give the key as text with a prefix that nothing takes off again. */
+  @Entity({ name: "sk_label" })
+  class Label {
+    @PrimaryColumn({ type: "int", transformer: { from: (value: unknown) => `#${value}` } as any }) id!: any;
+  }
+
+  @Entity({ name: "sk_sticker" })
+  class Sticker {
+    @PrimaryGeneratedColumn() id!: number;
+    @Column({ type: "int", nullable: true, name: "label_ref" }) labelRef!: number | null;
+    @ManyToOne(() => Label, () => undefined as any)
+    @RelationColumn({ name: "label_ref", nullable: true })
+    label!: any;
+  }
+
   /** The relation is loaded on access. */
   @Entity({ name: "sk_ticket" })
   class Ticket {
@@ -132,7 +147,7 @@ function define() {
     guest!: any;
   }
 
-  return { Club, Zone, Seat, Pass, Plot, Shed, Path, Ticket, Guest, Badge };
+  return { Club, Zone, Seat, Pass, Plot, Shed, Path, Label, Sticker, Ticket, Guest, Badge };
 }
 
 export function defineStatedKeySuite(label: string, options: () => Record<string, any>): void {
@@ -158,7 +173,7 @@ export function defineStatedKeySuite(label: string, options: () => Record<string
     }, 60000);
 
     beforeEach(async () => {
-      for (const Target of [e.Seat, e.Pass, e.Plot, e.Shed, e.Path, e.Ticket, e.Badge, e.Guest]) await em.clear(Target);
+      for (const Target of [e.Seat, e.Pass, e.Plot, e.Shed, e.Path, e.Sticker, e.Label, e.Ticket, e.Badge, e.Guest]) await em.clear(Target);
     });
     afterEach(() => jest.restoreAllMocks());
 
@@ -309,6 +324,18 @@ export function defineStatedKeySuite(label: string, options: () => Record<string
       seats[0].club = { id: 8 };
       await em.batchUpsert(e.Seat, seats);
       expect((await em.findOne(e.Seat, { where: { id: seats[0].id } })).clubRef).toBe(8);
+    });
+
+    it("a row that was read keeps a key that reads convert and writes do not", async () => {
+      await em.query("INSERT INTO sk_label (id) VALUES (7)");
+      await em.query("INSERT INTO sk_sticker (id, label_ref) VALUES (1, 7)");
+      const read = async () => (await em.find(e.Sticker, { relations: ["label"], orderBy: { id: "ASC" } }))[0];
+      expect((await read()).label).toEqual({ id: "#7" });
+      await em.upsert(e.Sticker, await read());
+      await em.batchUpsert(e.Sticker, [await read()]);
+      await em.insertMany(e.Sticker, [{ ...(await read()), id: 2 }]);
+      const rows = await em.query("SELECT label_ref FROM sk_sticker");
+      expect(rows.map((row: any) => Number(row.label_ref))).toEqual([7, 7]);
     });
 
     it("the conflict key of an upsert is the relation's too", async () => {
