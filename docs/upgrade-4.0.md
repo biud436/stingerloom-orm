@@ -202,6 +202,7 @@ An entity without `@DeletedAt` reads the same rows as before ([Soft-Deleted Rows
 - `save()` with an assigned or composite key updates an existing row and inserts a new one, instead of choosing by how the key is generated.
 - `@UniqueIndex`, `@Index` and conflict targets accept a relation's property name and use its join column.
 - On MySQL / MariaDB, `upsert()`, `batchUpsert()` and `insertIgnore()` log a warning once per entity when another unique key can decide the conflict.
+- `save()`, the bulk writes, cascades and the write buffer write an object of an `@Inheritance` subclass as its own class, also where you name the root. The bulk writes refuse an object of a `JOINED` subclass ([Saving a Subclass Through the Root](./inheritance-mapping.md#saving-a-subclass-through-the-root)).
 - The write buffer writes the foreign key of a `@ManyToOne` / owning `@OneToOne`, runs the entity's lifecycle hooks on flush, and checks the tenant of both rows before it links a `@ManyToMany` collection.
 - The write buffer's `batchUpdate` writes through `saveMany()`, so validation, lifecycle hooks and subscribers run for those rows too, and a stale `@Version` fails the flush.
 - `saveMany()` writes a batch of stored rows with batched UPDATE statements. All `beforeUpdate` hooks run before the statement and all `afterUpdate` hooks after it, instead of alternating per row ([Updating existing rows](./entity-manager-writes.md#updating-existing-rows)).

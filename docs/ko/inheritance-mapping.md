@@ -621,6 +621,33 @@ TPT 전략에서 루트 엔티티에 정의한 외래 키 컬럼은 루트 테�
 `tenantStrategy: "tenant_column"`에서 테넌트 컬럼이 놓이는 테이블은 전략마다 다릅니다. STI에서는 공유 테이블에, TPT에서는 루트 테이블에만, TPC에서는 모든 구체 테이블에 놓입니다. 자세한 내용은 [멀티테넌시: 상속 계층](./multi-tenancy.md#상속-계층)을 참고하세요.
 :::
 
+## 루트로 서브클래스 저장하기
+
+쓰기 메서드는 객체의 실제 클래스를 확인합니다. 루트 엔티티를 지정해도 서브클래스 객체는 그 서브클래스로 저장합니다. 구분 값과 서브클래스의 컬럼을 모두 저장합니다. 서브클래스의 생명주기 훅과 검증도 실행합니다.
+
+```typescript
+const card = new CreditCardPayment();
+card.amount = 100;
+card.cardNumber = "4111-1111-1111-1111";
+
+const saved = await em.save(Payment, card);
+saved instanceof CreditCardPayment; // true
+
+// 관계에 담긴 행도 캐스케이드가 실제 클래스로 저장합니다.
+// 여기서는 Store.payments에 cascade: true를 지정했습니다.
+await em.save(Store, { name: "Electronics Store", payments: [card] });
+```
+
+`save()`, `saveMany()`, `insertMany()`, `insertManyAndReturn()`, `upsert()`, `insertIgnore()`, `batchUpsert()`가 모두 이렇게 동작합니다. 캐스케이드와 쓰기 버퍼도 같습니다.
+
+- **일반 객체**: 클래스 정보가 없으므로 지정한 클래스로 저장합니다. `em.save(Payment, { amount: 50 })`은 `Payment` 행을 저장합니다.
+- **여러 클래스가 섞인 목록**: 목록의 순서대로 저장합니다. 같은 클래스의 행이 이어지면 한 묶음으로 처리합니다. 그래서 같은 클래스의 행을 모아 두면 실행하는 SQL 문이 줄어듭니다.
+- **JOINED(TPT) 서브클래스**: `insertMany()`, `insertManyAndReturn()`, `upsert()`, `insertIgnore()`, `batchUpsert()`는 테이블 하나에만 씁니다. 그래서 이 서브클래스의 객체를 거부합니다. 이때는 `save()`나 `saveMany()`를 사용하세요.
+- **`createInsertBuilder(Payment)`**: 객체의 실제 클래스를 확인하지 않습니다. `values()`에 어떤 객체를 넘겨도 지정한 클래스의 INSERT 문을 만듭니다.
+- **이벤트**: 객체의 실제 클래스를 기준으로 발생합니다. `listenTo()`가 `Payment`를 반환하는 구독자는 `CreditCardPayment`를 저장할 때 호출하지 않습니다.
+- **다른 클래스의 키**: STI와 TPT에서 `CreditCardPayment`의 키를 `Payment`나 `BankTransferPayment`의 행이 이미 쓰고 있으면 `save()`가 에러를 던집니다.
+- **TPC 루트**: 루트 테이블에는 루트 클래스의 행만 있습니다. 그래서 루트를 참조하는 외래 키와 조인 테이블은 서브클래스의 행을 거부합니다. 자세한 내용은 [루트에서 관계 다루기](./inheritance-tpc.md#루트에서-관계-다루기)를 참고하세요.
+
 ## 쓰기 버퍼와 함께 사용하기
 
 쓰기 버퍼는 상속 엔티티를 별도 설정 없이 지원합니다. `find()`, `findOne()`, 변경 추적(dirty checking) 모두 상속 계층에서 정상적으로 동작합니다.
@@ -813,6 +840,7 @@ Polymorphic query가 필요한가?
 | `em.find(RootEntity)` | 다형성 (알맞은 서브클래스 인스턴스 반환) |
 | `em.find(ChildEntity)` | 범위 적용 (STI: 구분 컬럼 WHERE, TPT: 부모 JOIN, TPC: 자기 테이블) |
 | `em.save(ChildEntity, data)` | 구분 값 자동 설정 + TPT 2단계 삽입 |
+| `em.save(RootEntity, childInstance)` | `em.save(ChildEntity, childInstance)`와 같음. [루트로 서브클래스 저장하기](#루트로-서브클래스-저장하기) 참고 |
 | `em.delete(ChildEntity, criteria)` | STI: 구분 컬럼 WHERE 추가. TPT: 루트 JOIN으로 일치하는 키를 조회한 뒤 자식 → 루트 순으로 삭제. 조건에는 어느 테이블의 컬럼이든 사용 가능 |
 | `em.delete/deleteMany(RootEntity)` | TPT: 일치하는 키를 모든 자식 테이블에서 삭제한 뒤 루트에서 삭제 |
 | `em.updateMany/update/increment/decrement/softDelete/restore(ChildEntity)` | STI: 구분 컬럼 WHERE 추가. TPT: 루트 JOIN으로 일치하는 키를 조회한 뒤 각 테이블의 컬럼을 키로 갱신 |

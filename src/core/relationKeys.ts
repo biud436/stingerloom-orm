@@ -4,6 +4,7 @@ import type { ClazzType } from "../utils/types";
 import { isSqlFragment } from "../utils/sqlTag";
 import { columnMetadataRead, hasCustomRead } from "./ColumnReadTransform";
 import { ColumnTypeRegistry } from "./ColumnTypeRegistry";
+import { rowClassOf } from "./rowClass";
 import { defaultTemporalColumnRead, isTemporalColumnType } from "./TemporalColumnTransformer";
 
 /** A key in the one form its values are compared in. */
@@ -163,9 +164,10 @@ export function relationKeyProperties(rowClass: ClazzType<any>, relation: string
 }
 
 /**
- * What `make` gives for the class of a row that a read of `entity` returned,
- * made once per class: the row may be of a subclass, and its class decides
- * which properties it holds its columns under (see {@link columnsOf}).
+ * What `make` gives for the class of a row that a read of `entity` returned
+ * or a write of `entity` was given, made once per class: the row may be of a
+ * subclass, and its class decides which properties it holds its columns
+ * under (see {@link columnsOf}).
  */
 export function byRowClass<T>(
   entity: ClazzType<any>,
@@ -173,8 +175,7 @@ export function byRowClass<T>(
 ): (row: object) => T {
   const made = new Map<ClazzType<any>, T>();
   return (row) => {
-    const own = row.constructor as ClazzType<any> | undefined;
-    const rowClass = own?.prototype instanceof entity ? own : entity;
+    const rowClass = rowClassOf(entity, row);
     let result = made.get(rowClass);
     if (result === undefined) {
       result = make(rowClass);

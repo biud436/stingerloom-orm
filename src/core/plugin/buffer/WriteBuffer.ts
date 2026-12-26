@@ -39,6 +39,7 @@ import { LazyRelationInjector } from "./LazyRelationInjector";
 import { ambientSessionFor } from "../../../decorators/Transactional";
 import { renderCriteria } from "../../entity-manager/CompositeKey";
 import { runInternalQuery } from "../../entity-manager/internal-query";
+import { rowClassOf } from "../../rowClass";
 import { savepointRollbackFailure } from "../../../dialects/rollbackFailure";
 import type { EntityManager } from "../../EntityManager";
 
@@ -582,7 +583,7 @@ export class WriteBuffer {
    */
   save(entityClass: ClazzType<any>, data: Record<string, any>): this {
     this.idMap.validateEntity(entityClass);
-    this.insertQueue.push({ entity: entityClass, data });
+    this.insertQueue.push({ entity: rowClassOf(entityClass, data), data });
     return this;
   }
 
@@ -1158,19 +1159,18 @@ export class WriteBuffer {
       if (colSnap.relationType === "oneToMany") {
         const childInfo = this.idMap.getColumnInfo(colSnap.relatedEntity);
         if (this.options.cascade.persist && hasCascade(colSnap.cascade, "insert")) {
-          const key = colSnap.mappedBy
-            ? this.cascade.previewChildKey(
+          const keyOf = colSnap.mappedBy
+            ? this.cascade.previewChildKeys(
                 entry.instance, entry.entity, colSnap.relatedEntity, colSnap.mappedBy,
               )
             : undefined;
           for (const child of diff.added) {
             if (visited.has(child)) continue;
-            this.cascade.previewSave(colSnap.relatedEntity, child, key ?? {}, run);
+            this.cascade.previewSave(colSnap.relatedEntity, child, keyOf?.(child) ?? {}, run);
           }
         }
 
         if (this.options.orphanRemoval) {
-          const reparentedPks = reparented.pks.get(colSnap.relatedEntity.name);
           for (const child of diff.removed) {
             if (reparented.instances.has(child)) continue;
             const criteria: Record<string, any> = {};
@@ -1179,6 +1179,7 @@ export class WriteBuffer {
               if (v !== undefined && v !== null) criteria[pk] = v;
             }
             if (Object.keys(criteria).length === 0) continue;
+            const reparentedPks = reparented.pks.get(this.cascade.keySpaceOf(colSnap.relatedEntity, child));
             if (
               reparentedPks &&
               childInfo.pkColumns.length === 1 &&
@@ -1188,7 +1189,7 @@ export class WriteBuffer {
             }
             entries.push({
               action: "delete",
-              entity: colSnap.relatedEntity.name,
+              entity: rowClassOf(colSnap.relatedEntity, child).name,
               criteria,
             });
           }
@@ -1198,9 +1199,9 @@ export class WriteBuffer {
           .savedCounterparts(entry.entity)
           .find((r) => r.property === colSnap.propertyKey);
         if (!rel) continue;
-        const key = this.cascade.previewCounterpartKey(entry.instance, rel);
         for (const related of diff.added) {
           if (visited.has(related) || queued.has(related)) continue;
+          const key = this.cascade.previewCounterpartKey(entry.instance, rel, related);
           this.cascade.previewSave(rel.relatedEntity, related, key, run);
         }
       } else if (colSnap.relationType === "manyToMany") {
@@ -1264,8 +1265,9 @@ export class WriteBuffer {
       if (childPks.length !== 1) return;
       const pk = child[childPks[0]];
       if (pk == null) return;
-      let set = reparented.pks.get(relatedEntity.name);
-      if (!set) { set = new Set(); reparented.pks.set(relatedEntity.name, set); }
+      const keySpace = this.cascade.keySpaceOf(relatedEntity, child);
+      let set = reparented.pks.get(keySpace);
+      if (!set) { set = new Set(); reparented.pks.set(keySpace, set); }
       set.add(pk);
     };
     for (const entry of trackedList) {

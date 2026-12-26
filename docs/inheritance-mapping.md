@@ -213,6 +213,33 @@ For TPT strategy, FK columns defined on the root entity are stored in the root t
 Under `tenantStrategy: "tenant_column"` the tenant column sits on the shared table for STI, on the root table only for TPT, and on every concrete table for TPC. See [Multi-Tenancy: Inheritance hierarchies](./multi-tenancy.md#inheritance-hierarchies).
 :::
 
+## Saving a Subclass Through the Root
+
+A write takes the class of each object into account. An object of a subclass is written as that subclass, also where the root is declared: with its discriminator value, all of its columns, and its own hooks and validation.
+
+```typescript
+const card = new CreditCardPayment();
+card.amount = 100;
+card.cardNumber = "4111-1111-1111-1111";
+
+const saved = await em.save(Payment, card);
+saved instanceof CreditCardPayment; // true
+
+// A cascade does the same for the rows a relation holds
+// (here Store.payments with cascade: true).
+await em.save(Store, { name: "Electronics Store", payments: [card] });
+```
+
+This holds for `save()`, `saveMany()`, `insertMany()`, `insertManyAndReturn()`, `upsert()`, `insertIgnore()` and `batchUpsert()`, for cascades, and for the WriteBuffer.
+
+- **A plain object** has no class to go by. It is written as the class you name, so `em.save(Payment, { amount: 50 })` stores a `Payment`.
+- **A list with several classes** is written in its order. Each run of rows of one class takes the statements a list of that class would take. Put rows of the same class next to each other to keep the number of statements low.
+- **An object of a JOINED (TPT) subclass** is refused by `insertMany()`, `insertManyAndReturn()`, `upsert()`, `insertIgnore()` and `batchUpsert()`, as the subclass itself is. They write a single table. Use `save()` or `saveMany()` there.
+- **`createInsertBuilder(Payment)`** does not look at the class of the object: it builds an INSERT for the class you name, whatever `values()` holds.
+- **Events** carry the class of the object. A subscriber whose `listenTo()` returns `Payment` is not called for a `CreditCardPayment`.
+- **A key of a row of another class** is not taken over: with STI and TPT, `save()` throws for a `CreditCardPayment` whose key belongs to a `Payment` or a `BankTransferPayment`.
+- **A TPC root** holds only its own rows, so a foreign key or join table that references it refuses a subclass row. See [Relations on the Root](./inheritance-tpc.md#relations-on-the-root).
+
 ## Using with WriteBuffer
 
 The WriteBuffer plugin (Unit of Work) transparently supports inheritance entities. `find()`, `findOne()`, and dirty tracking all work correctly with inheritance hierarchies.
@@ -373,6 +400,7 @@ Do you need polymorphic queries (em.find(RootEntity))?
 | `em.find(ChildEntity)` | Scoped -- STI adds `WHERE discriminator`, TPT adds `INNER JOIN`, TPC queries own table |
 | `em.findOne(ChildEntity, opts)` | Same scoping as `em.find()` |
 | `em.save(ChildEntity, data)` | STI/TPT: auto-sets discriminator. TPT: two-phase insert (root then child) |
+| `em.save(RootEntity, childInstance)` | Same as `em.save(ChildEntity, childInstance)`. See [Saving a Subclass Through the Root](#saving-a-subclass-through-the-root) |
 | `em.save(ChildEntity, existing)` | TPT: two-phase update (root then child). STI: excludes discriminator from SET |
 | `em.delete(ChildEntity, criteria)` | STI: adds discriminator to WHERE. TPT: reads the matching keys through the root JOIN (criteria may name either table), then deletes child then root |
 | `em.delete/deleteMany(RootEntity)` | TPT: deletes the matching keys from every child table, then the root |

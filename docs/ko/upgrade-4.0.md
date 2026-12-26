@@ -221,6 +221,7 @@ em.pipe(User, { withDeleted: true });
 - 키를 직접 지정하는 엔티티나 복합 기본 키 엔티티를 `save()`하면 ORM은 행이 있으면 갱신하고 없으면 삽입합니다. 예전에는 키를 생성하는 방식에 따라 갱신과 삽입을 골랐습니다.
 - `@UniqueIndex`, `@Index`, 충돌 대상에 관계의 속성 이름을 쓰면 그 관계의 조인 컬럼으로 해석합니다.
 - MySQL과 MariaDB에서 다른 고유 키가 충돌을 판정할 수 있으면 `upsert()`, `batchUpsert()`, `insertIgnore()`가 엔티티마다 한 번 경고를 남깁니다.
+- `save()`와 일괄 쓰기 메서드, 캐스케이드, 쓰기 버퍼는 `@Inheritance` 서브클래스의 객체를 실제 클래스로 저장합니다. 루트 엔티티를 지정해도 같습니다. 다만 일괄 쓰기 메서드는 `JOINED` 서브클래스의 객체를 거부합니다. 자세한 내용은 [루트로 서브클래스 저장하기](./inheritance-mapping.md#루트로-서브클래스-저장하기)에 있습니다.
 - 쓰기 버퍼는 `@ManyToOne`과 소유 측 `@OneToOne`의 외래 키 값을 저장합니다. flush할 때 엔티티의 생명주기 훅도 실행합니다. 그리고 `@ManyToMany` 컬렉션을 연결하기 전에 양쪽 행의 테넌트를 확인합니다.
 - 쓰기 버퍼에서 `batchUpdate`를 켜면 `saveMany()`로 저장합니다. 그래서 배치 UPDATE로 갱신하는 행에도 검증과 생명주기 훅이 실행되고 구독자가 호출됩니다. 그리고 `@Version`이 오래된 행이 있으면 flush가 실패합니다.
 - `saveMany()`는 저장된 행만 담은 배치를 배치 UPDATE로 갱신합니다. 이때 모든 `beforeUpdate` 훅은 UPDATE 전에 실행되고 모든 `afterUpdate` 훅은 UPDATE 뒤에 실행됩니다. 3.x에서는 행마다 `beforeUpdate`와 `afterUpdate`가 번갈아 실행됐습니다. 자세한 내용은 [기존 행 갱신](./entity-manager-writes.md#기존-행-갱신)에 있습니다.

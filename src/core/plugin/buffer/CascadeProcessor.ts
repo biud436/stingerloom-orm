@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { columnsOf, isOtherProperty } from "../../relationKeys";
+import { byRowClass, columnsOf, isOtherProperty } from "../../relationKeys";
+import { rowClassOf } from "../../rowClass";
 import { ClazzType } from "../../../utils";
 import { ONE_TO_MANY_TOKEN, OneToManyMetadata } from "../../../decorators/OneToMany";
 import { ONE_TO_ONE_TOKEN } from "../../../decorators/OneToOne";
@@ -80,7 +81,8 @@ export interface CascadeFlushHooks {
 
 /**
  * Children added to some tracked parent's O2M collection during a flush,
- * indexed by instance identity and by PK (per child entity name). Used to spare
+ * indexed by instance identity and by PK (per class whose rows share a key
+ * space, see {@link CascadeProcessor.keySpaceOf}). Used to spare
  * reparented children from orphan removal — a child moved from parent A to
  * parent B appears in A.removed AND B.added, and must not be deleted.
  */
@@ -289,19 +291,27 @@ export class CascadeProcessor {
         if (!hasCascade(rel.cascade, "insert") && !hasCascade(rel.cascade, "update")) continue;
         const children = readLoadedRelationValue(instance, rel.propertyKey);
         if (!Array.isArray(children)) continue;
-        const childEntity = rel.getRelatedEntity();
-        if (this.keyFieldsOf(childEntity, rel.mappedBy).length === 0) continue;
+        const relatedEntity = rel.getRelatedEntity();
         for (const child of children) {
-          if (queued.has(child)) yield { child, childEntity, relation: rel.mappedBy, parent: instance };
+          if (!queued.has(child)) continue;
+          const childEntity = rowClassOf(relatedEntity, child);
+          if (this.keyFieldsOf(childEntity, rel.mappedBy).length === 0) continue;
+          yield { child, childEntity, relation: rel.mappedBy, parent: instance };
         }
       }
       for (const rel of this.savedCounterparts(entity)) {
         const child = readLoadedRelationValue(instance, rel.property);
         if (queued.has(child)) {
-          yield { child, childEntity: rel.relatedEntity, relation: rel.relation, parent: instance };
+          const childEntity = rowClassOf(rel.relatedEntity, child);
+          yield { child, childEntity, relation: rel.relation, parent: instance };
         }
       }
     }
+  }
+
+  /** The name {@link ReparentedChildren.pks} lists the key of `child`, a row of `entity`, under. */
+  keySpaceOf(entity: ClazzType<any>, child: EntityInstance): string {
+    return this.idMap.resolveIdentityKeyClass(rowClassOf(entity, child)).name;
   }
 
   /** The foreign key fields of `ChildEntity` that hold the key of `relation`. */
@@ -449,7 +459,7 @@ export class CascadeProcessor {
       if (this.queued.has(related) || this.saving.has(related) || visited.has(related)) continue;
       visited.add(related);
 
-      const RelatedEntity = rel.getRelatedEntity();
+      const RelatedEntity = rowClassOf(rel.getRelatedEntity(), related);
       const tracked = this.idMap.getTrackedEntry(related) !== undefined;
       this.saving.add(instance);
       try {
@@ -501,7 +511,8 @@ export class CascadeProcessor {
     visited: Set<EntityInstance>,
     result: BufferFlushResult,
   ): Promise<void> {
-    const { relatedEntity: RelatedEntity, relation } = rel;
+    const { relation } = rel;
+    const RelatedEntity = rowClassOf(rel.relatedEntity, related);
     const tracked = this.idMap.getTrackedEntry(related) !== undefined;
     const kept =
       tracked &&
@@ -679,8 +690,10 @@ export class CascadeProcessor {
       const children = readLoadedRelationValue(instance, rel.propertyKey);
       if (!Array.isArray(children) || children.length === 0) continue;
 
-      const ChildEntity = rel.getRelatedEntity();
-      const childKey = this.childKeyAssigner(instance, entityClass, ChildEntity, rel.mappedBy, rel.propertyKey);
+      const RelatedEntity = rel.getRelatedEntity();
+      const childKeyOf = byRowClass(RelatedEntity, (rowClass) =>
+        this.childKeyAssigner(instance, entityClass, rowClass, rel.mappedBy, rel.propertyKey),
+      );
 
       for (const child of children) {
         if (this.leaveToOwnWrite(child, rel.mappedBy, instance)) continue;
@@ -693,8 +706,9 @@ export class CascadeProcessor {
         if (seen && !childTracked) continue;
         visited.add(child);
 
+        const ChildEntity = rowClassOf(RelatedEntity, child);
         const outcome = await this.saveCascadeChild(
-          txEm, ChildEntity, child, visited, result, childKey(child),
+          txEm, ChildEntity, child, visited, result, childKeyOf(child)(child),
         );
         // Its own relations were cascaded on the first visit.
         if (seen) continue;
@@ -757,7 +771,7 @@ export class CascadeProcessor {
    */
   private async insertNewRows(
     txEm: EntityManager,
-    RelatedEntity: ClazzType<any>,
+    relatedEntity: ClazzType<any>,
     rows: readonly any[],
     visited: Set<EntityInstance>,
     result: BufferFlushResult,
@@ -766,6 +780,7 @@ export class CascadeProcessor {
       if (row === null || typeof row !== "object") continue; // a bare key
       if (visited.has(row) || this.queued.has(row) || this.saving.has(row)) continue;
       if (this.existingRows.has(row) || this.idMap.getTrackedEntry(row)) continue;
+      const RelatedEntity = rowClassOf(relatedEntity, row);
       if (await this.rowExists(txEm, RelatedEntity, row)) {
         this.existingRows.add(row);
         continue;
@@ -929,17 +944,18 @@ export class CascadeProcessor {
 
     // Added children - cascade insert if cascade includes insert
     if (this.options.cascade.persist && hasCascade(snapshot.cascade, "insert")) {
-      const childKey =
-        snapshot.mappedBy && diff.added.length > 0
+      const { mappedBy } = snapshot;
+      const childKeyOf = byRowClass(snapshot.relatedEntity, (rowClass) =>
+        mappedBy
           ? this.childKeyAssigner(
               parentEntry.instance,
               parentEntry.entity,
-              snapshot.relatedEntity,
-              snapshot.mappedBy,
+              rowClass,
+              mappedBy,
               snapshot.propertyKey,
             )
-          : undefined;
-      const ChildEntity = snapshot.relatedEntity;
+          : null,
+      );
       for (const child of diff.added) {
         if (this.leaveToOwnWrite(child, snapshot.mappedBy, parentEntry.instance)) continue;
         // A TRACKED child must not be skipped on `visited`: the dirty-tracked
@@ -953,7 +969,9 @@ export class CascadeProcessor {
           visited.add(child);
         }
 
-        const outcome = await this.saveCascadeChild(txEm, ChildEntity, child, visited, result, childKey?.(child));
+        const ChildEntity = rowClassOf(snapshot.relatedEntity, child);
+        const childKey = childKeyOf(child)?.(child);
+        const outcome = await this.saveCascadeChild(txEm, ChildEntity, child, visited, result, childKey);
         // The flush reaches a tracked child's own relations through its
         // entry. An untracked one has none, so they are cascaded here.
         if (!tracked) {
@@ -966,9 +984,7 @@ export class CascadeProcessor {
 
     // Removed children - orphan removal if enabled
     if (this.options.orphanRemoval) {
-      const ChildEntity = snapshot.relatedEntity;
-      const childInfo = this.idMap.getColumnInfo(ChildEntity);
-      const reparentedPks = reparented?.pks.get(ChildEntity.name);
+      const childInfo = this.idMap.getColumnInfo(snapshot.relatedEntity);
       for (const child of diff.removed) {
         // A child re-added to another tracked parent was reparented, not
         // orphaned — deleting it would destroy a row that still has an owner.
@@ -982,6 +998,7 @@ export class CascadeProcessor {
         if (Object.keys(criteria).length === 0) continue;
 
         // Same row moved as a fresh instance (reloaded) — match by PK too.
+        const reparentedPks = reparented?.pks.get(this.keySpaceOf(snapshot.relatedEntity, child));
         if (
           reparentedPks &&
           childInfo.pkColumns.length === 1 &&
@@ -990,6 +1007,10 @@ export class CascadeProcessor {
           continue;
         }
 
+        // In a TABLE_PER_CLASS hierarchy each table has keys of its own: a
+        // delete on the declared class would take the rows of every class
+        // that hold this key.
+        const ChildEntity = rowClassOf(snapshot.relatedEntity, child);
         await txEm.delete(ChildEntity, criteria);
         result.deletes++;
         // The orphan's row is gone: a tracked orphan must leave the
@@ -1100,11 +1121,23 @@ export class CascadeProcessor {
     }
   }
 
+  /** {@link previewChildKey} for each child of a `@OneToMany` to `RelatedEntity`, by its own class. */
+  previewChildKeys(
+    instance: EntityInstance,
+    entityClass: ClazzType<any>,
+    RelatedEntity: ClazzType<any>,
+    mappedBy: string,
+  ): (child: EntityInstance) => ColumnValueMap {
+    return byRowClass(RelatedEntity, (rowClass) =>
+      this.previewChildKey(instance, entityClass, rowClass, mappedBy),
+    );
+  }
+
   /**
    * The key `preview()` states for the children of a `@OneToMany` of
    * `instance`, by child property; empty while the parent has none.
    */
-  previewChildKey(
+  private previewChildKey(
     instance: EntityInstance,
     entityClass: ClazzType<any>,
     ChildEntity: ClazzType<any>,
@@ -1156,6 +1189,7 @@ export class CascadeProcessor {
     run: PreviewRun,
   ): void {
     run.visited.add(row);
+    entityClass = rowClassOf(entityClass, row);
     this.previewReferencedRows(entityClass, row, run);
     const { columnNames, pkColumns } = this.idMap.getColumnInfo(entityClass);
     const data: ColumnValueMap = {};
@@ -1168,10 +1202,14 @@ export class CascadeProcessor {
     this.collectCascadePreviewInserts(entityClass, row, run);
   }
 
-  /** The key `preview()` states for the counterpart of `instance` through `rel`. */
-  previewCounterpartKey(instance: EntityInstance, rel: CounterpartRelation): ColumnValueMap {
+  /** The key `preview()` states for `related`, the counterpart of `instance` through `rel`. */
+  previewCounterpartKey(
+    instance: EntityInstance,
+    rel: CounterpartRelation,
+    related: EntityInstance,
+  ): ColumnValueMap {
     const key: ColumnValueMap = {};
-    for (const field of this.keyFieldsOf(rel.relatedEntity, rel.relation)) {
+    for (const field of this.keyFieldsOf(rowClassOf(rel.relatedEntity, related), rel.relation)) {
       const value = this.idMap.referencedKeyOf(instance, field);
       if (value !== undefined && value !== null) key[field.property] = value;
     }
@@ -1211,13 +1249,13 @@ export class CascadeProcessor {
       const children = readLoadedRelationValue(instance, rel.propertyKey);
       if (!Array.isArray(children) || children.length === 0) continue;
 
-      const ChildEntity = rel.getRelatedEntity();
-      const key = this.previewChildKey(instance, entityClass, ChildEntity, rel.mappedBy);
+      const RelatedEntity = rel.getRelatedEntity();
+      const keyOf = this.previewChildKeys(instance, entityClass, RelatedEntity, rel.mappedBy);
 
       for (const child of children) {
         // A queued child is listed where the persist step inserts it.
         if (run.visited.has(child) || run.queued.has(child)) continue;
-        this.previewSave(ChildEntity, child, key, run);
+        this.previewSave(RelatedEntity, child, keyOf(child), run);
       }
     }
 
@@ -1226,7 +1264,7 @@ export class CascadeProcessor {
       const related = readLoadedRelationValue(instance, rel.property);
       if (!related || Array.isArray(related)) continue;
       if (run.visited.has(related) || run.queued.has(related)) continue;
-      const key = this.previewCounterpartKey(instance, rel);
+      const key = this.previewCounterpartKey(instance, rel, related);
       this.previewSave(rel.relatedEntity, related, key, run);
     }
 

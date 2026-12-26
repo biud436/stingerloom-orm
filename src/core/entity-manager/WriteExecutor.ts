@@ -52,6 +52,7 @@ import {
 import { columnMetadataRead, hasCustomRead } from "../ColumnReadTransform";
 import { isTemporalColumnType } from "../TemporalColumnTransformer";
 import { relationKeyOf, carriedKeyValue, convertsOnReadOnly, storedKeyValue } from "../relationKeys";
+import { rowClassOf, rowRunsOf, type RowRun } from "../rowClass";
 import { assertScalarBindValue } from "../BindValueGuard";
 import { assertKnownColumn, buildColumnNameScope, type IdentifierClause } from "../ColumnNameValidator";
 import { createDialectExpression } from "../../dialects/DialectExpression";
@@ -227,6 +228,10 @@ function mergeSharedFkBindings(bindings: FkColumnBinding[]): FkColumnBinding[] {
     merged.push(binding);
   }
   return merged;
+}
+
+function totalOf(counts: readonly number[]): number {
+  return counts.reduce((total, count) => total + count, 0);
 }
 
 /**
@@ -599,6 +604,7 @@ export class WriteExecutor {
     existingSession?: TransactionSessionManager,
     callerMethod = "save",
   ): Promise<InstanceType<ClazzType<T>>> {
+    entity = rowClassOf(entity, item);
     const metadata = this.resolver.resolveEntityMetadata(entity);
 
     if (!metadata) {
@@ -767,11 +773,7 @@ export class WriteExecutor {
       this.ctx.hasSubscriberFor(entity, "beforeUpdate") ||
       this.ctx.hasSubscriberFor(entity, "afterUpdate");
     const databaseEntity: T | null = wantsDatabaseEntity
-      ? ((await this.ctx.findOneInternal(
-          entity,
-          { where: buildPkFindWhere() },
-          session,
-        )) as T | null)
+      ? await this.storedRow(entity, { where: buildPkFindWhere() }, session)
       : null;
 
     await this.cascadeHandler.runHooks(entity, item, "beforeUpdate");
@@ -864,11 +866,42 @@ export class WriteExecutor {
       }) as T;
     }
 
-    const result = await this.ctx.findOneInternal(entity, {
-      where: buildPkFindWhere(),
-    }, session);
+    return (await this.storedRow(entity, { where: buildPkFindWhere() }, session)) as T;
+  }
 
-    return result as T;
+  /**
+   * The rows of `entity` that `option` matches, for a read of what a write
+   * stored or is about to change. A read of a TABLE_PER_CLASS root spans the
+   * tables of its subclasses, whose keys are their own, so a subclass row
+   * with the key of the written one is left out.
+   */
+  private async storedRows<T>(
+    entity: ClazzType<T>,
+    option: FindOption<T>,
+    session: TransactionSessionManager,
+  ): Promise<T[]> {
+    const spansTables = isTpcPolymorphicRoot(this.inheritanceResolver, entity);
+    const found = await this.ctx.findInternal(
+      entity,
+      spansTables ? { ...option, take: undefined } : option,
+      session,
+    );
+    const rows = (Array.isArray(found) ? found : found ? [found] : []) as T[];
+    if (!spansTables) return rows;
+    const own = rows.filter((row) => rowClassOf(entity, row) === entity);
+    return option.take === undefined ? own : own.slice(0, option.take);
+  }
+
+  /** The first of {@link storedRows}. */
+  private async storedRow<T>(
+    entity: ClazzType<T>,
+    option: FindOption<T>,
+    session: TransactionSessionManager,
+  ): Promise<T | null> {
+    if (!isTpcPolymorphicRoot(this.inheritanceResolver, entity)) {
+      return (await this.ctx.findOneInternal(entity, option, session)) as T | null;
+    }
+    return (await this.storedRows(entity, option, session))[0] ?? null;
   }
 
   /**
@@ -1361,11 +1394,7 @@ export class WriteExecutor {
           fields: [],
         }) as T;
       }
-      const findWhere = buildPkFindWhere(returnedRow);
-      const result = await this.ctx.findOneInternal(entity, {
-        where: findWhere,
-      }, session);
-      return result as T;
+      return (await this.storedRow(entity, { where: buildPkFindWhere(returnedRow) }, session)) as T;
     }
 
     // SQLite without RETURNING: look up the inserted entity by its key
@@ -1434,13 +1463,12 @@ export class WriteExecutor {
     if (generated || unset.length === 0) {
       saved = await this.findInserted(entity, pkColumns, key, session);
     } else if (unset.length < pkColumns.length) {
-      const found = await this.ctx.findInternal(
+      const [only, another] = await this.storedRows(
         entity,
         { where: whereKey<T>(this.withoutTimeOfDates(pkColumns, key)), take: 2, withDeleted: true },
         session,
       );
-      const [only, another] = Array.isArray(found) ? found : [found];
-      if (only && !another) saved = only as T;
+      if (only && !another) saved = only;
     }
     // A fragment such as `UUID()` gives another value the second time.
     const unknown = generated
@@ -1484,7 +1512,7 @@ export class WriteExecutor {
   ): Promise<T | null> {
     const exact = this.withoutTimeOfDates(pkColumns, key);
     const find = (by: Record<string, unknown>, withDeleted = false) =>
-      this.ctx.findOneInternal(entity, { where: whereKey<T>(by), withDeleted }, session) as Promise<T | null>;
+      this.storedRow(entity, { where: whereKey<T>(by), withDeleted }, session);
     const found = await find(exact);
     if (found || !this.ctx.isMySqlFamily()) return found;
 
@@ -1727,6 +1755,19 @@ export class WriteExecutor {
       }
     }
 
+    const assertChildRow = async (): Promise<void> => {
+      const probe = await session.query(
+        sql`SELECT 1 AS "probe" FROM ${raw(this.ctx.wrapTable(metadata.name))} WHERE ${join(buildPkWhere(), " AND ")} LIMIT 1`,
+      );
+      if (resultRows(probe).length > 0) return;
+      throw new EntityNotFoundError(
+        entity.name,
+        parentAffected === null
+          ? "save() attempted an UPDATE but no row matched the primary key."
+          : `save() attempted an UPDATE but the row with this primary key has no part in the table of ${entity.name}: it is a row of another class.`,
+      );
+    };
+
     if (childUpdateMap.length > 0) {
       // The child table has no @Version column — the optimistic-lock
       // guard baked into pkWhereClauses references the root table only,
@@ -1757,23 +1798,9 @@ export class WriteExecutor {
         childUpdateSql,
       )) as DriverExecResult;
 
-      // Only when no parent statement ran is the child UPDATE the sole
-      // existence signal (identity is anchored on the root row, which
-      // shares its PK with the child row).
-      if (parentAffected === null) {
-        const childAffected = this.affectedCount(childResult);
-        if (childAffected === 0) {
-          const childProbe = await session.query(
-            sql`SELECT 1 AS "probe" FROM ${raw(this.ctx.wrapTable(metadata.name))} WHERE ${join(buildPkWhere(), " AND ")} LIMIT 1`,
-          );
-          if (resultRows(childProbe).length === 0) {
-            throw new EntityNotFoundError(
-              entity.name,
-              "save() attempted an UPDATE but no row matched the primary key.",
-            );
-          }
-        }
-      }
+      // The key can be there in the root table alone, as the row of the root
+      // or of another subclass.
+      if (this.affectedCount(childResult) === 0) await assertChildRow();
     }
 
     await this.completeUpdate(op, databaseEntity);
@@ -1783,6 +1810,7 @@ export class WriteExecutor {
       { where: buildPkFindWhere() },
       session,
     );
+    if (!tptResult && childUpdateMap.length === 0) await assertChildRow();
     return { result: tptResult as T };
   }
 
@@ -1928,10 +1956,45 @@ export class WriteExecutor {
     entity: ClazzType<T>,
     items: Partial<T>[],
   ): Promise<InstanceType<ClazzType<T>>[]> {
-    if (items.length === 0) {
-      return [];
-    }
+    const runs = rowRunsOf(entity, items);
+    if (runs.length === 0) return [];
+    if (runs.length === 1) return this.saveRun(runs[0].rowClass, items);
+    const saved = await this.cascadeHandler.collectingStored(items, (add) =>
+      this.writeRuns(runs, async (run, session) => {
+        const rows = await this.saveRun(run.rowClass, run.rows, session);
+        add(run.rows, rows);
+        return rows;
+      }),
+    );
+    return saved.flat();
+  }
 
+  /**
+   * Runs a write of several rows once for each run of rows of one class (see
+   * {@link rowRunsOf}), in input order and in one transaction. A single run
+   * opens the transaction itself.
+   */
+  private async writeRuns<T, R>(
+    runs: RowRun<T, Partial<T>>[],
+    write: (
+      run: RowRun<T, Partial<T>>,
+      session?: TransactionSessionManager,
+    ) => Promise<R>,
+  ): Promise<R[]> {
+    if (runs.length <= 1) return Promise.all(runs.map((run) => write(run)));
+    return this.ctx.executeInTransaction(async (session) => {
+      const results: R[] = [];
+      for (const run of runs) results.push(await write(run, session));
+      return results;
+    });
+  }
+
+  /** {@link saveMany} for rows that are all written as `entity`. */
+  private async saveRun<T>(
+    entity: ClazzType<T>,
+    items: Partial<T>[],
+    existingSession?: TransactionSessionManager,
+  ): Promise<InstanceType<ClazzType<T>>[]> {
     // #214: attempt the batch INSERT optimization
     const metadata = this.resolver.resolveEntityMetadata(entity);
     if (metadata) {
@@ -1971,6 +2034,7 @@ export class WriteExecutor {
             });
             return this.saveManyBatchInsert(entity, pk, items, session);
           }),
+          existingSession,
         );
       }
     }
@@ -1994,7 +2058,7 @@ export class WriteExecutor {
         results.push(saved);
       }
       return results;
-    });
+    }, existingSession);
   }
 
   /**
@@ -2300,15 +2364,14 @@ export class WriteExecutor {
     session: TransactionSessionManager,
   ): Promise<Map<string, T>> {
     const keys = ops.map((op) => op.itemFields[this.ctx.propKey(pk)]);
-    const found = await this.ctx.findInternal(
+    const rows = await this.storedRows(
       entity,
       { where: whereByProps<T>({ [this.ctx.propKey(pk)]: keys }) },
       session,
     );
-    const rows = Array.isArray(found) ? found : found ? [found] : [];
     const byKey = new Map<string, T>();
     for (const row of rows) {
-      byKey.set(batchKey(keyParam(pk, fieldsOf(row)[this.ctx.propKey(pk)])), row as T);
+      byKey.set(batchKey(keyParam(pk, fieldsOf(row)[this.ctx.propKey(pk)])), row);
     }
     return byKey;
   }
@@ -2982,16 +3045,15 @@ export class WriteExecutor {
   ): Promise<(T | undefined)[]> {
     // withDeleted: a row inserted with its @DeletedAt already set is still
     // one of the saved entities.
-    const found = await this.ctx.findInternal(
+    const rows = await this.storedRows(
       entity,
       { where: whereByProps<T>({ [this.ctx.propKey(pk)]: pkValues }), withDeleted: true },
       session,
     );
-    const rows = Array.isArray(found) ? found : found ? [found] : [];
     // Matched back by value: an item may state its key in another form than
     // the read gives it, and a date or bytes are a new object.
     const keyOf = (value: unknown) => relationKeyOf([storedKeyValue(pk, value)], [pk]);
-    const byKey = new Map(rows.map((row) => [keyOf(fieldsOf(row)[this.ctx.propKey(pk)]), row as T]));
+    const byKey = new Map(rows.map((row) => [keyOf(fieldsOf(row)[this.ctx.propKey(pk)]), row]));
     return pkValues.map((id) => byKey.get(keyOf(id)));
   }
 
@@ -3009,8 +3071,7 @@ export class WriteExecutor {
     const rows: (T | undefined)[] = [];
     for (const key of pkValues) {
       const where = whereKey<T>({ [this.ctx.propKey(pk)]: key });
-      const row = await this.ctx.findOneInternal(entity, { where, withDeleted: true }, session);
-      rows.push((row as T | null) ?? undefined);
+      rows.push((await this.storedRow(entity, { where, withDeleted: true }, session)) ?? undefined);
     }
     return rows;
   }
@@ -3226,6 +3287,17 @@ export class WriteExecutor {
         `whose columns span the root table and its own, and ${method}() writes a single table.`,
       `Use em.save(${entity.name}, row) for each row; save() inserts the root and child rows together.`,
     );
+  }
+
+  /** {@link rowRunsOf}, refused before any row is written when one is a JOINED child. */
+  private singleTableRuns<T>(
+    entity: ClazzType<T>,
+    items: Partial<T>[],
+    method: string,
+  ): RowRun<T, Partial<T>>[] {
+    const runs = rowRunsOf(entity, items);
+    for (const { rowClass } of runs) this.assertNotJoinedChild(rowClass, method);
+    return runs;
   }
 
   /** The column list and one VALUES row per item, FK columns and the discriminator appended. */
@@ -4063,16 +4135,24 @@ export class WriteExecutor {
     entity: ClazzType<T>,
     items: Partial<T>[],
   ): Promise<{ affected: number }> {
-    if (items.length === 0) {
-      return { affected: 0 };
-    }
+    const runs = this.singleTableRuns(entity, items, "insertMany");
+    const counts = await this.writeRuns(runs, (run, session) =>
+      this.insertRun(run.rowClass, run.rows, session),
+    );
+    return { affected: totalOf(counts) };
+  }
 
+  /** {@link insertMany} for rows that are all written as `entity`. */
+  private async insertRun<T>(
+    entity: ClazzType<T>,
+    items: Partial<T>[],
+    existingSession?: TransactionSessionManager,
+  ): Promise<number> {
     const metadata = this.resolver.resolveEntityMetadata(entity);
     if (!metadata) {
       throw new EntityMetadataNotFoundError(entity.name);
     }
 
-    this.assertNotJoinedChild(entity, "insertMany");
     this.ctx.validateWriteInputKeys(entity, metadata, items, "insertMany");
 
     return this.ctx.executeInTransaction((session) =>
@@ -4095,8 +4175,9 @@ export class WriteExecutor {
 
         const queryResult = (await session.query(queryStr)) as DriverExecResult;
 
-        return { affected: this.affectedCount(queryResult, items.length) };
+        return this.affectedCount(queryResult, items.length);
       }),
+      existingSession,
     );
   }
 
@@ -4104,10 +4185,19 @@ export class WriteExecutor {
     entity: ClazzType<T>,
     items: Partial<T>[],
   ): Promise<InstanceType<ClazzType<T>>[]> {
-    if (items.length === 0) {
-      return [];
-    }
+    const runs = this.singleTableRuns(entity, items, "insertManyAndReturn");
+    const inserted = await this.writeRuns(runs, (run, session) =>
+      this.insertRunAndReturn(run.rowClass, run.rows, session),
+    );
+    return inserted.flat();
+  }
 
+  /** {@link insertManyAndReturn} for rows that are all written as `entity`. */
+  private async insertRunAndReturn<T>(
+    entity: ClazzType<T>,
+    items: Partial<T>[],
+    existingSession?: TransactionSessionManager,
+  ): Promise<InstanceType<ClazzType<T>>[]> {
     const metadata = this.resolver.resolveEntityMetadata(entity);
     if (!metadata) {
       throw new EntityMetadataNotFoundError(entity.name);
@@ -4131,7 +4221,6 @@ export class WriteExecutor {
       );
     }
 
-    this.assertNotJoinedChild(entity, "insertManyAndReturn");
     this.ctx.validateWriteInputKeys(entity, metadata, items, "insertManyAndReturn");
 
     return this.ctx.executeInTransaction((session) =>
@@ -4168,8 +4257,10 @@ export class WriteExecutor {
           fields: [],
         }) as InstanceType<ClazzType<T>>[];
       }),
+      existingSession,
     );
   }
+
   /** beforeDelete hooks, events and subscribers for a criteria-based delete. */
   private async emitBeforeDelete<T>(
     entity: ClazzType<T>,
@@ -6027,6 +6118,7 @@ export class WriteExecutor {
     data: Partial<T>,
     conflictColumns?: string[],
   ): Promise<{ affected: number }> {
+    entity = rowClassOf(entity, data);
     const metadata = this.resolver.resolveEntityMetadata(entity);
     if (!metadata) {
       throw new EntityMetadataNotFoundError(entity.name);
@@ -6087,6 +6179,7 @@ export class WriteExecutor {
     data: Partial<T>,
     conflictColumns?: string[],
   ): Promise<{ affected: number }> {
+    entity = rowClassOf(entity, data);
     const metadata = this.resolver.resolveEntityMetadata(entity);
     if (!metadata) {
       throw new EntityMetadataNotFoundError(entity.name);
@@ -6149,10 +6242,20 @@ export class WriteExecutor {
     items: Partial<T>[],
     conflictColumns?: string[],
   ): Promise<{ affected: number }> {
-    if (items.length === 0) {
-      return { affected: 0 };
-    }
+    const runs = this.singleTableRuns(entity, items, "batchUpsert");
+    const counts = await this.writeRuns(runs, (run, session) =>
+      this.upsertRun(run.rowClass, run.rows, conflictColumns, session),
+    );
+    return { affected: totalOf(counts) };
+  }
 
+  /** {@link batchUpsert} for rows that are all written as `entity`. */
+  private async upsertRun<T>(
+    entity: ClazzType<T>,
+    items: Partial<T>[],
+    conflictColumns?: string[],
+    existingSession?: TransactionSessionManager,
+  ): Promise<number> {
     const metadata = this.resolver.resolveEntityMetadata(entity);
     if (!metadata) {
       throw new EntityMetadataNotFoundError(entity.name);
@@ -6165,10 +6268,9 @@ export class WriteExecutor {
       );
     }
 
-    this.assertNotJoinedChild(entity, "batchUpsert");
     this.ctx.validateWriteInputKeys(entity, metadata, items, "batchUpsert");
     if (!this.statesAnyUpsertColumn(entity, metadata, items)) {
-      return { affected: 0 };
+      return 0;
     }
     this.warnIfUpsertVersionIgnored(entity, metadata, items, "batchUpsert");
     const seeded = this.seededUpsertRows(entity, metadata, items);
@@ -6198,7 +6300,7 @@ export class WriteExecutor {
       },
     );
     if (statements.length === 0) {
-      return { affected: 0 };
+      return 0;
     }
 
     return this.ctx.executeInTransaction(async (session) => {
@@ -6226,8 +6328,8 @@ export class WriteExecutor {
         this.warnIfUpsertSuppressed(entity, guards, plan, statementAffected, size);
         affected += statementAffected;
       }
-      return { affected };
-    });
+      return affected;
+    }, existingSession);
   }
 
   /**
