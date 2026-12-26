@@ -155,6 +155,20 @@ export function transactionRolledBack(cause: unknown): OrmError {
 }
 
 /**
+ * The error of a statement issued once COMMIT or ROLLBACK was on its way. It
+ * would run after the transaction, and be committed on its own.
+ *
+ * @internal Package-internal — not a public API.
+ */
+export function transactionEnded(): OrmError {
+  return new OrmError(
+    OrmErrorCode.NOT_CONNECTED,
+    "The transaction this statement belongs to has ended, so the statement was not run",
+    "Await every statement before the transaction callback returns or throws",
+  );
+}
+
+/**
  * Whether `error` is {@link transactionRolledBack}.
  *
  * @internal Package-internal — not a public API.

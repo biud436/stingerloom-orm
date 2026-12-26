@@ -9,7 +9,7 @@ import { MetadataContext } from "../../metadata/MetadataContext";
 import { validateSavepointName } from "../../utils/validateSavepointName";
 import type { DriverQueryOptions } from "../../types/DriverQueryOptions";
 import { pgQueryWithOptions } from "./pgQueryWithOptions";
-import { isTransactionRolledBack, transactionRolledBack } from "../rollbackFailure";
+import { isTransactionRolledBack, transactionEnded, transactionRolledBack } from "../rollbackFailure";
 import { isFailedTransactionError } from "../../core/entity-manager/internal-utils";
 
 /** Whether the server refused a statement with `error`, or the ORM error made from it: it has a SQLSTATE. */
@@ -42,12 +42,15 @@ export class PostgresDataSource implements IDataSource {
    * it back: PostgreSQL then accepts no other statement.
    */
   private failure?: unknown;
+  /** Whether COMMIT or ROLLBACK has taken the client. */
+  private ended = false;
 
   constructor(private readonly connector: IConnector) {}
 
   async createConnection() {
     this.connection = await this.connector.getConnection();
     this.commitAttempted = false;
+    this.ended = false;
 
     if (!this.connection) {
       throw new PostgresConnectionError();
@@ -114,38 +117,26 @@ export class PostgresDataSource implements IDataSource {
     } catch (error) {
       throw isTransactionRolledBack(error) ? transactionRolledBack(this.failure) : error;
     } finally {
-      // PostgresConnector.commit() always releases the client (destructively
-      // on failure), so clear the reference even when the connector throws.
-      this.connection = undefined;
       this.endTransaction();
     }
   }
 
   async query(sql: string | Sql) {
-    if (!this.connection) {
-      throw new PostgresConnectionError();
-    }
-
+    this.openConnection();
     return await this.watched(
       this.inTenantSchema((client) => this.connector.query(sql as any, client)),
     );
   }
 
   async queryWithOptions(sql: Sql, options: DriverQueryOptions) {
-    if (!this.connection) {
-      throw new PostgresConnectionError();
-    }
-
+    this.openConnection();
     return this.watched(
       this.inTenantSchema((client) => pgQueryWithOptions(client, sql, options)),
     );
   }
 
   async savepoint(name: string) {
-    if (!this.connection) {
-      throw new PostgresConnectionError();
-    }
-
+    this.openConnection();
     validateSavepointName(name);
     const escaped = `"${name.replace(/"/g, '""')}"`;
     await this.watched(
@@ -159,10 +150,7 @@ export class PostgresDataSource implements IDataSource {
   }
 
   async rollbackTo(name: string) {
-    if (!this.connection) {
-      throw new PostgresConnectionError();
-    }
-
+    this.openConnection();
     validateSavepointName(name);
     const escaped = `"${name.replace(/"/g, '""')}"`;
     await this.watched(
@@ -259,12 +247,13 @@ export class PostgresDataSource implements IDataSource {
   private takeConnection(): any {
     const client = this.openConnection();
     this.connection = undefined;
+    this.ended = true;
     return client;
   }
 
   private openConnection(): any {
     if (!this.connection) {
-      throw new PostgresConnectionError();
+      throw this.ended ? transactionEnded() : new PostgresConnectionError();
     }
     return this.connection;
   }

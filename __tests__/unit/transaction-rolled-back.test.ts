@@ -27,7 +27,8 @@ function connectorWith(errors: Record<string, Error>, commit?: () => void) {
       await new Promise((resolve) => setImmediate(resolve));
       if (errors[statement]) throw errors[statement];
       // DDL commits, so the server reports no open transaction after it.
-      if (statement.startsWith("ALTER")) open = false;
+      if (/^(ALTER|COMMIT|ROLLBACK)/.test(statement)) open = false;
+      if (statement.startsWith("START")) open = true;
       return { results: { serverStatus: open ? 1 : 0 } };
     },
     commit: async () => {
@@ -103,6 +104,30 @@ describe("a MySQL session whose transaction the server rolled back", () => {
     await inDdl.session.query("ALTER 2");
     await inDdl.session.commit();
     expect(inDdl.sent).toEqual(["BEGIN", "ALTER 1", "ALTER 2", "COMMIT"]);
+  });
+
+  it("refuses a write that SET STATEMENT carries, and one after a deadlock over a temporary table", async () => {
+    const temporary = "CREATE TEMPORARY TABLE t SELECT 1";
+    const { session, sent } = await begin({ [temporary]: DEADLOCK });
+    await expect(session.query(temporary)).rejects.toBe(DEADLOCK);
+    const carried = session.query("SET STATEMENT max_statement_time=1 FOR INSERT INTO log VALUES (1)");
+    await expect(carried).rejects.toMatchObject(ROLLED_BACK);
+    await expect(session.commit()).rejects.toMatchObject(ROLLED_BACK);
+    expect(sent).toEqual(["BEGIN", temporary, "ROLLBACK"]);
+  });
+
+  it("follows a transaction that raw SQL ends and begins", async () => {
+    const restarted = await begin({ two: DEADLOCK });
+    for (const statement of ["COMMIT", "START TRANSACTION"]) await restarted.session.query(statement);
+    await expect(restarted.session.query("two")).rejects.toBe(DEADLOCK);
+    await expect(restarted.session.query("three")).rejects.toMatchObject(ROLLED_BACK);
+
+    // Raw SQL can also leave the lost transaction and go on in the next one.
+    await restarted.session.query("ROLLBACK");
+    await restarted.session.query("START TRANSACTION");
+    await restarted.session.query("three");
+    await restarted.session.commit();
+    expect(restarted.sent.slice(3)).toEqual(["two", "ROLLBACK", "START TRANSACTION", "three", "COMMIT"]);
   });
 
   it("starts the next transaction with nothing left of it", async () => {
@@ -184,7 +209,10 @@ describe.each([
     await session.startTransaction();
     const ending = session[end]();
     await new Promise((resolve) => process.nextTick(resolve));
-    await expect(session.query("late")).rejects.toMatchObject({ code: "ORM_NOT_CONNECTED" });
+    await expect(session.query("late")).rejects.toMatchObject({
+      code: "ORM_NOT_CONNECTED",
+      message: expect.stringContaining("transaction this statement belongs to has ended"),
+    });
     await ending;
     await session.close();
     expect(sent).toEqual(["BEGIN", end.toUpperCase()]);

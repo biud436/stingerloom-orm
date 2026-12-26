@@ -562,7 +562,7 @@ await em.transaction(async (txEm) => {
 | Database | Errors that end the transaction | Where `ORM_TRANSACTION_ROLLED_BACK` comes |
 |----------|---------------------------------|-------------------------------------------|
 | PostgreSQL | Any error the server answers a statement with | At COMMIT. Statements in between fail with the driver's error `25P02` |
-| MySQL, MariaDB | A deadlock or a full lock table (`errno 1206`). On MariaDB with `innodb_snapshot_isolation`, also a write to a row that changed since the snapshot (`errno 1020`) | At the next statement, or at COMMIT |
+| MySQL, MariaDB | A deadlock (`errno 1213`) or a full InnoDB lock table (`errno 1206`). On MariaDB with `innodb_snapshot_isolation`, also a write to a row that changed since the snapshot (`errno 1020`) | At the next statement, or at COMMIT |
 
 Nothing is stored, so the transaction can run again. `cause` is the error of the statement that failed. When it is a deadlock, `retryOnDeadlock` runs the transaction again.
 
@@ -583,7 +583,7 @@ await em.transaction(async (txEm) => {
 // The order is stored on every database
 ```
 
-Let a deadlock leave the callback: on MySQL and MariaDB it removes the savepoints too.
+On MySQL and MariaDB, let the errors in the table leave the callback: they remove the savepoints too.
 
 A lock wait timeout on MySQL and MariaDB undoes its statement alone, unless the server sets `innodb_rollback_on_timeout`. The ORM does not detect that setting, so let the error leave the callback there as well.
 

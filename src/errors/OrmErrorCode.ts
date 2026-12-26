@@ -39,10 +39,11 @@ export enum OrmErrorCode {
   /**
    * The database rolled the transaction back after a statement in it failed,
    * and the transaction went on because that error was caught. Nothing it
-   * wrote is stored, so it can run again. `cause` is the caught error.
+   * wrote is stored, so it can run again. `cause` is the error of the
+   * statement that failed.
    *
    * PostgreSQL reports it at COMMIT. On MySQL and MariaDB every statement
-   * after a deadlock is refused with it, and so is COMMIT.
+   * after a deadlock except `SET` is refused with it, and so is COMMIT.
    */
   TRANSACTION_ROLLED_BACK = "ORM_TRANSACTION_ROLLED_BACK",
 

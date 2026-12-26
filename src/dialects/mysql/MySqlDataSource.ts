@@ -8,7 +8,8 @@ import { validateSavepointName } from "../../utils/validateSavepointName";
 import type { Sql } from "../../utils/sqlTag";
 import type { DriverQueryOptions } from "../../types/DriverQueryOptions";
 import { mysqlQueryWithOptions } from "./mysqlQueryWithOptions";
-import { transactionRolledBack } from "../rollbackFailure";
+import { transactionEnded, transactionRolledBack } from "../rollbackFailure";
+import type { OrmError } from "../../errors/OrmError";
 
 /**
  * The server errors that roll back the whole transaction, not the statement
@@ -21,11 +22,18 @@ const TRANSACTION_ENDING_ERRNOS = new Set([1213, 1206, 1020]);
 /** The bit of an OK packet's `serverStatus` that says a transaction is open. */
 const SERVER_STATUS_IN_TRANS = 1;
 
-/** Statements that commit the open transaction before they run. */
-const COMMITS_FIRST = /^\s*(?:ALTER|CREATE|DROP|RENAME|TRUNCATE)\b/i;
+/** DDL, which commits the open transaction before it runs. On a temporary table it does not. */
+const COMMITS_FIRST =
+  /^\s*(?:ALTER|CREATE(?!\s+(?:OR\s+REPLACE\s+)?TEMPORARY\b)|DROP(?!\s+TEMPORARY\b)|RENAME|TRUNCATE)\b/i;
 
-/** A session setting: it writes no row, and the ORM puts the ones it changed back with it. */
-const SETS_SESSION = /^\s*SET\b/i;
+/**
+ * A session setting: it writes no row, and the ORM puts the ones it changed
+ * back with it. MariaDB's `SET STATEMENT … FOR` runs another statement.
+ */
+const SETS_SESSION = /^\s*SET\b(?!\s+STATEMENT\b)/i;
+
+/** Raw SQL that ends the transaction itself, or begins the next one. */
+const LEAVES_TRANSACTION = /^\s*(?:ROLLBACK\b(?!\s+(?:WORK\s+)?TO\b)|START\s+TRANSACTION\b|BEGIN\b)/i;
 
 export class MySqlDataSource implements IDataSource {
   private connection?: Connection;
@@ -35,7 +43,7 @@ export class MySqlDataSource implements IDataSource {
    * connection, so a ROLLBACK after it has nothing left to do.
    */
   private commitAttempted = false;
-  /** Whether {@link startTransaction} opened a transaction that COMMIT, ROLLBACK or a DDL statement has not ended. */
+  /** Whether a transaction is open, by {@link startTransaction} and then by what the server reports. */
   private inTransaction = false;
   /**
    * The error with which the server rolled the open transaction back. It
@@ -44,12 +52,15 @@ export class MySqlDataSource implements IDataSource {
   private rolledBackBy?: { error: unknown };
   /** Settles once the statements issued so far have run. */
   private pending?: Promise<void>;
+  /** Whether COMMIT or ROLLBACK has taken the connection. */
+  private ended = false;
 
   constructor(private readonly connector: IConnector) {}
 
   async createConnection() {
     this.connection = await this.connector.getConnection();
     this.commitAttempted = false;
+    this.ended = false;
     this.endTransaction();
 
     if (!this.connection) {
@@ -134,14 +145,19 @@ export class MySqlDataSource implements IDataSource {
    */
   private takeConnection(): Connection {
     const connection = this.connection;
-    if (!connection) throw new MySqlConnectionError();
+    if (!connection) throw this.notConnected();
     this.connection = undefined;
+    this.ended = true;
     return connection;
+  }
+
+  private notConnected(): OrmError {
+    return this.ended ? transactionEnded() : new MySqlConnectionError();
   }
 
   async query(sql: string) {
     if (!this.connection) {
-      throw new MySqlConnectionError();
+      throw this.notConnected();
     }
 
     return await this.inTurn(sql, (connection) => this.connector.query(sql, connection));
@@ -149,20 +165,19 @@ export class MySqlDataSource implements IDataSource {
 
   async queryWithOptions(sql: Sql, options: DriverQueryOptions) {
     if (!this.connection) {
-      throw new MySqlConnectionError();
+      throw this.notConnected();
     }
 
     return this.inTurn(sql, (connection) => mysqlQueryWithOptions(connection as any, sql, options));
   }
 
   /**
-   * Runs `statement` after the ones already issued. The driver would queue it
+   * Runs a statement after the ones already issued. The driver would queue it
    * on the connection and send it as soon as they are answered. One that
    * comes after a deadlock would then commit on its own, before the caller
    * has seen the error.
    */
   private inTurn<T>(sql: string | Sql, run: (connection: Connection) => Promise<T>): Promise<T> {
-    if (!this.inTransaction) return run(this.connection!);
     const turn = this.pending ? this.pending.then(() => this.send(sql, run)) : this.send(sql, run);
     const settled = turn.then(
       () => undefined,
@@ -177,21 +192,23 @@ export class MySqlDataSource implements IDataSource {
 
   private async send<T>(sql: string | Sql, run: (connection: Connection) => Promise<T>): Promise<T> {
     const is = (kind: RegExp) => kind.test(typeof sql === "string" ? sql : sql.sql);
-    if (this.rolledBackBy && !is(SETS_SESSION)) throw transactionRolledBack(this.rolledBackBy.error);
-    if (!this.connection) throw new MySqlConnectionError();
+    const leaves = is(LEAVES_TRANSACTION);
+    if (this.rolledBackBy && !leaves && !is(SETS_SESSION)) {
+      throw transactionRolledBack(this.rolledBackBy.error);
+    }
+    if (!this.connection) throw this.notConnected();
     try {
       const result = await run(this.connection);
+      if (leaves) this.rolledBackBy = undefined;
+      // DDL ends the transaction, and raw SQL can end or begin one.
       const status = (result as { results?: { serverStatus?: number } } | undefined)?.results?.serverStatus;
-      // DDL has committed what came before it, and ended the transaction.
-      if (status !== undefined && !this.rolledBackBy && !(status & SERVER_STATUS_IN_TRANS)) {
-        this.inTransaction = false;
-      }
+      if (status !== undefined) this.inTransaction = (status & SERVER_STATUS_IN_TRANS) !== 0;
       return result;
     } catch (error) {
       const errno = (error as { errno?: number } | null)?.errno;
-      if (errno !== undefined && TRANSACTION_ENDING_ERRNOS.has(errno)) {
-        if (is(COMMITS_FIRST)) this.inTransaction = false;
-        else this.rolledBackBy = { error };
+      if (this.inTransaction && errno !== undefined && TRANSACTION_ENDING_ERRNOS.has(errno)) {
+        if (!is(COMMITS_FIRST)) this.rolledBackBy = { error };
+        this.inTransaction = false;
       }
       throw error;
     }
@@ -205,7 +222,7 @@ export class MySqlDataSource implements IDataSource {
 
   async savepoint(name: string) {
     if (!this.connection) {
-      throw new MySqlConnectionError();
+      throw this.notConnected();
     }
 
     validateSavepointName(name);
@@ -215,7 +232,7 @@ export class MySqlDataSource implements IDataSource {
 
   async rollbackTo(name: string) {
     if (!this.connection) {
-      throw new MySqlConnectionError();
+      throw this.notConnected();
     }
 
     validateSavepointName(name);

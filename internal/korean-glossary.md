@@ -79,6 +79,7 @@
 | window function | 윈도 함수 | 윈도우 함수 | |
 | race condition | 경쟁 상태 | 레이스 컨디션, 경쟁 조건 | 처음 나올 때 원어를 붙입니다. |
 | deadlock | 데드락 | 교착 상태 | |
+| lock table (InnoDB) | InnoDB 잠금 테이블 | 락 테이블 | InnoDB가 잠금 정보를 저장하는 메모리 영역입니다. 잠긴 테이블과 헷갈리지 않도록 InnoDB를 붙입니다. |
 | SQL fragment | SQL 조각 | 프래그먼트 | |
 | raw SQL | raw SQL | 원시 SQL | |
 | hydrate | 하이드레이트 | 수화 | 조회한 행의 값으로 엔티티 인스턴스를 채우는 일입니다. |

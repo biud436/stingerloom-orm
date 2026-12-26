@@ -578,7 +578,7 @@ await em.transaction(async (txEm) => {
 | 데이터베이스 | 트랜잭션을 끝내는 에러 | `ORM_TRANSACTION_ROLLED_BACK`이 발생하는 시점 |
 |----------|-----------|-----------|
 | PostgreSQL | SQL 문 실행 중에 서버가 보낸 모든 에러 | COMMIT할 때 발생합니다. 에러가 난 뒤 COMMIT 전까지 실행한 SQL 문은 드라이버 에러 `25P02`로 실패합니다. |
-| MySQL, MariaDB | 데드락과 잠금 테이블이 가득 찼을 때 발생하는 에러(`errno 1206`). MariaDB에서 `innodb_snapshot_isolation`이 켜져 있으면 스냅샷 이후에 바뀐 행을 쓸 때 발생하는 에러도 해당합니다(`errno 1020`). | 다음 SQL 문을 실행하거나 COMMIT할 때 발생합니다. |
+| MySQL, MariaDB | 데드락(`errno 1213`), InnoDB 잠금 테이블이 가득 찼을 때 발생하는 에러(`errno 1206`). MariaDB에서 `innodb_snapshot_isolation`이 켜져 있으면 스냅샷 이후에 바뀐 행을 쓸 때 발생하는 에러도 해당합니다(`errno 1020`). | 다음 SQL 문을 실행하거나 COMMIT할 때 발생합니다. |
 
 저장된 내용이 없으므로 트랜잭션을 다시 실행해도 됩니다. `cause`에는 실패한 SQL 문의 에러가 담깁니다. 이 에러가 데드락이고 `retryOnDeadlock`을 켰으면 ORM이 트랜잭션을 다시 실행합니다.
 
@@ -599,7 +599,7 @@ await em.transaction(async (txEm) => {
 // 모든 데이터베이스에서 주문이 저장됩니다.
 ```
 
-다만 데드락은 콜백 밖으로 던져야 합니다. MySQL과 MariaDB에서는 데드락이 발생하면 세이브포인트도 사라지기 때문입니다.
+다만 MySQL과 MariaDB에서는 표에 있는 에러를 콜백 밖으로 던져야 합니다. 이런 에러가 발생하면 세이브포인트도 사라지기 때문입니다.
 
 MySQL과 MariaDB에서 잠금 대기 타임아웃이 발생하면 그 SQL 문만 롤백됩니다. 하지만 서버에서 `innodb_rollback_on_timeout`을 켰으면 트랜잭션 전체가 롤백됩니다. ORM은 이 설정을 감지하지 않습니다. 그래서 이 에러도 콜백 밖으로 던져야 합니다.
 
