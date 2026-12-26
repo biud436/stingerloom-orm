@@ -510,7 +510,7 @@ export class IdentityMapManager {
       if (own.value === null) {
         // A column the primary key or another relation's key also holds
         // keeps its value, as save() leaves it. So does the tenant column.
-        if (!field.shared && field.column !== this.tenantFieldOf(entityClass)?.column) values.set(field.property, null);
+        if (!field.shared && !this.keepsTenant(entityClass, field)) values.set(field.property, null);
         continue;
       }
       if (typeof own.value !== "object") {
@@ -973,6 +973,16 @@ export class IdentityMapManager {
   }
 
   /**
+   * Whether `field` is the tenant column and clearing its relation leaves the
+   * column alone. Outside the tenant scope, a relation on that column alone
+   * clears it, as in save().
+   */
+  private keepsTenant(entityClass: ClazzType<any>, field: ForeignKeyField): boolean {
+    if (field.column !== this.tenantFieldOf(entityClass)?.column) return false;
+    return !!field.keyColumns || !(MetadataContext.isUnscoped() || MetadataContext.getCurrentTenant() === "public");
+  }
+
+  /**
    * The `"<tenant>|"` prefix under the schema strategies: the current tenant,
    * or "" in the default (`"public"`) context, which reads the default schema
    * with or without an explicit `run("public", ...)`.
@@ -1000,7 +1010,7 @@ export class IdentityMapManager {
     const { column, property } = this.tenantFieldOf(entityClass)!;
 
     const raw = instance[column] ?? instance[property];
-    if (raw !== undefined && raw !== null) {
+    if (raw !== undefined && raw !== null && typeof raw !== "object") {
       return `${String(raw)}|`;
     }
     return `${MetadataContext.getCurrentTenant()}|`;

@@ -93,6 +93,28 @@ class BareDoc {
   tenant?: Tenant | null;
 }
 
+/** The relation property itself carries the column. */
+@Entity({ name: "trk_self_docs" })
+class SelfDoc {
+  @PrimaryGeneratedColumn() id!: number;
+  @Column({ type: "varchar", length: 40 }) title!: string;
+  @Column({ type: "varchar", length: 64, name: "tenant_id" })
+  @ManyToOne(() => Tenant, () => undefined as any)
+  @RelationColumn({ name: "tenant_id" })
+  tenant?: any;
+}
+
+/** A tenant column that may be empty. */
+@Entity({ name: "trk_loose_docs" })
+class LooseDoc {
+  @PrimaryGeneratedColumn() id!: number;
+  @Column({ type: "varchar", length: 40 }) title!: string;
+  @Column({ type: "varchar", length: 64, name: "tenant_id", nullable: true }) tenantId!: string | null;
+  @ManyToOne(() => Tenant, () => undefined as any)
+  @RelationColumn({ name: "tenant_id", nullable: true })
+  tenant?: Tenant | null;
+}
+
 describe("[Integration] SQLite: a relation that holds the tenant column", () => {
   let em: EntityManager;
   const as = <T>(tenant: string, work: () => T): T => MetadataContext.run(tenant, work) as T;
@@ -103,7 +125,7 @@ describe("[Integration] SQLite: a relation that holds the tenant column", () => 
       type: "sqlite",
       database: ":memory:",
       synchronize: true,
-      entities: [Tenant, Doc, User, Note, PlainDoc, PlainNote, BareDoc],
+      entities: [Tenant, Doc, User, Note, PlainDoc, PlainNote, BareDoc, SelfDoc, LooseDoc],
       tenantStrategy: "tenant_column",
       logging: false,
     } as any);
@@ -204,6 +226,37 @@ describe("[Integration] SQLite: a relation that holds the tenant column", () => 
       await expect(as("a", write) as Promise<unknown>).rejects.toMatchObject({ code: OrmErrorCode.TENANT_MISMATCH });
     }
     expect((await stored(table)).map((row) => row.tenant_id)).toEqual(["a", "a"]);
+  });
+
+  it("stores a number given for a text tenant column as the tenant's text", async () => {
+    await em.insertMany(Tenant, [{ id: "1", name: "One" }]);
+    await as("1", () => em.insertMany(Doc, [{ title: "many", tenantId: 1 } as any]));
+    await as("1", () => em.save(PlainDoc, { title: "one", tenantId: 1 } as any));
+    expect([...(await stored("trk_docs")), ...(await stored("trk_plain_docs"))].map((row) => row.tenant_id)).toEqual(["1", "1"]);
+  });
+
+  it("saves a stored row whose relation property carries the tenant column itself", async () => {
+    await as("a", () => em.insertMany(SelfDoc, [{ title: "x" } as any]));
+    await as("a", () => em.save(SelfDoc, { id: 1, title: "y", tenant: { id: "a" } } as any));
+    await expect(as("a", () => em.save(SelfDoc, { id: 1, tenant: { id: "b" } } as any)) as Promise<unknown>).rejects.toMatchObject({
+      code: OrmErrorCode.TENANT_MISMATCH,
+    });
+    expect(await stored("trk_self_docs")).toMatchObject([{ title: "y", tenant_id: "a" }]);
+  });
+
+  it("a write buffer clears a relation on the tenant column as save() does", async () => {
+    await as("a", () => em.save(LooseDoc, { title: "x", tenant: { id: "a" } } as any));
+    const clear = (work: () => Promise<void>) => as("a", () => MetadataContext.runUnscoped(work)) as Promise<void>;
+    const flushCleared = async () => {
+      const buffer = (em as any).buffer();
+      const doc = await buffer.findOne(LooseDoc, { where: { title: "x" }, relations: ["tenant"] });
+      doc.tenant = null;
+      await buffer.flush();
+    };
+    await (as("a", flushCleared) as Promise<void>);
+    expect(await stored("trk_loose_docs")).toMatchObject([{ tenant_id: "a" }]);
+    await clear(flushCleared);
+    expect(await stored("trk_loose_docs")).toMatchObject([{ tenant_id: null }]);
   });
 
   it("updateMany() refuses another tenant under the property of the relation's key", async () => {

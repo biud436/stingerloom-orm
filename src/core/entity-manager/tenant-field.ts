@@ -6,7 +6,11 @@ import type { ClazzType } from "../../utils/types";
 export interface TenantField {
   column: string;
   property: string;
+  /** Whether the column holds numbers. The tenant of a context is always text. */
+  numeric: boolean;
 }
+
+const NUMERIC_TYPES = new Set(["int", "number", "float", "double", "bigint", "decimal"]);
 
 /**
  * The tenant column among `columns`, those of `entity`. `configured` is the
@@ -27,5 +31,9 @@ export function tenantFieldOf(
     ? columns.find((col) => propertyOf(col) === declared.propertyKey)
     : (columns.find((col) => propertyOf(col) === configured) ?? columns.find((col) => col.name === configured));
   const property = declared?.propertyKey ?? (holder ? propertyOf(holder) : configured);
-  return { property, column: declared?.name ?? holder?.name ?? property };
+  return {
+    property,
+    column: declared?.name ?? holder?.name ?? property,
+    numeric: NUMERIC_TYPES.has(holder?.options?.type ?? ""),
+  };
 }

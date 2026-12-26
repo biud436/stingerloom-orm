@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import sql, { Sql, raw } from "../../utils/sqlTag";
+import sql, { Sql, isSqlFragment, raw } from "../../utils/sqlTag";
 import { ClazzType } from "../../utils";
 import { MetadataContext } from "../../metadata/MetadataContext";
 import { Conditions } from "../Conditions";
@@ -354,7 +354,7 @@ export class TenantScopeManager {
       );
     }
 
-    const { property: propKey, column: colName } = this.tenantField(entity);
+    const { property: propKey, column: colName, numeric } = this.tenantField(entity);
 
     const supplied =
       (item as any)[propKey] !== undefined
@@ -370,8 +370,9 @@ export class TenantScopeManager {
       );
     }
 
-    // A stated tenant keeps its type: `1` for an integer column stays a number.
-    const value = supplied ?? tenant;
+    // `1` for an integer column stays a number. In a text column SQLite would
+    // store the number as "1.0", which is another tenant.
+    const value = numeric ? (supplied ?? tenant) : tenant;
     (item as any)[propKey] = value;
     if (propKey !== colName) {
       (item as any)[colName] = value;
@@ -407,7 +408,10 @@ export class TenantScopeManager {
         ? (item as any)[propKey]
         : (item as any)[colName];
 
-    if (supplied !== undefined && supplied !== null && String(supplied) !== tenant) {
+    // The property can be the relation that holds the column. Its key is
+    // checked where it is written (see assertSameTenant).
+    if (typeof supplied === "object" && !isSqlFragment(supplied)) return;
+    if (supplied !== undefined && String(supplied) !== tenant) {
       const shown =
         typeof supplied === "string" || typeof supplied === "number"
           ? `'${supplied}'`
