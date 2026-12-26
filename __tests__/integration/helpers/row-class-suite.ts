@@ -721,29 +721,23 @@ export function defineRowClassSuite(
           expect(await stored()).toEqual([BOB]);
         });
 
-        itOwnKeys("removes what the row of the root owns, not what the subclass row does", async () => {
-          for (const removal of ["remove()", "orphanRemoval"]) {
-            await connect({ owning: true });
-            for (const id of [1, 2]) await em.save(fixture.Tag, { id });
-            await em.save(fixture.Owner, { id: 1 });
-            await em.save(fixture.Animal, { id: 1, name: "bob", tag: { id: 1 }, code: 10, owner: { id: 1 } });
-            await em.save(fixture.Dog, { id: 1, name: "rex", barks: 3, tag: { id: 2 }, code: 20, owner: { id: 1 } });
-            await em.save(fixture.Toy, { id: 1, animal: { code: 10 } });
-            await em.save(fixture.Toy, { id: 2, animal: { code: 20 } });
-            const buffer = em.buffer({ orphanRemoval: true });
-            const owner = await buffer.findOne(fixture.Owner, { where: { id: 1 }, relations: ["pets"] });
-            const animal = owner.pets.find((pet: any) => !(pet instanceof fixture.Dog));
-            if (removal === "remove()") buffer.remove(animal);
-            else owner.pets = owner.pets.filter((pet: any) => pet !== animal);
-            await buffer.flush();
-            const ids = async (Class: any) => (await em.find(Class)).map((row: any) => Number(row.id));
-            expect({ removal, tags: await ids(fixture.Tag), toys: await ids(fixture.Toy) }).toEqual({
-              removal,
-              tags: [2],
-              toys: [2],
-            });
-            expect(await stored()).toEqual([REX]);
-          }
+        itOwnKeys.each(["remove()", "orphanRemoval"])("removes what the row of the root owns, not what the subclass row does (%s)", async (removal) => {
+          await connect({ owning: true });
+          for (const id of [1, 2]) await em.save(fixture.Tag, { id });
+          await em.save(fixture.Owner, { id: 1 });
+          await em.save(fixture.Animal, { id: 1, name: "bob", tag: { id: 1 }, code: 10, owner: { id: 1 } });
+          await em.save(fixture.Dog, { id: 1, name: "rex", barks: 3, tag: { id: 2 }, code: 20, owner: { id: 1 } });
+          await em.save(fixture.Toy, { id: 1, animal: { code: 10 } });
+          await em.save(fixture.Toy, { id: 2, animal: { code: 20 } });
+          const buffer = em.buffer({ orphanRemoval: true });
+          const owner = await buffer.findOne(fixture.Owner, { where: { id: 1 }, relations: ["pets"] });
+          const animal = owner.pets.find((pet: any) => !(pet instanceof fixture.Dog));
+          if (removal === "remove()") buffer.remove(animal);
+          else owner.pets = owner.pets.filter((pet: any) => pet !== animal);
+          await buffer.flush();
+          const ids = async (Class: any) => (await em.find(Class)).map((row: any) => Number(row.id));
+          expect({ tags: await ids(fixture.Tag), toys: await ids(fixture.Toy) }).toEqual({ tags: [2], toys: [2] });
+          expect(await stored()).toEqual([REX]);
         });
 
         it("leaves the objects below a class in the middle of the hierarchy to their own rows", async () => {
