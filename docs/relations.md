@@ -256,6 +256,8 @@ authorId!: number;          // Direct FK access: post.authorId = 5
 author!: User;
 ```
 
+When a row states both, every write stores the key of the relation: `save()`, `insertMany()`, `upsert()` and the other bulk writes. A post that was read with its `author` keeps that author when you change only `post.authorId`. To change it through `authorId`, read the post without the relation, or set `post.author = undefined`.
+
 ### Legacy: the joinColumn Option
 
 Before `@RelationColumn` existed, the FK column name was passed as a decorator option:

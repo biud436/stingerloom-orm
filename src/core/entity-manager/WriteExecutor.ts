@@ -157,6 +157,16 @@ function shadowField(rel: ForeignKeyRelation, itemFields: EntityFields, part: nu
   return itemFields[rel.keyProperty] === undefined && rel.fkProperty ? rel.fkProperty : rel.keyProperty;
 }
 
+/**
+ * Whether a bulk write takes the key of `rel` from the relation rather than
+ * from `property`, which declares the join column. A stated relation wins,
+ * as in save(): a row that was read holds the old key under the property and
+ * the new one in the relation.
+ */
+function takesRelatedKey(rel: ForeignKeyRelation, itemFields: EntityFields, property: string): boolean {
+  return itemFields[property] === undefined || statedRelation(itemFields, rel.propertyKey) !== undefined;
+}
+
 /** The value a row holds under `property`, which may be a declared column, as a statement binds it. */
 function carriedParam(rel: ForeignKeyRelation, property: string, value: unknown): unknown {
   if (!rel.toStored || value === undefined || value === null || isSqlFragment(value)) return value;
@@ -202,8 +212,8 @@ interface FkColumnBinding {
   part: number;
   /**
    * Position of the join column among the declared columns when a `@Column`
-   * declares it: a row that leaves that column unset takes the key the
-   * relation states. Absent for a join column named after the declared ones.
+   * declares it: the relation's key replaces the column's value. Absent for
+   * a join column named after the declared ones.
    */
   declaredAt?: number;
   /**
@@ -2754,8 +2764,8 @@ export class WriteExecutor {
    * (`@Column` transformer.to, registered ColumnType transformers, and the
    * mandatory JSON stringify — reads apply transformer.from either way),
    * followed by the FK columns {@link appendFkInsertColumns} added, then the
-   * discriminator. A declared join column the row leaves unset takes its
-   * relation's key, as upsert() does — a batch mixing `{ author }` and
+   * discriminator. The key a row's relation states replaces the value of its
+   * declared join column, as in save(). A batch mixing `{ author }` and
    * `{ authorId }` rows names the column for every row.
    */
   private buildInsertRowValues(
@@ -2788,8 +2798,8 @@ export class WriteExecutor {
         fk.assertTenant(this.resolveFkValue(fk.relMeta, itemFields, fk.part));
         continue;
       }
-      const column = insertableColumns[fk.declaredAt];
-      if (itemFields[this.ctx.propKey(column)] !== undefined) continue;
+      const property = this.ctx.propKey(insertableColumns[fk.declaredAt]);
+      if (!takesRelatedKey(fk.relMeta, itemFields, property)) continue;
       const fkValue = this.resolveFkValue(fk.relMeta, itemFields, fk.part);
       if (fkValue === undefined) continue;
       rowValues[fk.declaredAt] = bindParam(fkValue);
@@ -4142,6 +4152,10 @@ export class WriteExecutor {
     const values = fieldsOf(row);
     return readBack.keyProperties.map((property) => {
       const columnName = this.columnNameForProperty(metadata, property);
+      const related = this.relatedKey(entity, columnName, values);
+      if (related !== undefined && related !== null && !isSqlFragment(related)) {
+        return Conditions.equals(this.ctx.wrap(columnName), related);
+      }
       const value = values[property];
       if (value === undefined || value === null || isSqlFragment(value)) {
         throw new OrmError(
@@ -4155,6 +4169,15 @@ export class WriteExecutor {
         this.transformedValue(metadata, columnName, value),
       );
     });
+  }
+
+  /** The key a relation of the row gives `columnName`, or undefined when no stated relation holds that column. */
+  private relatedKey<T>(entity: ClazzType<T>, columnName: string, itemFields: EntityFields): unknown {
+    for (const rel of this.resolver.resolveForeignKeyRelations(entity)) {
+      const at = fkParts(rel).find(({ joinColumn }) => joinColumn === columnName);
+      if (at && statedRelation(itemFields, rel.propertyKey) !== undefined) return this.resolveFkValue(rel, itemFields, at.part);
+    }
+    return undefined;
   }
 
   /** Raw rows of `entity`'s table, hydrated the way a read hydrates them. */
@@ -5841,8 +5864,8 @@ export class WriteExecutor {
    * prototype is captured too.
    *
    * A `@ManyToOne` whose join column is also a declared `@Column` writes
-   * through that column: a row that leaves the column unset takes the key the
-   * relation states, as insertMany() does.
+   * through that column: the key the relation states replaces its value, as
+   * insertMany() and save() do.
    */
   private seededUpsertRows<T>(
     entity: ClazzType<T>,
@@ -5875,7 +5898,7 @@ export class WriteExecutor {
           this.ctx.assertSameTenant(entity, rel.propertyKey, this.resolveFkValue(rel, row, part));
           continue;
         }
-        if (row[key] !== undefined) continue;
+        if (!takesRelatedKey(rel, row, key)) continue;
         const fkValue = this.resolveFkValue(rel, row, part);
         if (fkValue === undefined) continue;
         // The statement converts a declared column's value, so the key of a

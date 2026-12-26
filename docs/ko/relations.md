@@ -254,6 +254,8 @@ authorId!: number;          // 외래 키에 직접 접근: post.authorId = 5
 author!: User;
 ```
 
+한 행에 관계와 외래 키 속성을 모두 지정하면 관계의 키를 저장합니다. `save()`는 물론이고 `insertMany()`와 `upsert()` 같은 일괄 쓰기도 같은 규칙을 따릅니다. 그래서 `author`까지 조회한 글에서 `post.authorId`만 바꾸면 작성자가 바뀌지 않습니다. `authorId`로 작성자를 바꾸려면 관계 없이 조회하거나 `post.author`를 `undefined`로 지정하세요.
+
 ### 레거시: joinColumn 옵션
 
 `@RelationColumn`이 생기기 전에는 외래 키 컬럼 이름을 데코레이터 옵션으로 넘겼습니다.
