@@ -579,24 +579,18 @@ export class FlushExecutor {
       this.detachAllTrackedOfEntity(entry.entity, trackedEntries);
       return;
     }
-    const synced: TrackedEntry[] = [];
-    for (const tracked of [...trackedEntries.values()]) {
+    const synced = new Map<TrackedEntry, string[]>();
+    for (const tracked of trackedEntries.values()) {
       if (!this.idMap.coveredBy(entry.entity, tracked)) continue;
-      if (!this.idMap.sharesProperties(entry.entity, tracked.entity, { ...entry.where, ...entry.set })) {
-        this.idMap.detachTracked(tracked.instance, trackedEntries);
-        continue;
-      }
-      if (!this.idMap.matchesWhere(tracked.instance, entry.where, tracked.entity)) continue;
-      for (const [col, val] of Object.entries(entry.set)) {
-        tracked.instance[col] = val;
-      }
-      synced.push(tracked);
+      const where = this.idMap.asHeldBy(entry.entity, tracked.entity, entry.where);
+      if (!this.idMap.matchesWhere(tracked.instance, where, tracked.entity)) continue;
+      const set = this.idMap.asHeldBy(entry.entity, tracked.entity, entry.set);
+      Object.assign(tracked.instance, set);
+      synced.set(tracked, Object.keys(set));
     }
-    const written = new Set([
-      ...Object.keys(entry.set),
-      ...(await this.readBackManagedColumns(txEm, entry.entity, synced)),
-    ]);
-    for (const tracked of synced) {
+    const managed = await this.readBackManagedColumns(txEm, entry.entity, [...synced.keys()]);
+    for (const [tracked, set] of synced) {
+      const written = new Set([...set, ...managed]);
       const columns = tracked.columnNames.filter((col) => written.has(col));
       tracked.snapshot = { ...tracked.snapshot, ...this.strategy.snapshot(tracked.instance, columns) };
     }
@@ -673,12 +667,8 @@ export class FlushExecutor {
     const toEvict: EntityInstance[] = [];
     for (const tracked of trackedEntries.values()) {
       if (!this.idMap.coveredBy(entity, tracked, ownRow)) continue;
-      if (
-        this.idMap.sharesProperties(entity, tracked.entity, where) &&
-        !this.idMap.matchesWhere(tracked.instance, where, tracked.entity)
-      ) {
-        continue;
-      }
+      const held = this.idMap.asHeldBy(entity, tracked.entity, where);
+      if (!this.idMap.matchesWhere(tracked.instance, held, tracked.entity)) continue;
       toEvict.push(tracked.instance);
     }
     for (const instance of toEvict) {

@@ -763,20 +763,52 @@ export function defineRowClassSuite(
           expect((await em.findOne(fixture.GuideDog, { where: { id: 1 } })).name).toBe("bo");
         });
 
-        it.each(["updates", "deletes"])("%s through the root by a key the subclass declares under another name", async (kind) => {
-          await connect({ declaresKey: true });
-          await em.save(fixture.Owner, { id: 2 });
-          const { buffer } = await loaded();
-          const where = { ownerId: 1 };
-          if (kind === "updates") buffer.updateMany(fixture.Animal, { where, set: { ownerId: 2 } });
-          else buffer.deleteMany(fixture.Animal, where);
-          await buffer.flush();
-          const dog = await buffer.findOne(fixture.Dog, { where: { id: 1 } });
-          if (kind === "deletes") return expect(dog).toBeNull();
-          expect(Number(dog.ownerKey)).toBe(2);
-          dog.barks = 4;
-          await buffer.flush();
-          expect(Number((await em.findOne(fixture.Dog, { where: { id: 1 } })).ownerKey)).toBe(2);
+        describe("by a key the subclass declares under another name", () => {
+          /** A Dog of Owner 1 and one of Owner 2, loaded by a buffer. */
+          const twoDogs = async (options?: object) => {
+            await connect({ declaresKey: true, removes: true });
+            await em.save(fixture.Owner, { id: 1, pets: [rex()] });
+            await em.save(fixture.Owner, { id: 2, pets: [rex({ id: 2, name: "bo" })] });
+            const buffer = em.buffer(options);
+            const [dog, other] = await buffer.find(fixture.Dog, { orderBy: { id: "ASC" } });
+            return { buffer, dog, other };
+          };
+          const keyOf = async (id: number) =>
+            Number((await em.findOne(fixture.Dog, { where: { id } })).ownerKey);
+
+          it("updates the objects of the rows that match", async () => {
+            const { buffer, dog, other } = await twoDogs();
+            await em.save(fixture.Owner, { id: 3 });
+            buffer.updateMany(fixture.Animal, { where: { ownerId: 1 }, set: { ownerId: 3 } });
+            await buffer.flush();
+            expect([dog, other].map((row) => Number(row.ownerKey))).toEqual([3, 2]);
+            expect(dog).not.toHaveProperty("ownerId", 3);
+            // Neither object writes an old key back.
+            dog.barks = other.barks = 4;
+            expect(await buffer.flush()).toMatchObject({ updates: 2 });
+            expect([await keyOf(1), await keyOf(2)]).toEqual([3, 2]);
+          });
+
+          it.each(["deleteMany()", "its parent"])("forgets the objects of the rows deleted by %s", async (kind) => {
+            const { buffer, dog, other } = await twoDogs();
+            if (kind === "its parent") buffer.delete(fixture.Owner, { id: 1 });
+            else buffer.deleteMany(fixture.Animal, { ownerId: 1 });
+            await buffer.flush();
+            expect(buffer.tracked()).not.toContain(dog);
+            expect(buffer.tracked()).toContain(other);
+            other.barks = 4;
+            await buffer.flush();
+            expect(await stored()).toEqual([{ as: "Dog", id: 2, name: "bo", barks: 4 }]);
+          });
+
+          it("keeps an edit that waits for markDirty()", async () => {
+            const { buffer, dog } = await twoDogs({ changeTracking: "DEFERRED_EXPLICIT" });
+            dog.barks = 4;
+            buffer.updateMany(fixture.Animal, { where: { ownerId: 1 }, set: { name: "max" } });
+            await buffer.flush();
+            await buffer.markDirty(dog).flush();
+            expect(seen(await em.findOne(fixture.Dog, { where: { id: 1 } }))).toEqual({ ...REX, name: "max", barks: 4 });
+          });
         });
       });
     });

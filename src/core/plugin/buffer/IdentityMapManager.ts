@@ -849,18 +849,23 @@ export class IdentityMapManager {
   }
 
   /**
-   * Whether instances of `rowClass`, a subclass of `entity`, hold the values
-   * `named` states by the properties of `entity` under the same names. A
-   * subclass that declares a join column as a property of its own does not.
+   * `named`, values stated by the properties of `entity`, by those instances
+   * of its subclass `rowClass` hold them under. The names differ when the
+   * subclass declares a join column as a property of its own.
    */
-  sharesProperties(entity: ClazzType<any>, rowClass: ClazzType<any>, named: ColumnValueMap): boolean {
-    if (rowClass === entity) return true;
+  asHeldBy(entity: ClazzType<any>, rowClass: ClazzType<any>, named: ColumnValueMap): ColumnValueMap {
+    if (rowClass === entity) return named;
     const own = this.foreignKeyFields(rowClass);
-    return this.foreignKeyFields(entity).every(
-      ({ relation, column, property }) =>
-        !(property in named) ||
-        own.some((f) => f.relation === relation && f.column === column && f.property === property),
-    );
+    const held = { ...named };
+    for (const { relation, column, property } of this.foreignKeyFields(entity)) {
+      if (!(property in named)) continue;
+      const name = own.find((f) => f.relation === relation && f.column === column)?.property;
+      if (!name || name === property) continue;
+      const convert = this.keyConversion(entity, property, rowClass, name);
+      delete held[property];
+      held[name] = convert ? convert(named[property]) : named[property];
+    }
+    return held;
   }
 
   /**
