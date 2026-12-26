@@ -89,6 +89,8 @@ COMMIT;
 
 That is all there is to it. If the method returns normally, the transaction commits. If the method throws an error, the transaction rolls back automatically.
 
+The order of `@Transactional()` and the other decorators of a method does not matter. In NestJS, a route, guard, pipe or interceptor applies whether you write it above or below.
+
 ---
 
 ## em.transaction() -- The Callback Approach

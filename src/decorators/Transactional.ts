@@ -147,12 +147,34 @@ function currentFrame(): AmbientFrame | undefined {
 let savepointCounter = 0;
 
 /**
+ * Gives `wrapper` what other code reads off the method it stands in for: the
+ * metadata the decorators below `@Transactional()` stored on the function,
+ * and its name and length. NestJS keeps the route, the guards, the pipes and
+ * the interceptors of a method there, so without them a guard was skipped.
+ */
+function standInFor(
+  wrapper: (...args: any[]) => unknown,
+  method: (...args: any[]) => unknown,
+): void {
+  // Absent without reflect-metadata, and then no decorator stored any.
+  if (typeof Reflect.getOwnMetadataKeys === "function") {
+    for (const key of Reflect.getOwnMetadataKeys(method)) {
+      Reflect.defineMetadata(key, Reflect.getOwnMetadata(key, method), wrapper);
+    }
+  }
+  Object.defineProperty(wrapper, "name", { value: method.name, configurable: true });
+  Object.defineProperty(wrapper, "length", { value: method.length, configurable: true });
+}
+
+/**
  * Method decorator that wraps the decorated method in a database transaction.
  *
  * - Creates a TransactionSessionManager, connects, and starts a transaction.
  * - On success: COMMITs the transaction.
  * - On error: ROLLBACKs the transaction, then rethrows.
  * - Uses AsyncLocalStorage so nested calls can join the same transaction.
+ * - Keeps the metadata other decorators store on the method, so it can stand
+ *   above or below them.
  *
  * Supports three signatures:
  * - @Transactional()
@@ -210,6 +232,7 @@ export function Transactional(
         originalMethod.apply(this, args),
       );
     };
+    standInFor(descriptor.value, originalMethod);
 
     return descriptor;
   };

@@ -89,6 +89,8 @@ COMMIT;
 
 이것이 전부입니다. 메서드가 정상적으로 반환하면 커밋(commit)되고 에러를 던지면 자동으로 롤백(rollback)됩니다.
 
+메서드에 데코레이터가 여러 개 있어도 `@Transactional()`의 순서는 상관없습니다. NestJS의 라우트, 가드, 파이프, 인터셉터는 `@Transactional()`의 위와 아래 중 어디에 붙여도 적용됩니다.
+
 ---
 
 ## em.transaction(): 콜백 방식
