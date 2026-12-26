@@ -170,6 +170,20 @@ function takesRelatedKey(rel: ForeignKeyRelation, itemFields: EntityFields, prop
   return related !== undefined && related !== null;
 }
 
+/**
+ * Whether a row holds `null` for `rel` beside a value under one of
+ * `properties`, which declare columns of its key. A bulk write then takes
+ * the relation as not given (see {@link takesRelatedKey}), for every column
+ * of the key: one that no `@Column` declares would lose its value otherwise,
+ * and the key would be stored in part.
+ */
+function isEmptyBesideKey(rel: ForeignKeyRelation, itemFields: EntityFields, properties: readonly string[]): boolean {
+  return (
+    properties.some((property) => itemFields[property] !== undefined && itemFields[property] !== null) &&
+    statedRelation(itemFields, rel.propertyKey) === null
+  );
+}
+
 /** The value a row holds under `property`, which may be a declared column, as a statement binds it. */
 function carriedParam(rel: ForeignKeyRelation, property: string, value: unknown): unknown {
   if (!rel.toStored || value === undefined || value === null || isSqlFragment(value)) return value;
@@ -213,6 +227,8 @@ interface FkColumnBinding {
   relMeta: ForeignKeyRelation;
   /** Position of `joinColumn` in the relation's key (see {@link fkParts}). */
   part: number;
+  /** The properties that declare columns of the relation's key (see {@link WriteExecutor.declaredKeyProperties}). */
+  declaredKeys?: readonly string[];
   /**
    * Position of the join column among the declared columns when a `@Column`
    * declares it: the relation's key replaces the column's value. Absent for
@@ -229,7 +245,7 @@ interface FkColumnBinding {
    * statement names the column once, and its value comes from whichever
    * relation states one (see {@link WriteExecutor.fkBindingValue}).
    */
-  alsoHeldBy?: Array<{ relMeta: ForeignKeyRelation; part: number }>;
+  alsoHeldBy?: Array<Pick<FkColumnBinding, "relMeta" | "part" | "declaredKeys">>;
 }
 
 /**
@@ -248,7 +264,11 @@ function mergeSharedFkBindings(bindings: FkColumnBinding[]): FkColumnBinding[] {
     }
     const first = byColumn.get(binding.joinColumn);
     if (first) {
-      (first.alsoHeldBy ??= []).push({ relMeta: binding.relMeta, part: binding.part });
+      (first.alsoHeldBy ??= []).push({
+        relMeta: binding.relMeta,
+        part: binding.part,
+        declaredKeys: binding.declaredKeys,
+      });
       continue;
     }
     byColumn.set(binding.joinColumn, binding);
@@ -2527,6 +2547,7 @@ export class WriteExecutor {
     const fkColumns: FkColumnBinding[] = [];
     const tenantColumnName = this.ctx.resolveTenantColumnName(entity);
     for (const rel of this.resolver.resolveForeignKeyRelations(entity)) {
+      const declaredKeys = this.declaredKeyProperties(rel, insertableColumns, tenantColumnName);
       for (const { joinColumn, part } of fkParts(rel)) {
         const declaredAt = insertableColumns.findIndex(
           (col) => col.name === joinColumn,
@@ -2536,10 +2557,10 @@ export class WriteExecutor {
             joinColumn === tenantColumnName
               ? (key: unknown) => this.ctx.assertSameTenant(entity, rel.propertyKey, key)
               : undefined;
-          fkColumns.push({ joinColumn, relMeta: rel, part, declaredAt, assertTenant });
+          fkColumns.push({ joinColumn, relMeta: rel, part, declaredKeys, declaredAt, assertTenant });
           continue;
         }
-        fkColumns.push({ joinColumn, relMeta: rel, part });
+        fkColumns.push({ joinColumn, relMeta: rel, part, declaredKeys });
       }
     }
     const merged = mergeSharedFkBindings(fkColumns);
@@ -2547,6 +2568,23 @@ export class WriteExecutor {
       if (fk.declaredAt === undefined) columns.push(raw(this.ctx.wrap(fk.joinColumn)));
     }
     return merged;
+  }
+
+  /**
+   * The properties under which `columns` declare the columns of `rel`'s key.
+   * A shared column and the tenant column are left out: they hold a value
+   * whether or not the row has a related row.
+   */
+  private declaredKeyProperties(
+    rel: ForeignKeyRelation,
+    columns: readonly ColumnMetadata[],
+    tenantColumnName: string | null,
+  ): string[] {
+    return fkParts(rel).flatMap(({ joinColumn }) => {
+      if (joinColumn === tenantColumnName || rel.sharedColumns?.has(joinColumn)) return [];
+      const column = columns.find((col) => col.name === joinColumn);
+      return column ? [this.ctx.propKey(column)] : [];
+    });
   }
 
   /**
@@ -2737,8 +2775,10 @@ export class WriteExecutor {
    * so each one's check of a shared column runs.
    */
   private fkBindingValue(fk: FkColumnBinding, itemFields: EntityFields): unknown {
-    const values = [fk, ...(fk.alsoHeldBy ?? [])].map((source) =>
-      this.resolveFkValue(source.relMeta, itemFields, source.part),
+    const values = [fk, ...(fk.alsoHeldBy ?? [])].map(({ relMeta, part, declaredKeys = [] }) =>
+      isEmptyBesideKey(relMeta, itemFields, declaredKeys)
+        ? this.shadowFkValue(relMeta, itemFields, part)
+        : this.resolveFkValue(relMeta, itemFields, part),
     );
     return values.find((value) => value !== undefined);
   }
@@ -2803,6 +2843,7 @@ export class WriteExecutor {
       }
       const property = this.ctx.propKey(insertableColumns[fk.declaredAt]);
       if (!takesRelatedKey(fk.relMeta, itemFields, property)) continue;
+      if (isEmptyBesideKey(fk.relMeta, itemFields, fk.declaredKeys ?? [])) continue;
       const fkValue = this.resolveFkValue(fk.relMeta, itemFields, fk.part);
       if (fkValue === undefined) continue;
       rowValues[fk.declaredAt] = bindParam(fkValue);
@@ -2900,24 +2941,23 @@ export class WriteExecutor {
     const updateTsColumn = columnNamed(updateTsCol);
     const versionColumn = columnNamed(versionCol);
 
+    const generatedColumns = insertableColumns
+      .filter((col) => this.isClientGenerated(col))
+      .map((col) => ({ col, holders: this.keyHolders(entity, col.name) }));
+
     for (const item of items) {
       const itemFields = fieldsOf(item);
 
-      for (const col of insertableColumns) {
-        const strategy = col.options?.generationStrategy;
-        if (!strategy || strategy === "increment") continue;
+      for (const { col, holders } of generatedColumns) {
         if (itemFields[this.ctx.propKey(col)] != null) continue;
         // A key that a relation holds too is the related row's.
-        const related = this.relatedKey(entity, col.name, this.ctx.propKey(col), itemFields);
+        const related = this.relatedKey(holders, this.ctx.propKey(col), itemFields);
         if (related !== undefined && !isSqlFragment(related)) {
           itemFields[this.ctx.propKey(col)] = carriedKeyValue(entity, col, related);
           continue;
         }
-        if (strategy === "uuid") {
-          itemFields[this.ctx.propKey(col)] = randomUUID();
-        } else if (strategy === "uuid-v7") {
-          itemFields[this.ctx.propKey(col)] = generateUUIDv7();
-        }
+        itemFields[this.ctx.propKey(col)] =
+          col.options?.generationStrategy === "uuid" ? randomUUID() : generateUUIDv7();
       }
 
       for (const col of [createTsColumn, updateTsColumn]) {
@@ -4161,7 +4201,7 @@ export class WriteExecutor {
     const values = fieldsOf(row);
     return readBack.keyProperties.map((property) => {
       const columnName = this.columnNameForProperty(metadata, property);
-      const related = this.relatedKey(entity, columnName, property, values);
+      const related = this.relatedKey(this.keyHolders(entity, columnName), property, values);
       if (related !== undefined && !isSqlFragment(related)) {
         return Conditions.equals(this.ctx.wrap(columnName), related);
       }
@@ -4180,17 +4220,25 @@ export class WriteExecutor {
     });
   }
 
-  /** The key a bulk write takes for `columnName` from a relation of the row, if any (see {@link takesRelatedKey}). */
-  private relatedKey<T>(
-    entity: ClazzType<T>,
-    columnName: string,
+  /** The relations of `entity` whose key holds `columnName`, each with the column's position in it. */
+  private keyHolders<T>(entity: ClazzType<T>, columnName: string): Array<{ rel: ForeignKeyRelation; part: number }> {
+    return this.resolver.resolveForeignKeyRelations(entity).flatMap((rel) =>
+      fkParts(rel).flatMap(({ joinColumn, part }) => (joinColumn === columnName ? [{ rel, part }] : [])),
+    );
+  }
+
+  /**
+   * The key a bulk write takes for a column from one of `holders` rather than
+   * from `property`, which declares it (see {@link takesRelatedKey}).
+   */
+  private relatedKey(
+    holders: ReadonlyArray<{ rel: ForeignKeyRelation; part: number }>,
     property: string,
     itemFields: EntityFields,
   ): RawValue | undefined {
-    for (const rel of this.resolver.resolveForeignKeyRelations(entity)) {
-      const at = fkParts(rel).find(({ joinColumn }) => joinColumn === columnName);
-      if (!at || !takesRelatedKey(rel, itemFields, property)) continue;
-      const key = this.resolveFkValue(rel, itemFields, at.part);
+    for (const { rel, part } of holders) {
+      if (!takesRelatedKey(rel, itemFields, property)) continue;
+      const key = this.resolveFkValue(rel, itemFields, part);
       if (key !== undefined && key !== null) return key as RawValue;
     }
     return undefined;
@@ -5888,9 +5936,8 @@ export class WriteExecutor {
     metadata: EntityScannerMetadata,
     items: Partial<T>[],
   ): Partial<T>[] {
-    const declaredFks = this.resolver
-      .resolveForeignKeyRelations(entity)
-      .flatMap((rel) =>
+    const relations = this.resolver.resolveForeignKeyRelations(entity);
+    const declaredFks = relations.flatMap((rel) =>
         fkParts(rel).flatMap(({ joinColumn, part }) => {
           const column = metadata.columns.find(
             (col: ColumnMetadata) => col.name === joinColumn,
@@ -5899,6 +5946,7 @@ export class WriteExecutor {
         }),
       );
     const tenantColumnName = this.ctx.resolveTenantColumnName(entity);
+    const declaredKeys = relations.map((rel) => this.declaredKeyProperties(rel, metadata.columns, tenantColumnName));
     const rows = items.map((item) => {
       const source = fieldsOf(item);
       const row: EntityFields = { ...source };
@@ -5907,6 +5955,9 @@ export class WriteExecutor {
         if (row[key] === undefined && source[key] !== undefined) {
           row[key] = source[key];
         }
+      }
+      for (const [i, rel] of relations.entries()) {
+        if (isEmptyBesideKey(rel, row, declaredKeys[i])) row[rel.propertyKey] = undefined;
       }
       for (const { rel, part, column } of declaredFks) {
         const key = this.ctx.propKey(column);

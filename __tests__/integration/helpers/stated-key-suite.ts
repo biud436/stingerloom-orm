@@ -24,7 +24,7 @@ import { WriteExecutor } from "../../../src/core/entity-manager/WriteExecutor";
 import { TransactionSessionManager } from "../../../src/dialects/TransactionSessionManager";
 import { createTestConnection } from "./test-connection";
 
-const TABLES = ["sk_badge", "sk_guest", "sk_ticket", "sk_seat", "sk_pass", "sk_plot", "sk_club", "sk_zone"];
+const TABLES = ["sk_badge", "sk_guest", "sk_ticket", "sk_seat", "sk_pass", "sk_plot", "sk_shed", "sk_club", "sk_zone"];
 
 function define() {
   @Entity({ name: "sk_club" })
@@ -76,6 +76,19 @@ function define() {
     zone!: any;
   }
 
+  /** Only one of the key's columns is declared. */
+  @Entity({ name: "sk_shed" })
+  class Shed {
+    @PrimaryGeneratedColumn() id!: number;
+    @Column({ type: "int", nullable: true, name: "zone_region" }) zoneRegion!: number | null;
+    @ManyToOne(() => Zone, () => undefined as any)
+    @RelationColumn([
+      { name: "zone_region", referencedColumn: "region", nullable: true },
+      { name: "zone_no", referencedColumn: "no", nullable: true },
+    ])
+    zone!: any;
+  }
+
   /** The relation is loaded on access. */
   @Entity({ name: "sk_ticket" })
   class Ticket {
@@ -100,7 +113,7 @@ function define() {
     guest!: any;
   }
 
-  return { Club, Zone, Seat, Pass, Plot, Ticket, Guest, Badge };
+  return { Club, Zone, Seat, Pass, Plot, Shed, Ticket, Guest, Badge };
 }
 
 export function defineStatedKeySuite(label: string, options: () => Record<string, any>): void {
@@ -126,7 +139,7 @@ export function defineStatedKeySuite(label: string, options: () => Record<string
     }, 60000);
 
     beforeEach(async () => {
-      for (const Target of [e.Seat, e.Pass, e.Plot, e.Ticket, e.Badge, e.Guest]) await em.clear(Target);
+      for (const Target of [e.Seat, e.Pass, e.Plot, e.Shed, e.Ticket, e.Badge, e.Guest]) await em.clear(Target);
     });
     afterEach(() => jest.restoreAllMocks());
 
@@ -168,6 +181,17 @@ export function defineStatedKeySuite(label: string, options: () => Record<string
         await insert(e.Plot, [{ zoneRegion: 1, zoneNo: 1, zone: null }]);
         const [plot] = await em.find(e.Plot, {});
         expect([plot.zoneRegion, plot.zoneNo]).toEqual(clears ? [null, null] : [1, 1]);
+      });
+
+      it("keeps or clears a key over several columns as a whole when one is declared", async () => {
+        await insert(e.Shed, [{ zoneRegion: 1, zone_no: 1, zone: null }]);
+        const [shed] = await em.query("SELECT zone_region, zone_no FROM sk_shed");
+        const clears = name === "save()" || name === "a write buffer";
+        expect([shed.zone_region, shed.zone_no]).toEqual(clears ? [null, null] : [1, 1]);
+        await em.clear(e.Shed);
+        await insert(e.Shed, [{ zoneRegion: 1, zone: { region: 2, no: 2 } }, { zone: null }]);
+        const sheds = await em.query("SELECT zone_region, zone_no FROM sk_shed ORDER BY id");
+        expect(sheds.map((row: any) => [row.zone_region, row.zone_no])).toEqual([[2, 2], [null, null]]);
       });
 
       it("takes a primary key that a relation holds too from the related row", async () => {

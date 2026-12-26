@@ -248,7 +248,7 @@ author!: User;
 **Coexisting with @Column:** If you also need direct FK access (e.g., `post.authorId = 5`), declare both `@Column` and `@RelationColumn` with the same name. The DDL will not create a duplicate column. Reads put the foreign key into the property of that `@Column`, whatever its name, and not into `{propertyName}Id` as well.
 
 ```typescript
-@Column({ type: "int", name: "author_id" })
+@Column({ type: "int", name: "author_id", nullable: true })
 authorId!: number | null;   // Direct FK access: post.authorId = 5
 
 @ManyToOne(() => User, (user) => user.posts)
