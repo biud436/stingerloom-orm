@@ -708,6 +708,12 @@ UPDATE "cats" SET "age" = 4 WHERE "id" = 1;
 COMMIT;
 ```
 
+### Order of decorators
+
+On a controller method, the NestJS decorators for a route, guard, pipe or interceptor apply whether you write them above or below `@Transactional()`. Guards, pipes and interceptors run outside its transaction either way. NestJS does not run them on a service method that your code calls directly.
+
+For a decorator that wraps the method itself, the order matters. A retry decorator below `@Transactional()` runs every attempt in one transaction. Above it, each attempt opens a new one.
+
 ---
 
 ## Next Steps

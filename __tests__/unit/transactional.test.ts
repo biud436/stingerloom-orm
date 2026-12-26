@@ -257,4 +257,79 @@ describe("@Transactional decorator", () => {
       expect(mockRollback).not.toHaveBeenCalled();
     },
   );
+
+  describe("beside other decorators", () => {
+    const Tag = (key: string, value: unknown): MethodDecorator => (_target, _key, descriptor) => {
+      Reflect.defineMetadata(key, value, descriptor.value as object);
+    };
+
+    it("keeps the metadata of the decorators below and above it", () => {
+      class TestService {
+        @Tag("above", 1)
+        @Transactional()
+        @Tag("below", 2)
+        async doWork(_a: string, _b: string) {
+          return "done";
+        }
+      }
+
+      const method = TestService.prototype.doWork;
+      expect(Reflect.getOwnMetadata("above", method)).toBe(1);
+      expect(Reflect.getOwnMetadata("below", method)).toBe(2);
+    });
+
+    it("lets a decorator above it replace the metadata of one below", () => {
+      const inner = jest.fn();
+      const descriptor: PropertyDescriptor = { value: inner, configurable: true, writable: true };
+      Tag("role", "user")({}, "doWork", descriptor);
+      Transactional()({}, "doWork", descriptor);
+      Tag("role", "admin")({}, "doWork", descriptor);
+
+      expect(Reflect.getOwnMetadata("role", descriptor.value)).toBe("admin");
+      expect(Reflect.getOwnMetadata("role", inner)).toBe("user");
+    });
+
+    it("keeps the metadata when it is applied twice", () => {
+      class TestService {
+        @Transactional()
+        @Transactional({ propagation: "REQUIRES_NEW" })
+        @Tag("below", 2)
+        async doWork() {
+          return "done";
+        }
+      }
+
+      expect(Reflect.getOwnMetadata("below", TestService.prototype.doWork)).toBe(2);
+      expect(TestService.prototype.doWork.name).toBe("doWork");
+    });
+
+    it("works without reflect-metadata", async () => {
+      const { getOwnMetadataKeys } = Reflect;
+      (Reflect as any).getOwnMetadataKeys = undefined;
+      try {
+        class TestService {
+          @Transactional()
+          async doWork() {
+            return "done";
+          }
+        }
+
+        expect(await new TestService().doWork()).toBe("done");
+      } finally {
+        Reflect.getOwnMetadataKeys = getOwnMetadataKeys;
+      }
+    });
+
+    it("keeps the name and the parameter count of the method", () => {
+      class TestService {
+        @Transactional()
+        async doWork(_a: string, _b: string) {
+          return "done";
+        }
+      }
+
+      expect(TestService.prototype.doWork.name).toBe("doWork");
+      expect(TestService.prototype.doWork).toHaveLength(2);
+    });
+  });
 });
