@@ -1325,7 +1325,7 @@ async getDevices(page: number, pageSize: number) {
 -- Two queries run in a single transaction:
 SELECT * FROM "building_a"."devices"
 WHERE "isActive" = $1
-ORDER BY "name" ASC
+ORDER BY "name" ASC, "id" ASC
 LIMIT $2 OFFSET $3;
 
 SELECT COUNT(*) AS "result" FROM "building_a"."devices"

@@ -1142,18 +1142,20 @@ const page2 = await em.find(Post, {
 PostgreSQL:
 ```sql
 SELECT * FROM "post"
-ORDER BY "createdAt" DESC
+ORDER BY "createdAt" DESC, "id" DESC
 LIMIT 10 OFFSET 10
 ```
 
 MySQL:
 ```sql
 SELECT * FROM `post`
-ORDER BY `createdAt` DESC
+ORDER BY `createdAt` DESC, `id` DESC
 LIMIT 10, 10
 ```
 
 1페이지는 `skip: 0, take: 10`이고 2페이지는 `skip: 10, take: 10`입니다. 공식은 `skip = (pageNumber - 1) * pageSize`입니다.
+
+ORM은 `orderBy` 뒤에 기본 키를 추가합니다. 그래서 `createdAt`이 같은 행도 페이지 사이에서 순서가 바뀌지 않습니다([정렬 값이 같은 행](./pagination.md#정렬-값이-같은-행)).
 
 `limit` 튜플 `[offset, count]`로도 같은 결과를 얻습니다.
 
@@ -1188,7 +1190,7 @@ console.log(total);        // 235 (total matching rows)
 ```sql
 -- Query 1: fetch the page
 SELECT * FROM "post"
-ORDER BY "createdAt" DESC
+ORDER BY "createdAt" DESC, "id" DESC
 LIMIT 10 OFFSET 0
 
 -- Query 2: count all matching rows (no LIMIT/OFFSET)
@@ -1218,7 +1220,7 @@ const result = await em.findWithPage(Post, {
 
 SELECT * FROM "post"
 WHERE "isPublished" = $1
-ORDER BY "createdAt" DESC
+ORDER BY "createdAt" DESC, "id" DESC
 LIMIT 20 OFFSET 20
 
 SELECT COUNT(*) AS "result" FROM "post"

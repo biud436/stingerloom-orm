@@ -56,7 +56,7 @@ The generated SQL for both methods is identical:
 ```sql
 SELECT "id", "title", "content", "createdAt"
 FROM "post"
-ORDER BY "createdAt" DESC
+ORDER BY "createdAt" DESC, "id" DESC
 LIMIT 10 OFFSET 10
 ```
 
@@ -81,7 +81,7 @@ The ORM executes two queries internally:
 -- Data query
 SELECT "id", "title", "content", "createdAt"
 FROM "post"
-ORDER BY "createdAt" DESC
+ORDER BY "createdAt" DESC, "id" DESC
 LIMIT 10 OFFSET 0
 
 -- Count query
@@ -136,6 +136,22 @@ const result = await em.findWithPage(Post, {
   pageSize: 10,
 });
 ```
+
+### Rows With Equal Values
+
+Each page is a query of its own, so the rows need a fixed order between two pages. `find()` with `skip` or `take`, `findAndCount()`, `findWithPage()` and `paginate()` add the primary key to the end of your `orderBy`, or order by it when you give none. That is the `"id" DESC` in the SQL above. Without it, rows with the same `createdAt` could change places between two pages, and some rows were on no page while others were on two.
+
+[The Batching SQL](#the-batching-sql) says what is added to a `groupBy` or `distinct` read, and what to do for an entity without a primary key.
+
+These reads keep the order you give them:
+
+| Read | Why |
+|------|-----|
+| `find()` with `limit` as a single number | It asks for some rows, not for a page. Use it instead of `take` when any matching rows will do |
+| `find()` with `lock` | MySQL and MariaDB lock every row they sort, so the added key could lock rows the read does not return |
+| A query builder with `limit()` / `offset()` or `take()` / `skip()` | The builder runs the order you write. Use `paginate()`, or add the primary key to `orderBy()` |
+
+An index on `createdAt` still serves the query. On MySQL and MariaDB, an InnoDB index already ends with the primary key. PostgreSQL 13 and later reads the index and sorts only the rows with equal values. When very many rows share a value, put the primary key in the index too: `@Index(["createdAt", "id"])`.
 
 ### When to Use Offset Pagination
 

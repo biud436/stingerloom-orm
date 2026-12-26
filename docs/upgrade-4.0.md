@@ -205,6 +205,16 @@ em.pipe(User, { withDeleted: true });
 
 An entity without `@DeletedAt` reads the same rows as before ([Soft-Deleted Rows](./raw-pipeline.md#soft-deleted-rows)).
 
+### Pages are ordered by the primary key too
+
+`find()` with `skip`, `take` or a `limit` tuple, `findAndCount()`, `findWithPage()` and the query builder's `paginate()` add the primary key to the end of `orderBy`, and order by it when there is none. In 3.x, rows with equal values could change places between two pages, so some rows were on no page and others on two.
+
+- The SQL of these reads changes. Update tests that compare it.
+- Rows with equal values come back in the order of the primary key. Name the order you need in `orderBy`.
+- A `take` without `orderBy` now sorts by the primary key. When any matching rows will do, use `limit` with a single number, which adds nothing.
+
+An index on the ordered column still serves these reads ([Rows With Equal Values](./pagination.md#rows-with-equal-values)).
+
 ### Smaller differences
 
 - `explain()` plans the statement `find()` runs, joins and inheritance included, instead of a statement of its own.

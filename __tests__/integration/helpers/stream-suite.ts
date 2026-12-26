@@ -23,6 +23,7 @@ import {
   DiscriminatorValue,
   Entity,
   Inheritance,
+  LockMode,
   ManyToOne,
   OneToMany,
   PrimaryColumn,
@@ -303,6 +304,26 @@ export function defineStreamSuite(label: string, options: Partial<DatabaseClient
         expect(sortedIds(paged)).toEqual(sortedIds(await em.find(model.Author)));
         expect(paged.flatMap((a) => a.books ?? [])).toHaveLength(await em.count(model.Book));
       }, 60000);
+
+      it("completes the order of a page only", () => {
+        const orderOf = (text: string) => (/ORDER BY (.*?)(?: LIMIT| FOR |$)/s.exec(text)?.[1] ?? "").replace(/["`]/g, "").trim();
+        const find = (entity: any, option: object): string =>
+          orderOf((em as any).readExecutor.buildFindStatement(entity, option).sql);
+        expect(find(model.Author, { orderBy: { grp: "DESC" }, skip: 20, take: 20 })).toBe("grp DESC, id DESC");
+        expect(find(model.Author, { take: 20 })).toBe("id ASC");
+        expect(find(model.Author, { ...byGroup, limit: [0, 20] })).toBe("grp ASC, id ASC");
+        expect(find(model.Seat, { orderBy: { num: "ASC" }, skip: 20 })).toBe("num ASC, hall ASC");
+        expect(find(model.Author, { ...byGroup, limit: 20 })).toBe("grp ASC");
+        expect(find(model.Author, byGroup)).toBe("grp ASC");
+
+        const builder = em.createQueryBuilder(model.Author, "a").orderBy({ grp: "ASC" });
+        expect(orderOf(builder.limit(20).offset(20).getSql().text)).toBe("a.grp ASC");
+        expect(orderOf((builder as any).pageOf(2, 20).getSql().text)).toBe("a.grp ASC, a.id ASC");
+        if (options.type === "sqlite") return;
+        const lock = LockMode.PESSIMISTIC_WRITE;
+        expect(find(model.Author, { ...byGroup, take: 20, lock })).toBe("grp ASC");
+        expect(orderOf((builder.forUpdate() as any).pageOf(2, 20).getSql().text)).toBe("a.grp ASC");
+      });
 
       it("without an order, while the rows of each page are updated", async () => {
         const paged = await pages(async (page) => {

@@ -1142,18 +1142,20 @@ const page2 = await em.find(Post, {
 PostgreSQL:
 ```sql
 SELECT * FROM "post"
-ORDER BY "createdAt" DESC
+ORDER BY "createdAt" DESC, "id" DESC
 LIMIT 10 OFFSET 10
 ```
 
 MySQL:
 ```sql
 SELECT * FROM `post`
-ORDER BY `createdAt` DESC
+ORDER BY `createdAt` DESC, `id` DESC
 LIMIT 10, 10
 ```
 
 For page 1, `skip: 0, take: 10`. For page 2, `skip: 10, take: 10`. The formula is `skip = (pageNumber - 1) * pageSize`.
+
+The ORM adds the primary key to `orderBy`, so rows with the same `createdAt` keep their places between pages ([Rows With Equal Values](./pagination.md#rows-with-equal-values)).
 
 Alternatively, the `limit` tuple `[offset, count]` does the same thing:
 
@@ -1188,7 +1190,7 @@ Internally, this runs **two queries** in the same transaction:
 ```sql
 -- Query 1: fetch the page
 SELECT * FROM "post"
-ORDER BY "createdAt" DESC
+ORDER BY "createdAt" DESC, "id" DESC
 LIMIT 10 OFFSET 0
 
 -- Query 2: count all matching rows (no LIMIT/OFFSET)
@@ -1218,7 +1220,7 @@ Internally, this converts your `page` and `pageSize` into `skip` and `take`, the
 
 SELECT * FROM "post"
 WHERE "isPublished" = $1
-ORDER BY "createdAt" DESC
+ORDER BY "createdAt" DESC, "id" DESC
 LIMIT 20 OFFSET 20
 
 SELECT COUNT(*) AS "result" FROM "post"

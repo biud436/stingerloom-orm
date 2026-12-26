@@ -311,12 +311,12 @@ const recent = await em.find(Post, {
 ```sql
 -- PostgreSQL
 SELECT "id", "title", "createdAt" FROM "post"
-ORDER BY "createdAt" DESC
+ORDER BY "createdAt" DESC, "id" DESC
 LIMIT 10
 
 -- MySQL
 SELECT `id`, `title`, `createdAt` FROM `post`
-ORDER BY `createdAt` DESC
+ORDER BY `createdAt` DESC, `id` DESC
 LIMIT 10
 ```
 

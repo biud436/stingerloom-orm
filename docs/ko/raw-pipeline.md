@@ -259,12 +259,12 @@ await em.transaction(async () => {
 
 ### LIMIT/OFFSET (기본값)
 
-기본 전략은 각 배치 쿼리에 `LIMIT N OFFSET M`을 붙입니다.
+기본 전략은 각 배치 쿼리에 `LIMIT N OFFSET M`을 붙입니다. 그리고 지정한 `orderBy` 뒤에 기본 키를 추가합니다. `orderBy`가 없으면 기본 키로 정렬합니다. 그래서 정렬 값이 같은 행도 배치 사이에서 순서가 바뀌지 않습니다.
 
 ```
-Batch 1:  SELECT * FROM "user" WHERE ... LIMIT 5000 OFFSET 0
-Batch 2:  SELECT * FROM "user" WHERE ... LIMIT 5000 OFFSET 5000
-Batch 3:  SELECT * FROM "user" WHERE ... LIMIT 5000 OFFSET 10000
+Batch 1:  SELECT * FROM "user" WHERE ... ORDER BY "id" ASC LIMIT 5000 OFFSET 0
+Batch 2:  SELECT * FROM "user" WHERE ... ORDER BY "id" ASC LIMIT 5000 OFFSET 5000
+Batch 3:  SELECT * FROM "user" WHERE ... ORDER BY "id" ASC LIMIT 5000 OFFSET 10000
 ...
 ```
 

@@ -56,7 +56,7 @@ const page2Alt = await em.find(Post, {
 ```sql
 SELECT "id", "title", "content", "createdAt"
 FROM "post"
-ORDER BY "createdAt" DESC
+ORDER BY "createdAt" DESC, "id" DESC
 LIMIT 10 OFFSET 10
 ```
 
@@ -81,7 +81,7 @@ ORM은 내부에서 쿼리 두 개를 실행합니다.
 -- Data query
 SELECT "id", "title", "content", "createdAt"
 FROM "post"
-ORDER BY "createdAt" DESC
+ORDER BY "createdAt" DESC, "id" DESC
 LIMIT 10 OFFSET 0
 
 -- Count query
@@ -135,6 +135,22 @@ const result = await em.findWithPage(Post, {
   pageSize: 10,
 });
 ```
+
+### 정렬 값이 같은 행
+
+페이지마다 별도의 쿼리를 실행하므로 페이지 사이에 행의 순서가 바뀌지 않아야 합니다. 그래서 `skip`이나 `take`를 지정한 `find()`와 `findAndCount()`, `findWithPage()`, `paginate()`는 지정한 `orderBy` 뒤에 기본 키를 추가합니다. `orderBy`가 없으면 기본 키로 정렬합니다. 위 SQL의 `"id" DESC`가 추가한 기본 키입니다. 기본 키를 추가하지 않으면 `createdAt`이 같은 행의 순서가 페이지마다 달라질 수 있습니다. 그러면 어떤 행은 어느 페이지에도 나오지 않고 어떤 행은 두 페이지에 나옵니다.
+
+`groupBy`나 `distinct`를 쓴 조회에 추가하는 컬럼과 기본 키가 없는 엔티티를 정렬하는 방법은 [배치 SQL](#배치-sql)에 있습니다.
+
+다음 조회는 지정한 순서를 그대로 사용합니다.
+
+| 조회 | 이유 |
+|------|------|
+| `limit`에 숫자 하나를 지정한 `find()` | 페이지가 아니라 행 몇 개를 요청하는 조회입니다. 조건에 맞는 아무 행이나 필요하면 `take` 대신 사용하세요. |
+| `lock`을 지정한 `find()` | MySQL과 MariaDB는 정렬하는 행을 모두 잠급니다. 그래서 기본 키를 추가하면 반환하지 않는 행까지 잠글 수 있습니다. |
+| `limit()`/`offset()`이나 `take()`/`skip()`을 쓴 쿼리 빌더 | 빌더는 작성한 순서대로 실행합니다. `paginate()`를 쓰거나 `orderBy()`에 기본 키를 추가하세요. |
+
+`createdAt`의 인덱스는 이 쿼리에도 그대로 쓰입니다. MySQL과 MariaDB의 InnoDB 인덱스에는 기본 키가 이미 끝에 들어 있습니다. PostgreSQL 13 이상은 인덱스를 읽고 값이 같은 행만 정렬합니다. 값이 같은 행이 아주 많으면 `@Index(["createdAt", "id"])`처럼 인덱스에도 기본 키를 추가하세요.
 
 ### 오프셋 페이지네이션을 쓰면 좋은 경우
 
