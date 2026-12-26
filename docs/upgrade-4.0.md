@@ -162,6 +162,31 @@ The schema diff compared only the type name, so values added to, removed from or
 
 A child table's foreign key covers every column of the key, not only the first. On PostgreSQL and MariaDB, earlier versions stored child rows under a wrong key. Repair them before the first boot; see [Composite keys when upgrading](./inheritance-tpt.md#_2-entity-definition).
 
+### A join column that a `JOINED` root and its subclass both declare
+
+This concerns a relation of the root whose join column only a subclass declares as a `@Column`: `owner` on `Animal`, and `@Column({ name: "owner_id" }) ownerId` on `Dog`. Earlier versions created `owner_id` in both tables. `save()` stored `ownerId` in the table of `Dog`, while `find()` read it from the table of `Animal`. Now only the table of `Animal` has the column, and every read and write uses it.
+
+Copy the keys that only the subclass's table holds. The statement runs on all three databases:
+
+```sql
+UPDATE animal
+SET owner_id = (SELECT dog.owner_id FROM dog WHERE dog.id = animal.id)
+WHERE owner_id IS NULL
+  AND id IN (SELECT id FROM dog WHERE owner_id IS NOT NULL);
+```
+
+Where both tables hold a key and the two differ, decide which one is right:
+
+```sql
+SELECT animal.id, animal.owner_id, dog.owner_id AS dog_owner_id
+FROM animal JOIN dog ON dog.id = animal.id
+WHERE animal.owner_id <> dog.owner_id;
+```
+
+Then drop `owner_id` from the table of `Dog`. `synchronize` leaves the column in place in every mode. If the column is `NOT NULL`, saving a `Dog` fails until it is dropped. `migrate:generate` writes the `DROP COLUMN`, so copy the keys before you run that migration.
+
+An `@Index()` on `ownerId` is now created on the table of `Animal`. `@UniqueIndex` and `@Index([...])` on `Dog` can no longer name `ownerId`; declare them on `Animal`.
+
 ## Things that now throw
 
 Each of these was previously a silent wrong answer, or a failure far from its cause.

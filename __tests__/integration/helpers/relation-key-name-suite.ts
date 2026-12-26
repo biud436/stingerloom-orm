@@ -279,7 +279,7 @@ function define() {
     club!: any;
   }
 
-  /** The root holds the join column for its relation; each subclass declares it as a column of its own table too. */
+  /** The root's table holds the join column; each subclass declares a property for it. */
   @Entity({ name: "rk_pet" })
   @Inheritance({ strategy: "JOINED" })
   class Pet {
@@ -575,13 +575,14 @@ export function defineRelationKeyNameSuite(label: string, options: () => Record<
       expect(await read(1)).toMatchObject({ [key]: 8 });
       expect(await read(2)).toMatchObject({ [key]: null });
 
-      // A read through the root takes the subclass's column, which this row
-      // never had: saving what it gave leaves the key alone, with the
-      // relation that was loaded from it too.
+      // Only the root's table has the column, so a read through the root
+      // gives the same key and relation, and saving them changes nothing.
+      const { table } = { Pup: { table: "rk_pup" }, Kit: { table: "rk_kit" }, Cub: { table: "rk_cub" } }[entity];
+      expect(Object.keys((await em.query(`SELECT * FROM ${table}`))[0])).toEqual(["id"]);
       await em.save(e.Pet, await em.findOne(e.Pet, { where: { id: 3 } }));
       expect(await read(3)).toMatchObject({ [key]: 7 });
       const page = await em.findWithCursor(e.Pet, { where: { id: 3 }, relations: ["club"], take: 1 });
-      expect(page.data).toMatchObject([{ id: 3, club: null }]);
+      expect(page.data).toMatchObject([{ id: 3, [key]: 7, club: { id: 7 } }]);
       await em.save(e.Pet, page.data[0]);
       expect(await read(3)).toMatchObject({ [key]: 7 });
     }, 60000);

@@ -181,6 +181,31 @@ price!: number;
 
 자식 테이블의 외래 키는 이제 복합 기본 키의 첫 번째 컬럼뿐 아니라 모든 컬럼을 참조합니다. PostgreSQL과 MariaDB에서는 이전 버전이 자식 행을 잘못된 키로 저장했습니다. 이런 행은 새 버전을 처음 실행하기 전에 고쳐야 합니다. 방법은 [업그레이드 시 복합 기본 키](./inheritance-tpt.md#_2-엔티티-정의)에 있습니다.
 
+### `JOINED` 루트와 서브클래스에 모두 있는 조인 컬럼
+
+루트가 선언한 관계의 조인 컬럼을 서브클래스만 `@Column`으로 선언한 경우입니다. 예를 들어 `Animal`에 관계 `owner`가 있고 `Dog`에 `@Column({ name: "owner_id" }) ownerId`가 있는 계층입니다. 이전 버전은 두 테이블에 모두 `owner_id`를 만들었습니다. `save()`는 `ownerId`를 `Dog`의 테이블에 저장했지만 `find()`는 `Animal`의 테이블에서 값을 읽었습니다. 이제 `owner_id`는 `Animal`의 테이블에만 있습니다. 모든 조회와 쓰기가 이 컬럼을 사용합니다.
+
+먼저 서브클래스 테이블에만 있는 키를 루트 테이블로 복사하세요. 아래 SQL 문은 세 데이터베이스에서 모두 실행됩니다.
+
+```sql
+UPDATE animal
+SET owner_id = (SELECT dog.owner_id FROM dog WHERE dog.id = animal.id)
+WHERE owner_id IS NULL
+  AND id IN (SELECT id FROM dog WHERE owner_id IS NOT NULL);
+```
+
+두 테이블에 모두 키가 있지만 값이 다른 행도 있을 수 있습니다. 아래 SQL 문으로 이런 행을 찾아 어느 값이 맞는지 확인하세요.
+
+```sql
+SELECT animal.id, animal.owner_id, dog.owner_id AS dog_owner_id
+FROM animal JOIN dog ON dog.id = animal.id
+WHERE animal.owner_id <> dog.owner_id;
+```
+
+그다음 `Dog`의 테이블에서 `owner_id`를 삭제하세요. `synchronize`는 어떤 모드에서도 이 컬럼을 삭제하지 않습니다. 컬럼이 `NOT NULL`이면 삭제할 때까지 `Dog`를 저장할 수 없습니다. `migrate:generate`는 마이그레이션에 `DROP COLUMN`을 씁니다. 그래서 이 마이그레이션을 실행하기 전에 키를 복사해야 합니다.
+
+`ownerId`에 지정한 `@Index()`는 이제 `Animal`의 테이블에 생성됩니다. `Dog`에 선언한 `@UniqueIndex`와 `@Index([...])`에는 `ownerId`를 더 이상 쓸 수 없습니다. 이런 인덱스는 `Animal`에 선언하세요.
+
 ## 새로 에러를 던지는 경우
 
 아래는 모두 경고 없이 틀린 결과를 냈거나 원인과 먼 곳에서 실패하던 경우입니다.

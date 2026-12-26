@@ -4,18 +4,17 @@ import { Conditions } from "../Conditions";
 import { singleTableRowShape } from "../SingleTableRows";
 import type { InheritanceResolver } from "../InheritanceResolver";
 import type { RelationMetadataResolver } from "../RelationMetadataResolver";
-import {
-  collectTableComputedColumns,
-  declaredComputedColumns,
-} from "../generators/entityColumns";
+import { collectTableComputedColumns } from "../generators/entityColumns";
 import {
   buildTpcUnionSource,
   hierarchyRowColumns,
   pruneTpcSiblingColumns,
 } from "../TpcUnionSource";
 import {
+  joinedChildJoinColumns,
   joinedKeyCondition,
   joinedRootColumnQualifier,
+  joinedRootColumns,
   joinedSubclassColumns,
 } from "../JoinedChildSource";
 import { emInternals, internalState } from "./SelectQueryBuilderCore";
@@ -126,38 +125,26 @@ export abstract class SelectQueryBuilderInheritance<T> extends SelectQueryBuilde
           .filter((c: any) => c.options?.primary)
           .map((c: any) => c.name),
       );
-      const rootColNames = new Set(
-        rootMeta.columns.map((c: any) => c.name),
-      );
-      // The root's generated columns live on the root's table, next to the
-      // columns their expressions read; the child's own on the child's.
-      const rootComputed = declaredComputedColumns(root).map((c) => c.name);
-      const parentOnlyColumns = new Set<string>(rootComputed);
-      for (const colName of rootColNames) {
-        if (!pkColNames.has(colName)) {
-          parentOnlyColumns.add(colName);
-        }
-      }
+      const parentOnlyColumns = joinedRootColumns(resolver, root);
 
       this.tptParentInfo = { alias: parentAlias, tableName: rootTableName, parentOnlyColumns };
 
       // Build explicit SELECT column list: child own columns + parent columns
       const selectCols: string[] = [];
       for (const col of metadata.columns) {
-        const isRootOnly = rootColNames.has(col.name) && !pkColNames.has(col.name);
-        if (!isRootOnly) {
+        if (!parentOnlyColumns.has(col.name)) {
           selectCols.push(`${this.em.wrap(this.alias)}.${this.em.wrap(col.name)}`);
         }
       }
       for (const computed of collectTableComputedColumns(this.entity)) {
         selectCols.push(`${this.em.wrap(this.alias)}.${this.em.wrap(computed.name)}`);
       }
-      for (const col of rootMeta.columns) {
-        if (!pkColNames.has(col.name)) {
-          selectCols.push(`${this.em.wrap(parentAlias)}.${this.em.wrap(col.name)}`);
-        }
+      // The join columns that no @Column declares, as find() reads them.
+      const declared = new Set(metadata.columns.map((c: any) => c.name));
+      for (const name of joinedChildJoinColumns(resolver, this.entity, root)) {
+        if (!declared.has(name)) selectCols.push(`${this.em.wrap(this.alias)}.${this.em.wrap(name)}`);
       }
-      for (const name of rootComputed) {
+      for (const name of parentOnlyColumns) {
         selectCols.push(`${this.em.wrap(parentAlias)}.${this.em.wrap(name)}`);
       }
       this.tptSelectColumns = selectCols;

@@ -494,6 +494,28 @@ const cards = await em.find(CreditCardPayment, {
 });
 ```
 
+루트가 선언한 관계의 조인 컬럼을 자식이 `@Column`으로 선언할 수도 있습니다. 그러면 자식에 외래 키 값을 담는 속성이 생깁니다. 컬럼은 루트 테이블에만 있고 자식 테이블에는 생기지 않습니다.
+
+```typescript
+@Entity()
+@Inheritance({ strategy: "JOINED" })
+export class Animal {
+  @PrimaryGeneratedColumn()
+  id!: number;
+
+  @ManyToOne(() => Owner, (owner) => owner.animals)
+  @RelationColumn({ name: "owner_id" })
+  owner!: Owner;
+}
+
+@Entity()
+@DiscriminatorValue("dog")
+export class Dog extends Animal {
+  @Column({ type: "int", name: "owner_id", nullable: true })
+  ownerId!: number | null; // animal.owner_id
+}
+```
+
 ### 자식을 대상으로 하는 관계
 
 다른 엔티티의 관계가 자식을 가리키는 경우도 있습니다. `CreditCardPayment` 타입의 `Refund.payment`, `Bank.cards`, 카드 결제의 ManyToMany가 그 예입니다. 자식의 행은 자기 테이블과 루트 테이블에 나뉘어 있습니다. 그래서 관계를 읽는 모든 경로가 `find(CreditCardPayment)`처럼 자식 테이블을 루트 테이블과 조인해서 읽습니다. 해당하는 경로는 다음과 같습니다.
