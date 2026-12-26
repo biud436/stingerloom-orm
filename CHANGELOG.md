@@ -133,7 +133,11 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
 - **A JOINED child entity no longer takes its parent's indexes.** A child of `@Inheritance({ strategy: "JOINED" })` read the parent's `@Index`, `@UniqueIndex` and `@FullTextIndex` declarations as its own. `synchronize` tried to create them on the child's table, which does not hold the parent's columns, and logged "Could not create index" for each; a generated migration that created the child table failed on the same statements. Each index now goes on the table that holds its columns only.
 - **`@JsonIndex` on a subclass no longer adds the index to its parent.** The decorator appended to the list it read, which for a subclass is the parent's list, so the parent and every sibling subclass declared the index too.
 - **`save()` returns the row it stored for the root of a `TABLE_PER_CLASS` hierarchy.** Without `RETURNING`, or with an eager relation, the row is read back by its key, and that read spans the tables of the subclasses, which have keys of their own. It could return a subclass row with the same key.
-- **A write buffer with `orphanRemoval` deletes a removed subclass row of a `TABLE_PER_CLASS` hierarchy from its own table only.** It deleted the rows of every class in the hierarchy that had the same key, among them children still in the collection.
+- **A write buffer tells the rows of a `TABLE_PER_CLASS` hierarchy apart by class.** Each class has a table and keys of its own, but for an object of the root the buffer looked at every table:
+  - `remove()` and `orphanRemoval` deleted the rows of every class with that key, among them children still in the collection.
+  - A new row of the root whose key a subclass row already had was announced as an update and counted as one. Through a `@ManyToMany` collection it was not inserted at all.
+  - `getReference()` and `refresh()` took a subclass row with the key when the root had none. A reference to a key that only a subclass row has is now refused like one to a missing row.
+- **A write buffer that deletes or bulk-updates through the root of an `@Inheritance` hierarchy keeps its subclass objects in step.** After `buffer.delete(Animal, { id: 1 })`, a loaded `Dog` stayed in the identity map and `findOne()` still returned it. After `buffer.updateMany(Animal, …)` it kept its old values. This applied to all three strategies.
 - **`save()` refuses a `JOINED` child whose key belongs to a row of another class.** It updated the root table, left the columns of the child out and returned `null`.
 
 ### Internal

@@ -581,7 +581,7 @@ export class FlushExecutor {
     }
     const synced: TrackedEntry[] = [];
     for (const tracked of trackedEntries.values()) {
-      if (tracked.entity !== entry.entity) continue;
+      if (!this.idMap.coveredBy(entry.entity, tracked)) continue;
       if (!this.idMap.matchesWhere(tracked.instance, entry.where, tracked.entity)) continue;
       for (const [col, val] of Object.entries(entry.set)) {
         tracked.instance[col] = val;
@@ -614,13 +614,13 @@ export class FlushExecutor {
     ].filter((col): col is string => col !== null);
     if (managed.length === 0) return managed;
     for (const tracked of synced) {
-      const row = await txEm.findOne(entityClass, {
+      const row = await this.idMap.ownRow(txEm, tracked.entity, {
         where: this.idMap.buildPkWhere(tracked.instance, tracked.pkColumns) as any,
         withDeleted: true,
       });
       if (!row) continue;
       for (const col of managed) {
-        tracked.instance[col] = (row as EntityInstance)[col];
+        tracked.instance[col] = row[col];
       }
     }
     return managed;
@@ -652,11 +652,15 @@ export class FlushExecutor {
    * Shared by the bulk-DELETE path and the regular queued-DELETE path
    * (`buf.delete(entity, criteria)` and cascade deletes) so both keep the
    * first-level cache consistent with the database.
+   *
+   * `ownRow` says that the DELETE removed the row of one instance of
+   * `entity`, and no row of a subclass.
    */
   evictTrackedMatching(
     entity: ClazzType<any>,
     where: ColumnValueMap,
     trackedEntries: Map<EntityInstance, TrackedEntry>,
+    ownRow = false,
   ): void {
     if (!this.idMap.isPureEqualityWhere(where)) {
       this.detachAllTrackedOfEntity(entity, trackedEntries);
@@ -664,7 +668,7 @@ export class FlushExecutor {
     }
     const toEvict: EntityInstance[] = [];
     for (const tracked of trackedEntries.values()) {
-      if (tracked.entity !== entity) continue;
+      if (ownRow ? tracked.entity !== entity : !this.idMap.coveredBy(entity, tracked)) continue;
       if (!this.idMap.matchesWhere(tracked.instance, where, tracked.entity)) continue;
       toEvict.push(tracked.instance);
     }
@@ -709,8 +713,11 @@ export class FlushExecutor {
           );
         }
         for (const entry of chunk) {
-          const exists = left.some((row) =>
-            pkColumns.every((pk) => sameKeyValue(row[pk], entry.instance[pk])),
+          const keySpace = this.idMap.keySpaceOf(entity, entry.instance);
+          const exists = left.some(
+            (row) =>
+              this.idMap.keySpaceOf(entity, row) === keySpace &&
+              pkColumns.every((pk) => sameKeyValue(row[pk], entry.instance[pk])),
           );
           if (!exists) this.idMap.detachTracked(entry.instance, trackedEntries);
         }
@@ -729,7 +736,7 @@ export class FlushExecutor {
   ): void {
     const toDetach: EntityInstance[] = [];
     for (const tracked of trackedEntries.values()) {
-      if (tracked.entity === entity) toDetach.push(tracked.instance);
+      if (this.idMap.coveredBy(entity, tracked)) toDetach.push(tracked.instance);
     }
     for (const instance of toDetach) {
       this.idMap.detachTracked(instance, trackedEntries);

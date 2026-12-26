@@ -3,7 +3,7 @@ import { ClazzType } from "../../../utils";
 import { Logger } from "../../../utils/Logger";
 import { FindOption } from "../../../dialects/FindOption";
 import { PluginContext } from "../PluginContext";
-import { TrackedEntry, InsertEntry, DeleteEntry, PersistEntry } from "./BufferEntry";
+import { TrackedEntry, InsertEntry, DeleteEntry, PersistEntry, QueuedDelete } from "./BufferEntry";
 import {
   BufferPreviewEntry, BufferFlushResult, BufferPluginOptions, BufferChangeset,
   ChangeTrackingPolicy, FlushMode,
@@ -40,6 +40,7 @@ import { ambientSessionFor } from "../../../decorators/Transactional";
 import { renderCriteria } from "../../entity-manager/CompositeKey";
 import { runInternalQuery } from "../../entity-manager/internal-query";
 import { rowClassOf } from "../../rowClass";
+import { onOwnTable } from "../../entity-manager/own-table";
 import { savepointRollbackFailure } from "../../../dialects/rollbackFailure";
 import type { EntityManager } from "../../EntityManager";
 
@@ -105,7 +106,7 @@ export class WriteBuffer {
   // before or after remove() are still written.
   private removedEntries = new WeakMap<object, TrackedEntry>();
   private readonly insertQueue: InsertEntry[] = [];
-  private readonly deleteQueue: DeleteEntry[] = [];
+  private readonly deleteQueue: QueuedDelete[] = [];
   private readonly persistQueue: PersistEntry[] = [];
   private readonly bulkUpdateQueue: BulkUpdateEntry[] = [];
   private readonly bulkDeleteQueue: BulkDeleteEntry[] = [];
@@ -458,7 +459,7 @@ export class WriteBuffer {
     const hydrateStub = async (): Promise<void> => {
       if (!this.referenceStubs.has(instance)) return; // already hydrated
       const where = this.idMap.buildPkWhere(instance, pkColumns);
-      const loaded = await this.ctx.em.findOne(entityClass, { where: where as any });
+      const loaded = await this.idMap.ownRow(this.ctx.em, entityClass, { where: where as any });
       if (!loaded) {
         throw new EntityNotFoundError(
           entityClass.name,
@@ -683,7 +684,7 @@ export class WriteBuffer {
       this.untrack(instance);
     }
 
-    this.deleteQueue.push({ entity: entityClass, criteria });
+    this.deleteQueue.push({ entity: entityClass, criteria, ownRow: true });
     this.idMap.stateMap.set(instance, EntityState.REMOVED);
     if (this.options.logging) this.log("remove (queued DELETE)", { entity: entityClass.name, criteria });
     return this;
@@ -967,7 +968,7 @@ export class WriteBuffer {
 
     const where: Record<string, any> = {};
     for (const pk of entry.pkColumns) where[pk] = instance[pk];
-    const fresh = await this.ctx.em.findOne(entry.entity, { where: where as any });
+    const fresh = await this.idMap.ownRow(this.ctx.em, entry.entity, { where: where as any });
     if (!fresh) {
       throw new EntityNotFoundError(
         entry.entity.name,
@@ -1179,7 +1180,7 @@ export class WriteBuffer {
               if (v !== undefined && v !== null) criteria[pk] = v;
             }
             if (Object.keys(criteria).length === 0) continue;
-            const reparentedPks = reparented.pks.get(this.cascade.keySpaceOf(colSnap.relatedEntity, child));
+            const reparentedPks = reparented.pks.get(this.idMap.keySpaceOf(colSnap.relatedEntity, child).name);
             if (
               reparentedPks &&
               childInfo.pkColumns.length === 1 &&
@@ -1265,7 +1266,7 @@ export class WriteBuffer {
       if (childPks.length !== 1) return;
       const pk = child[childPks[0]];
       if (pk == null) return;
-      const keySpace = this.cascade.keySpaceOf(relatedEntity, child);
+      const keySpace = this.idMap.keySpaceOf(relatedEntity, child).name;
       let set = reparented.pks.get(keySpace);
       if (!set) { set = new Set(); reparented.pks.set(keySpace, set); }
       set.add(pk);
@@ -1441,7 +1442,7 @@ export class WriteBuffer {
           );
           if (!stubDiff) continue;
           const where = this.idMap.buildPkWhere(entry.instance, entry.pkColumns);
-          const loaded = await txEm.findOne(entry.entity, { where: where as any });
+          const loaded = await this.idMap.ownRow(txEm, entry.entity, { where: where as any });
           if (!loaded) {
             throw new EntityNotFoundError(
               entry.entity.name,
@@ -1562,7 +1563,7 @@ export class WriteBuffer {
               txEm, entry, diff, visited, result, reparented,
               (entity, criteria) => {
                 deleted.push([entity, false]);
-                this.flushExec.evictTrackedMatching(entity, criteria, this.trackedEntries);
+                this.flushExec.evictTrackedMatching(entity, criteria, this.trackedEntries, true);
               },
             );
           } else if (colSnap.relationType === "oneToOne") {
@@ -1595,17 +1596,18 @@ export class WriteBuffer {
         }
 
         // 6. Deletes (reverse topological order — children first)
-        const sortedDeletes = sortByIndex([...deletesCopy, ...cascadeDeletes], indexMap, true);
+        const sortedDeletes: QueuedDelete[] = sortByIndex([...deletesCopy, ...cascadeDeletes], indexMap, true);
         for (const del of sortedDeletes) {
           if (this.options.logging) this.log("flush: DELETE", { entity: del.entity.name, criteria: del.criteria });
           await this.flushExec.emitFlushEvent("preDelete", del.entity, undefined, undefined, del.criteria);
-          await txEm.delete(del.entity, del.criteria);
+          const run = () => txEm.delete(del.entity, del.criteria);
+          await (del.ownRow ? onOwnTable(del.entity, run) : run());
           result.deletes++;
           deleted.push([del.entity, this.options.cascade.remove]);
           // Keep the first-level cache honest: a criteria delete (or cascade
           // delete) must not leave a matching tracked instance behind, or a
           // later PK findOne would return the just-deleted row from cache.
-          this.flushExec.evictTrackedMatching(del.entity, del.criteria, this.trackedEntries);
+          this.flushExec.evictTrackedMatching(del.entity, del.criteria, this.trackedEntries, del.ownRow);
           await this.flushExec.emitFlushEvent("postDelete", del.entity, undefined, undefined, del.criteria);
         }
 

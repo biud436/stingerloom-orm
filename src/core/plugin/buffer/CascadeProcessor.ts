@@ -12,6 +12,7 @@ import { OrmErrorCode } from "../../../errors/OrmErrorCode";
 import { InvalidQueryError } from "../../../errors/InvalidQueryError";
 import { PluginContext } from "../PluginContext";
 import { runAtCallSite } from "../../entity-manager/call-site";
+import { onOwnTable } from "../../entity-manager/own-table";
 import { TrackedEntry, DeleteEntry } from "./BufferEntry";
 import {
   BufferFlushResult,
@@ -82,7 +83,7 @@ export interface CascadeFlushHooks {
 /**
  * Children added to some tracked parent's O2M collection during a flush,
  * indexed by instance identity and by PK (per class whose rows share a key
- * space, see {@link CascadeProcessor.keySpaceOf}). Used to spare
+ * space, see {@link IdentityMapManager.keySpaceOf}). Used to spare
  * reparented children from orphan removal — a child moved from parent A to
  * parent B appears in A.removed AND B.added, and must not be deleted.
  */
@@ -307,11 +308,6 @@ export class CascadeProcessor {
         }
       }
     }
-  }
-
-  /** The name {@link ReparentedChildren.pks} lists the key of `child`, a row of `entity`, under. */
-  keySpaceOf(entity: ClazzType<any>, child: EntityInstance): string {
-    return this.idMap.resolveIdentityKeyClass(rowClassOf(entity, child)).name;
   }
 
   /** The foreign key fields of `ChildEntity` that hold the key of `relation`. */
@@ -998,7 +994,7 @@ export class CascadeProcessor {
         if (Object.keys(criteria).length === 0) continue;
 
         // Same row moved as a fresh instance (reloaded) — match by PK too.
-        const reparentedPks = reparented?.pks.get(this.keySpaceOf(snapshot.relatedEntity, child));
+        const reparentedPks = reparented?.pks.get(this.idMap.keySpaceOf(snapshot.relatedEntity, child).name);
         if (
           reparentedPks &&
           childInfo.pkColumns.length === 1 &&
@@ -1007,11 +1003,8 @@ export class CascadeProcessor {
           continue;
         }
 
-        // In a TABLE_PER_CLASS hierarchy each table has keys of its own: a
-        // delete on the declared class would take the rows of every class
-        // that hold this key.
         const ChildEntity = rowClassOf(snapshot.relatedEntity, child);
-        await txEm.delete(ChildEntity, criteria);
+        await onOwnTable(ChildEntity, () => txEm.delete(ChildEntity, criteria));
         result.deletes++;
         // The orphan's row is gone: a tracked orphan must leave the
         // identity map too, or a PK findOne serves the deleted row.

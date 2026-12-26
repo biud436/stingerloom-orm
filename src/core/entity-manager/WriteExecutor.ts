@@ -86,6 +86,7 @@ import {
   type EntityFields,
 } from "./entity-access";
 import { restoreOnRollback } from "./rollback-restore";
+import { takesOwnTable } from "./own-table";
 import { refuseDowngradedInsertErrors } from "./ignoredInsertErrors";
 import { withRelationJoinColumns } from "../PropertyColumnMap";
 import { renderDefaultValue } from "../../dialects/columnDefault";
@@ -4595,18 +4596,17 @@ export class WriteExecutor {
 
   /**
    * The DELETE of a non-JOINED entity, under query tracking: one statement
-   * per table `resolveWriteTables` names (one, or every concrete table of a
-   * TABLE_PER_CLASS root).
+   * for each of `tables`.
    */
   private async executeDelete<T>(
     entity: ClazzType<T>,
-    metadata: EntityScannerMetadata,
+    tables: string[],
     whereSql: Sql,
     session: TransactionSessionManager,
   ): Promise<number> {
     return this.executePerTable(
       entity,
-      this.resolveWriteTables(entity, metadata),
+      tables,
       (tableName) =>
         sql`DELETE FROM ${raw(this.ctx.wrapTable(tableName))} WHERE ${whereSql}`,
       session,
@@ -4625,6 +4625,9 @@ export class WriteExecutor {
 
     this.ctx.validateCriteriaKeys(metadata, criteria, entity.name);
     this.assertCriteriaHasPredicate(metadata, criteria, "Delete");
+    const tables = takesOwnTable(entity)
+      ? [metadata.name]
+      : this.resolveWriteTables(entity, metadata);
 
     return this.ctx.executeInTransaction(async (session) => {
       await this.emitBeforeDelete(entity, criteria);
@@ -4648,7 +4651,7 @@ export class WriteExecutor {
         joinedAffected ??
         (await this.executeDelete(
           entity,
-          metadata,
+          tables,
           this.buildDeleteWhereSql(entity, metadata, criteria, deleteStrategy),
           session,
         ));

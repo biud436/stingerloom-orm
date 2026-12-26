@@ -16,6 +16,8 @@ import { OrmErrorCode } from "../../../errors/OrmErrorCode";
 import { MetadataContext } from "../../../metadata/MetadataContext";
 import { SchemaQualifiedStrategy, SearchPathStrategy } from "../../TenantQueryStrategy";
 import { InheritanceResolver } from "../../InheritanceResolver";
+import { isTpcPolymorphicRoot } from "../../TpcUnionSource";
+import { rowClassOf } from "../../rowClass";
 import {
   RelationMetadataResolver,
   isCompositeJoin,
@@ -792,7 +794,40 @@ export class IdentityMapManager {
       (pk) => instance[pk] !== undefined && instance[pk] !== null,
     );
     if (!complete) return false;
-    return txEm.exists(entityClass, this.buildPkWhere(instance, pkColumns) as any, true);
+    const where = this.buildPkWhere(instance, pkColumns) as any;
+    if (!isTpcPolymorphicRoot(this.inheritance, entityClass)) {
+      return txEm.exists(entityClass, where, true);
+    }
+    return !!(await this.ownRow(txEm, entityClass, { where, select: pkColumns, withDeleted: true } as any));
+  }
+
+  /**
+   * The row of `entityClass` itself that `option` finds. A read of a
+   * TABLE_PER_CLASS root spans the tables of its subclasses, where another
+   * row can have the same key.
+   */
+  async ownRow(
+    em: EntityManager,
+    entityClass: ClazzType<any>,
+    option: FindOption<any>,
+  ): Promise<EntityInstance | null> {
+    if (!isTpcPolymorphicRoot(this.inheritance, entityClass)) return em.findOne(entityClass, option);
+    const rows = (await em.find(entityClass, option)) as EntityInstance[];
+    return rows.find((row) => rowClassOf(entityClass, row) === entityClass) ?? null;
+  }
+
+  /**
+   * The class whose keys tell `row`, given for `entity`, from other rows: its
+   * own class in a TABLE_PER_CLASS hierarchy, where each class has keys of
+   * its own, else the root of its hierarchy.
+   */
+  keySpaceOf(entity: ClazzType<any>, row: EntityInstance): ClazzType<any> {
+    return this.resolveIdentityKeyClass(rowClassOf(entity, row));
+  }
+
+  /** Whether a write on `entity` by criteria covers the row of `entry`: one of its own or of a subclass. */
+  coveredBy(entity: ClazzType<any>, entry: TrackedEntry): boolean {
+    return entry.entity === entity || rowClassOf(entity, entry.instance) !== entity;
   }
 
   /**
