@@ -268,10 +268,23 @@ export function defineQueryBuilderRelationRowsSuite(label: string, optionsOf: ()
         expect(row.shop).toBeUndefined();
       });
 
+      it("builds the rows of a selectRaw() that writes the prefixed names itself", async () => {
+        const [row] = await em
+          .createQueryBuilder(T.Part, "p")
+          .leftJoinRelationAndSelect("car", "c")
+          .selectRaw([`p.id AS ${em.wrap("p_id")}`, `c.id AS ${em.wrap("c_id")}`])
+          .getMany();
+        expect(row.id).toBe(1);
+        expect(row.car.id).toBe(2);
+      });
+
       it("reads a prepared statement as it was when it was prepared", async () => {
         const query = em.createQueryBuilder(T.Vehicle, "v").leftJoinRelationAndSelect("shop", "s").where("v.wheelNo", 3);
         const prepared = query.prepare();
         query.leftJoinRelationAndSelect("home", "h").select(["id"]);
+        query.validate(() => {
+          throw new Error("set after prepare()");
+        });
         const [row] = await prepared.execute({});
         expect(row).toBeInstanceOf(T.Car);
         expect(row).toMatchObject({ id: 2, wheelNo: 3, doorNo: 2, shop: { floorNo: 2 } });

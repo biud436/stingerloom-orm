@@ -280,10 +280,24 @@ export abstract class SelectQueryBuilderExecution<
     // (e.g. join aliases `user` and `user_profile`).
     const prefixes: Array<{ prefix: string; alias: string | null }> =
       this.joinedSelections.map((s) => ({ prefix: `${s.alias}_`, alias: s.alias }));
-    if (this.rootSelectExpanded) {
+    // Once a select() replaced the list, the root's columns come back under
+    // their own names, and one may start like a join's: `shop_id` next to
+    // the alias `shop`. The caller may also have written the prefixed names.
+    const { selectedJoins } = internalState(this);
+    const rootKeys = this.joinedSelections.every((sel) => selectedJoins.has(sel.alias))
+      ? undefined
+      : new Set(this.rootColumnNames());
+    if (this.rootSelectExpanded || rootKeys) {
       prefixes.push({ prefix: `${this.alias}_`, alias: null });
     }
     prefixes.sort((a, b) => b.prefix.length - a.prefix.length);
+    const isPrefixed = (key: string, prefix: string, alias: string | null): boolean => {
+      if (!key.startsWith(prefix)) return false;
+      if (alias === null) {
+        return this.rootSelectExpanded || (!rootKeys!.has(key) && rootKeys!.has(key.substring(prefix.length)));
+      }
+      return selectedJoins.has(alias) || !rootKeys!.has(key);
+    };
 
     const toEntity = (entity: ClazzType<any>, row: any) =>
       transformer.toEntity(entity, { results: [row], fields: [] } as any);
@@ -304,13 +318,6 @@ export abstract class SelectQueryBuilderExecution<
       const classified = classify(row);
       return toEntity(classified.entityClass, classified.row);
     };
-    // The root's columns come back under their own names once a select()
-    // replaced the list, and one may start like a join's: `shop_id` next to
-    // the alias `shop`.
-    const { selectedJoins } = internalState(this);
-    const rootKeys = this.joinedSelections.every((sel) => selectedJoins.has(sel.alias))
-      ? undefined
-      : new Set(this.rootColumnNames());
     const isAllNull = (row: any) =>
       !row || Object.values(row).every((v) => v === null || v === undefined);
     const pkKeyOf = (pkCols: string[], row: any): string | null => {
@@ -342,8 +349,7 @@ export abstract class SelectQueryBuilderExecution<
         let target: string | null | undefined;
         let stripped = key;
         for (const { prefix, alias } of prefixes) {
-          if (key.startsWith(prefix)) {
-            if (alias !== null && !selectedJoins.has(alias) && rootKeys?.has(key)) continue;
+          if (isPrefixed(key, prefix, alias)) {
             target = alias;
             stripped = key.substring(prefix.length);
             break;
@@ -466,7 +472,7 @@ export abstract class SelectQueryBuilderExecution<
     const deserializePoly = frozen.deserializePolymorphic.bind(frozen);
     const deserializeTPT = frozen.deserializeTPTPolymorphic.bind(frozen);
     const transformJoined = frozen.transformJoinedEntityRows.bind(frozen);
-    const applyVal = this.applyValidation.bind(this);
+    const applyVal = frozen.applyValidation.bind(frozen);
     const shapeRows = frozen.shapeRows.bind(frozen);
 
     const deserialize = (rows: any[]): TResult[] => {
@@ -504,7 +510,8 @@ export abstract class SelectQueryBuilderExecution<
    */
   preparePartial<P extends Record<string, unknown> = Record<string, unknown>>(): CompiledQuery<TResult, P> {
     const built = this.toSql();
-    const applyVal = this.applyValidation.bind(this);
+    const frozen = this.clone() as unknown as this;
+    const applyVal = frozen.applyValidation.bind(frozen);
     return new CompiledQuery<TResult, P>(
       built.strings,
       built.values,
