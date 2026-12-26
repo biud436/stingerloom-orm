@@ -166,7 +166,7 @@ A child table's foreign key covers every column of the key, not only the first. 
 
 This concerns a relation of the root whose join column only a subclass declares as a `@Column`: `owner` on `Animal`, and `@Column({ name: "owner_id" }) ownerId` on `Dog`. Earlier versions created `owner_id` in both tables. `save()` stored `ownerId` in the table of `Dog`, while `find()` read it from the table of `Animal`. Now only the table of `Animal` has the column, and every read and write uses it.
 
-Before the new version saves rows, copy the keys that only the subclass's table holds. The statement runs on all three databases. `dog.owner_id` had no foreign key, so it leaves out the keys of owners that no longer exist:
+Before the new version saves rows, copy the keys that only the subclass's table holds. The statement runs on all three databases. `dog.owner_id` had no foreign key and may hold the key of an owner that no longer exists; the statement leaves those out:
 
 ```sql
 UPDATE animal
@@ -183,13 +183,15 @@ FROM animal JOIN dog ON dog.id = animal.id
 WHERE animal.owner_id <> dog.owner_id;
 ```
 
-A row whose `dog.owner_id` is NULL is not in this list. Either `save()` cleared its `ownerId`, or it was only ever saved through `owner`. The tables do not tell the two apart, and the row keeps the key in `animal`.
+A row with a key in `animal` and NULL in `dog` is not in this list. Either `save()` cleared its `ownerId`, or it was only ever saved through `owner`. The tables do not tell the two apart, and the row keeps the key in `animal`.
 
-Then drop `owner_id` from the table of `Dog`; on SQLite, drop the indexes that use it first. `synchronize` leaves the column in place in every mode and does not log it. If the column is `NOT NULL`, inserting a `Dog` fails until it is dropped. `migrate:generate` writes the `DROP COLUMN`, so copy the keys before you run that migration.
+Then drop `owner_id` from the table of `Dog`. `synchronize` leaves the column in place in every mode and does not log it. If the column is `NOT NULL` without a default, inserting a `Dog` fails until it is dropped. `migrate:generate` writes the `DROP COLUMN` commented out; uncomment it after you have copied the keys.
+
+If `Dog` also declares a relation of its own on `owner_id`, its table has a foreign key on the column. Drop that constraint first. The new version creates no foreign key on the table of `Dog` for such a relation, and no unique index for a `@OneToOne`.
 
 - `type`, `nullable` and `default` of `ownerId` no longer apply to the column. Set its type and whether it takes NULL in the `@RelationColumn` of `owner`.
 - An `@Index()` on `ownerId` is now created on the table of `Animal`.
-- `@UniqueIndex` and `@Index([...])` on `Dog` can no longer use `ownerId`. Declare an index on columns of `Animal` alone on `Animal`. An index cannot cover columns of both tables. Until you drop the old column, its indexes remain but do not cover new rows.
+- `@UniqueIndex` and `@Index([...])` on `Dog` can no longer use `ownerId`. Declare an index on columns of `Animal` alone on `Animal`. An index cannot cover columns of both tables. Until you drop the old column, its unique indexes remain but no longer check new rows.
 
 ## Things that now throw
 

@@ -611,7 +611,9 @@ export class SelectQueryBuilder<
       return;
     }
     if (this.selectColumns === "*") {
-      this.selectColumns = [`${this.em.wrap(this.alias)}.*`, fragment];
+      // A JOINED child's columns are in two tables.
+      const own = this.tptSelectColumns?.map((column) => column.ref) ?? [`${this.em.wrap(this.alias)}.*`];
+      this.selectColumns = [...own, fragment];
     } else {
       (this.selectColumns as string[]).push(fragment);
     }

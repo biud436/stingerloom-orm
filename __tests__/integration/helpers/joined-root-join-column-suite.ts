@@ -309,6 +309,9 @@ export function defineJoinedRootJoinColumnSuite(label: string, options: () => Re
         { name: "d", owner: { name: "ann" } },
       ]);
 
+      const added = await query(e.Dog).addSelect("t.tricks", "x").where("name", "a").getRawMany();
+      expect(added).toMatchObject([{ name: "a", x: 1 }]);
+
       // From the related row, with a condition on a column of either table.
       const names = async (built: any) => (await built.getMany()).map((owner: any) => owner.name);
       expect(await names(query(e.Owner).whereHas("dogs"))).toEqual(["ann"]);
