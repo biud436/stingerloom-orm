@@ -171,15 +171,17 @@ function takesRelatedKey(rel: ForeignKeyRelation, itemFields: EntityFields, prop
 }
 
 /**
- * Whether a row holds `null` for `rel` beside a value under one of
- * `properties`, which declare columns of its key. A bulk write then takes
- * the relation as not given (see {@link takesRelatedKey}), for every column
- * of the key: one that no `@Column` declares would lose its value otherwise,
- * and the key would be stored in part.
+ * Whether a row holds `null` for `rel` beside its whole key, which it has
+ * under `properties` (see {@link WriteExecutor.keyPropertiesOf}). A bulk write
+ * then takes the relation as not given (see {@link takesRelatedKey}), for
+ * every column of the key: one that no `@Column` declares would lose its
+ * value otherwise, and the key would be stored in part. A read leaves the
+ * whole key there; a row with only part of it says to clear the relation.
  */
 function isEmptyBesideKey(rel: ForeignKeyRelation, itemFields: EntityFields, properties: readonly string[]): boolean {
   return (
-    properties.some((property) => itemFields[property] !== undefined && itemFields[property] !== null) &&
+    properties.length > 0 &&
+    properties.every((property) => itemFields[property] !== undefined && itemFields[property] !== null) &&
     statedRelation(itemFields, rel.propertyKey) === null
   );
 }
@@ -227,8 +229,8 @@ interface FkColumnBinding {
   relMeta: ForeignKeyRelation;
   /** Position of `joinColumn` in the relation's key (see {@link fkParts}). */
   part: number;
-  /** The properties that declare columns of the relation's key (see {@link WriteExecutor.declaredKeyProperties}). */
-  declaredKeys?: readonly string[];
+  /** Where a row holds the relation's key (see {@link WriteExecutor.keyPropertiesOf}). */
+  keyProperties?: readonly string[];
   /**
    * Position of the join column among the declared columns when a `@Column`
    * declares it: the relation's key replaces the column's value. Absent for
@@ -245,7 +247,7 @@ interface FkColumnBinding {
    * statement names the column once, and its value comes from whichever
    * relation states one (see {@link WriteExecutor.fkBindingValue}).
    */
-  alsoHeldBy?: Array<Pick<FkColumnBinding, "relMeta" | "part" | "declaredKeys">>;
+  alsoHeldBy?: Array<Pick<FkColumnBinding, "relMeta" | "part" | "keyProperties">>;
 }
 
 /**
@@ -267,7 +269,7 @@ function mergeSharedFkBindings(bindings: FkColumnBinding[]): FkColumnBinding[] {
       (first.alsoHeldBy ??= []).push({
         relMeta: binding.relMeta,
         part: binding.part,
-        declaredKeys: binding.declaredKeys,
+        keyProperties: binding.keyProperties,
       });
       continue;
     }
@@ -2547,7 +2549,7 @@ export class WriteExecutor {
     const fkColumns: FkColumnBinding[] = [];
     const tenantColumnName = this.ctx.resolveTenantColumnName(entity);
     for (const rel of this.resolver.resolveForeignKeyRelations(entity)) {
-      const declaredKeys = this.declaredKeyProperties(rel, insertableColumns, tenantColumnName);
+      const keyProperties = this.keyPropertiesOf(rel, insertableColumns, tenantColumnName);
       for (const { joinColumn, part } of fkParts(rel)) {
         const declaredAt = insertableColumns.findIndex(
           (col) => col.name === joinColumn,
@@ -2557,10 +2559,10 @@ export class WriteExecutor {
             joinColumn === tenantColumnName
               ? (key: unknown) => this.ctx.assertSameTenant(entity, rel.propertyKey, key)
               : undefined;
-          fkColumns.push({ joinColumn, relMeta: rel, part, declaredKeys, declaredAt, assertTenant });
+          fkColumns.push({ joinColumn, relMeta: rel, part, keyProperties, declaredAt, assertTenant });
           continue;
         }
-        fkColumns.push({ joinColumn, relMeta: rel, part, declaredKeys });
+        fkColumns.push({ joinColumn, relMeta: rel, part, keyProperties });
       }
     }
     const merged = mergeSharedFkBindings(fkColumns);
@@ -2571,20 +2573,22 @@ export class WriteExecutor {
   }
 
   /**
-   * The properties under which `columns` declare the columns of `rel`'s key.
-   * A shared column and the tenant column are left out: they hold a value
-   * whether or not the row has a related row.
+   * The properties under which a row holds the columns of `rel`'s key: the
+   * one that declares the column in `columns`, or the column's own name.
+   * Empty when `columns` declare none of them. A shared column and the tenant
+   * column are left out: they hold a value whether or not the row has a
+   * related row.
    */
-  private declaredKeyProperties(
+  private keyPropertiesOf(
     rel: ForeignKeyRelation,
     columns: readonly ColumnMetadata[],
     tenantColumnName: string | null,
   ): string[] {
-    return fkParts(rel).flatMap(({ joinColumn }) => {
-      if (joinColumn === tenantColumnName || rel.sharedColumns?.has(joinColumn)) return [];
-      const column = columns.find((col) => col.name === joinColumn);
-      return column ? [this.ctx.propKey(column)] : [];
-    });
+    const own = fkParts(rel)
+      .filter(({ joinColumn }) => joinColumn !== tenantColumnName && !rel.sharedColumns?.has(joinColumn))
+      .map(({ joinColumn }) => ({ joinColumn, column: columns.find((col) => col.name === joinColumn) }));
+    if (!own.some(({ column }) => column)) return [];
+    return own.map(({ joinColumn, column }) => (column ? this.ctx.propKey(column) : joinColumn));
   }
 
   /**
@@ -2775,12 +2779,15 @@ export class WriteExecutor {
    * so each one's check of a shared column runs.
    */
   private fkBindingValue(fk: FkColumnBinding, itemFields: EntityFields): unknown {
-    const values = [fk, ...(fk.alsoHeldBy ?? [])].map(({ relMeta, part, declaredKeys = [] }) =>
-      isEmptyBesideKey(relMeta, itemFields, declaredKeys)
+    const values = [fk, ...(fk.alsoHeldBy ?? [])].map(({ relMeta, part, keyProperties = [] }) => ({
+      related: (statedRelation(itemFields, relMeta.propertyKey) ?? null) !== null,
+      value: isEmptyBesideKey(relMeta, itemFields, keyProperties)
         ? this.shadowFkValue(relMeta, itemFields, part)
         : this.resolveFkValue(relMeta, itemFields, part),
-    );
-    return values.find((value) => value !== undefined);
+    }));
+    // A related row goes before the key another relation left on the row.
+    const given = values.filter(({ value }) => value !== undefined);
+    return (given.find(({ related }) => related) ?? given[0])?.value;
   }
 
   /** The value an item states for a relation's key under its {@link shadowField}. */
@@ -2843,7 +2850,7 @@ export class WriteExecutor {
       }
       const property = this.ctx.propKey(insertableColumns[fk.declaredAt]);
       if (!takesRelatedKey(fk.relMeta, itemFields, property)) continue;
-      if (isEmptyBesideKey(fk.relMeta, itemFields, fk.declaredKeys ?? [])) continue;
+      if (isEmptyBesideKey(fk.relMeta, itemFields, fk.keyProperties ?? [])) continue;
       const fkValue = this.resolveFkValue(fk.relMeta, itemFields, fk.part);
       if (fkValue === undefined) continue;
       rowValues[fk.declaredAt] = bindParam(fkValue);
@@ -5946,7 +5953,7 @@ export class WriteExecutor {
         }),
       );
     const tenantColumnName = this.ctx.resolveTenantColumnName(entity);
-    const declaredKeys = relations.map((rel) => this.declaredKeyProperties(rel, metadata.columns, tenantColumnName));
+    const keyProperties = relations.map((rel) => this.keyPropertiesOf(rel, metadata.columns, tenantColumnName));
     const rows = items.map((item) => {
       const source = fieldsOf(item);
       const row: EntityFields = { ...source };
@@ -5957,7 +5964,7 @@ export class WriteExecutor {
         }
       }
       for (const [i, rel] of relations.entries()) {
-        if (isEmptyBesideKey(rel, row, declaredKeys[i])) row[rel.propertyKey] = undefined;
+        if (isEmptyBesideKey(rel, row, keyProperties[i])) row[rel.propertyKey] = undefined;
       }
       for (const { rel, part, column } of declaredFks) {
         const key = this.ctx.propKey(column);

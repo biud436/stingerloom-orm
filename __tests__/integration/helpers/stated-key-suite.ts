@@ -24,7 +24,7 @@ import { WriteExecutor } from "../../../src/core/entity-manager/WriteExecutor";
 import { TransactionSessionManager } from "../../../src/dialects/TransactionSessionManager";
 import { createTestConnection } from "./test-connection";
 
-const TABLES = ["sk_badge", "sk_guest", "sk_ticket", "sk_seat", "sk_pass", "sk_plot", "sk_shed", "sk_club", "sk_zone"];
+const TABLES = ["sk_badge", "sk_guest", "sk_ticket", "sk_seat", "sk_pass", "sk_plot", "sk_shed", "sk_path", "sk_club", "sk_zone"];
 
 function define() {
   @Entity({ name: "sk_club" })
@@ -89,6 +89,25 @@ function define() {
     zone!: any;
   }
 
+  /** Two keys that share the undeclared column `region`. */
+  @Entity({ name: "sk_path" })
+  class Path {
+    @PrimaryGeneratedColumn() id!: number;
+    @Column({ type: "int", nullable: true, name: "from_no" }) fromNo!: number | null;
+    @ManyToOne(() => Zone, () => undefined as any)
+    @RelationColumn([
+      { name: "region", referencedColumn: "region", nullable: true },
+      { name: "from_no", referencedColumn: "no", nullable: true },
+    ])
+    from!: any;
+    @ManyToOne(() => Zone, () => undefined as any)
+    @RelationColumn([
+      { name: "region", referencedColumn: "region", nullable: true },
+      { name: "to_no", referencedColumn: "no", nullable: true },
+    ])
+    to!: any;
+  }
+
   /** The relation is loaded on access. */
   @Entity({ name: "sk_ticket" })
   class Ticket {
@@ -113,7 +132,7 @@ function define() {
     guest!: any;
   }
 
-  return { Club, Zone, Seat, Pass, Plot, Shed, Ticket, Guest, Badge };
+  return { Club, Zone, Seat, Pass, Plot, Shed, Path, Ticket, Guest, Badge };
 }
 
 export function defineStatedKeySuite(label: string, options: () => Record<string, any>): void {
@@ -130,7 +149,7 @@ export function defineStatedKeySuite(label: string, options: () => Record<string
       em = conn.em;
       em.extend(bufferPlugin());
       await em.insertMany(e.Club, [7, 8, 9].map((id) => ({ id })));
-      await em.insertMany(e.Zone, [{ region: 1, no: 1 }, { region: 2, no: 2 }]);
+      await em.insertMany(e.Zone, [{ region: 1, no: 1 }, { region: 2, no: 1 }, { region: 2, no: 2 }]);
     }, 60000);
 
     afterAll(async () => {
@@ -139,7 +158,7 @@ export function defineStatedKeySuite(label: string, options: () => Record<string
     }, 60000);
 
     beforeEach(async () => {
-      for (const Target of [e.Seat, e.Pass, e.Plot, e.Shed, e.Ticket, e.Badge, e.Guest]) await em.clear(Target);
+      for (const Target of [e.Seat, e.Pass, e.Plot, e.Shed, e.Path, e.Ticket, e.Badge, e.Guest]) await em.clear(Target);
     });
     afterEach(() => jest.restoreAllMocks());
 
@@ -239,6 +258,31 @@ export function defineStatedKeySuite(label: string, options: () => Record<string
       expect(statements.filter((text) => /FROM\s+\S*sk_club/i.test(text))).toEqual([]);
       const stored = await em.find(e.Ticket, { orderBy: { id: "ASC" } });
       expect(stored.map((ticket: any) => ticket.clubRef)).toEqual([9, 7]);
+    });
+
+    it("an upsert that states part of a key and an empty relation clears the rest", async () => {
+      const key = async () => {
+        const [shed] = await em.query("SELECT zone_region, zone_no FROM sk_shed");
+        return [shed.zone_region, shed.zone_no];
+      };
+      for (const upsert of [(row: any) => em.upsert(e.Shed, row), (row: any) => em.batchUpsert(e.Shed, [row])]) {
+        await em.clear(e.Shed);
+        await em.insertMany(e.Shed, [{ id: 5, zone: { region: 2, no: 2 } }]);
+        await upsert({ id: 5, zoneRegion: 1, zone: null });
+        expect(await key()).toEqual([1, null]);
+        await upsert({ id: 5, zoneRegion: 2, zone_no: 2, zone: null });
+        expect(await key()).toEqual([2, 2]);
+      }
+    });
+
+    it("a related row goes before the key an empty relation left in a shared column", async () => {
+      const bulk = inserts.filter(([name]) => !["save()", "a write buffer"].includes(name));
+      for (const [name, insert] of bulk) {
+        await em.clear(e.Path);
+        await insert(e.Path, [{ region: 1, fromNo: 1, to_no: 1, from: null, to: { region: 2, no: 2 } }]);
+        const [path] = await em.query("SELECT region, from_no, to_no FROM sk_path");
+        expect([name, path.region, path.from_no, path.to_no]).toEqual([name, 2, 1, 2]);
+      }
     });
 
     it("a related object without its key leaves the declared key alone", async () => {
