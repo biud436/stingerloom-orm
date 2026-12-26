@@ -24,6 +24,7 @@ import {
   byRowClass,
   carriedKey,
   columnsOf,
+  declaredKeyProperty,
   convertsOnReadOnly,
   isOtherProperty,
   joinColumnField,
@@ -523,7 +524,16 @@ export class CascadeHandler {
     const parentKey = this.referencedParentValue(entity, item, rel, owning?.references, savedParentId);
     const keys = this.writeKeysOf(rowClass, relation, owning);
     const carried = this.carriedForeignKey(rowClass, keys, parentKey);
-    return (row) => Object.assign(row, carried);
+    if (!keys.declared) return (row) => Object.assign(row, carried);
+    // A read puts the key into the declared property alone. Another name of
+    // it counts where the caller stated a key under it, which save() may read.
+    const { [keys.fkColumn]: key, ...others } = carried;
+    return (row) => {
+      row[keys.fkColumn] = key;
+      for (const [name, value] of Object.entries(others)) {
+        if (row[name] !== undefined) row[name] = value;
+      }
+    };
   }
 
   private async cascadeSaveOneToManyInner<T>(
@@ -990,14 +1000,21 @@ export class CascadeHandler {
     return joinColumnField(relation, { ...rel, joinColumn: rel.joinColumn }, columns);
   }
 
-  /** The fields of a row of `entity` that a cascade writes the key of `relation` to. */
+  /**
+   * The fields of a row of `entity` that a cascade writes the key of
+   * `relation` to. `declared` says that `fkColumn` is the property of the
+   * `@Column` that declares the join column, and not the relation itself.
+   */
   private writeKeysOf(
     entity: ClazzType<any>,
     relation: string,
     rel: { joinColumn?: string; option?: { fkProperty?: string } } | undefined,
-  ): FkWriteKeys {
+  ): FkWriteKeys & { declared: boolean } {
+    const property = rel?.joinColumn && declaredKeyProperty(relation, rel.joinColumn, columnsOf(entity));
+    const declared = !!property && property !== relation;
     return {
-      fkColumn: this.joinColumnField(entity, relation, rel),
+      declared,
+      fkColumn: declared ? property : this.joinColumnField(entity, relation, rel),
       shadowKey: this.resolver.relationKeyProperty(entity, relation, rel),
       fkPropertyKey: rel?.option?.fkProperty,
     };

@@ -498,7 +498,7 @@ export class PostCommentClosure {
 
 A relation has no option for the values of an `enum` or the element type of an array, so such a foreign key column gets a `@Column` besides the relation. So does one that another foreign key references.
 
-The property of such a column often has the name the relation would get. When the foreign key covers only that column, the relation is then named after the target class. A foreign key `status` to the table `countries` becomes the property `status` and the relation `country`.
+The property of such a column often has the name the relation would get. When the foreign key covers only that column and the column is outside the primary key, the relation is then named after the target class. A join column `status` that references the table `countries` becomes the property `status` and the relation `country`.
 
 ---
 

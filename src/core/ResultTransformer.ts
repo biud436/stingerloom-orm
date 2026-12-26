@@ -214,8 +214,8 @@ function getCachedColumnInfo(entityClass: MyClassConstructor<any>): CachedColumn
 
     // A key over several columns keeps each column under its own name,
     // unless a @Column declares it. The entry also marks the column as one of
-    // the entity's own in a JOINed row, whose other keys with an underscore
-    // are taken for a relation's columns.
+    // the entity's own in a JOINed row, where its name may read like the
+    // alias of a relation's column (see `isJoinedColumn`).
     const declared = new Set(columns.map((col) => col.name));
     for (const rel of relationColumns) {
       for (const part of rel.columns ?? []) {

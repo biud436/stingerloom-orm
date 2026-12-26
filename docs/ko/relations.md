@@ -243,7 +243,7 @@ author!: User;
 | `nullable` | `boolean` | `true` | 조인 컬럼의 NULL 허용 여부 |
 | `referencedColumn` | `string` | 대상 기본 키 | 대상 엔티티에서 참조할 컬럼(`@ManyToOne` 전용) |
 
-@Column과 병행 사용: `post.authorId = 5`처럼 외래 키 값에 직접 접근해야 하면 `@Column`과 `@RelationColumn`을 같은 이름으로 선언합니다. DDL에는 컬럼이 중복으로 생기지 않습니다. 조회한 외래 키 값은 이름과 관계없이 그 `@Column`의 속성에만 들어갑니다. `{propertyName}Id` 속성에는 따로 넣지 않습니다.
+@Column과 병행 사용: `post.authorId = 5`처럼 외래 키 값에 직접 접근해야 하면 `@Column`과 `@RelationColumn`을 같은 이름으로 선언합니다. DDL에는 컬럼이 중복으로 생기지 않습니다. 조회한 외래 키 값은 그 `@Column`을 선언한 속성에만 들어갑니다. 속성 이름이 `{propertyName}Id`가 아니면 `{propertyName}Id` 속성에는 값을 넣지 않습니다.
 
 ```typescript
 @Column({ type: "int", name: "author_id" })
@@ -299,7 +299,7 @@ qb.where(m.wsId.eq(42));
 
 `fkProperty`가 없으면 `qAlias(Member).wsId.eq(42)`는 SQL에서 `m.wsId`로 렌더링됩니다. 그러면 데이터베이스는 없는 컬럼이라며 쿼리를 거부합니다. 컨벤션 이름(`workspaceId`)은 영향을 받지 않고 명시적 오버라이드와 함께 계속 동작합니다.
 
-`@OneToOne`에도 `fkProperty` 옵션이 있습니다. 컨벤션 이름(`{relProp}Id`)과 명시적 `fkProperty`가 함께 있으면 둘 다 같은 조인 컬럼에 매핑됩니다. 컨벤션 이름의 속성을 외래 키가 아닌 컬럼에 매핑하려면 `fkProperty`를 지정하거나 조인 컬럼을 `@Column`으로 선언하세요. 둘 다 없어도 그 속성에는 자기 컬럼의 값이 들어갑니다. 이때 외래 키 값은 조인 컬럼 이름의 속성으로 읽습니다. 위 예제라면 `workspace_id`입니다.
+`@OneToOne`에도 `fkProperty` 옵션이 있습니다. 컨벤션 이름(`{relProp}Id`)과 명시적 `fkProperty`가 함께 있으면 둘 다 같은 조인 컬럼에 매핑됩니다. 컨벤션 이름의 속성을 외래 키가 아닌 컬럼에 매핑하려면 `fkProperty`를 지정하거나 조인 컬럼을 `@Column`으로 선언하세요. `fkProperty`도 `@Column` 선언도 없으면 조회한 외래 키 값은 조인 컬럼과 이름이 같은 속성에 들어갑니다. 위 예제에서 `fkProperty`를 빼면 `workspace_id`입니다. 그 이름을 다른 속성이 이미 쓰고 있으면 `{relProp}_{joinColumn}` 속성에 들어갑니다. 컨벤션 이름의 속성에는 자기 컬럼의 값이 그대로 들어갑니다.
 
 ### 기본 키가 아닌 컬럼 참조 (references)
 

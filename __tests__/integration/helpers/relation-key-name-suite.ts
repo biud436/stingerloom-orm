@@ -51,6 +51,8 @@ function define() {
     @OneToOne(() => Swap, { inverseSide: "host", cascade: ["insert", "update"] }) swap!: any;
     @OneToOne(() => Trade, { inverseSide: "host", cascade: ["insert", "update"] }) trade!: any;
     @OneToMany(() => Note, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) notes!: any[];
+    @OneToMany(() => Shelf, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) shelves!: any[];
+    @OneToMany(() => Shelf, { mappedBy: "guest", cascade: ["insert", "update"] }) guests!: any[];
   }
 
   @Entity({ name: "rk_locker" })
@@ -409,6 +411,32 @@ export function defineRelationKeyNameSuite(label: string, options: () => Record<
         expect(await stub.club).toMatchObject({ id: 8 });
       }, 60000);
 
+      it.each([["shelves", "clubId"], ["guests", "guestKey"]])("a cascade through %s writes the key into the property alone", async (collection, shadow) => {
+        const added = { id: 2, full_name: "b" };
+        // The key the caller stated under the relation's name gives way too.
+        const moved = { id: 1, [shadow]: 99 };
+        await em.save(e.Club, { id: 8, [collection]: [added, moved] });
+        expect(added).toEqual({ id: 2, full_name: "b", club_id: 8 });
+        expect(moved).toMatchObject({ club_id: 8 });
+        expect((await shelves()).map((row: any) => row.club_id)).toEqual([8, 8]);
+
+        const club = await em.findOne(e.Club, { where: { id: 8 }, relations: [collection] });
+        await em.save(e.Club, { id: 7, [collection]: club[collection] });
+        expect(Object.keys(club[collection][0])).not.toContain(shadow);
+        expect((await shelves()).map((row: any) => row.club_id)).toEqual([7, 7]);
+      }, 60000);
+
+      it("the bulk writes take a key the row states, and save() the relation", async () => {
+        const row = { id: 2, club_id: 7, club: { id: 8 } };
+        await em.insertMany(e.Shelf, [{ ...row }]);
+        const stored = async () => (await shelves()).find((shelf: any) => shelf.id === 2).club_id;
+        expect(await stored()).toBe(7);
+        await em.save(e.Shelf, { ...row });
+        expect(await stored()).toBe(8);
+        await em.upsert(e.Shelf, { ...row }, ["id"]);
+        expect(await stored()).toBe(7);
+      }, 60000);
+
       it("a primary key made of join columns is read", async () => {
         await em.save(e.Link, { up: { id: 7 }, down: { id: 8 }, depth: 1 });
         const link = await em.findOne(e.Link, { where: { ancestor: 7 }, relations: ["down"] });
@@ -442,6 +470,28 @@ export function defineRelationKeyNameSuite(label: string, options: () => Record<
       await em.save(e.Bear, { id: 2, club: { id: 8 } });
       await em.save(e.Beast, { id: 3, club: { id: 99 } });
       expect(await clubsOf(e.Beast)).toEqual([7, 8, 99]);
+    }, 60000);
+
+    it("a subclass row saved through its root keeps the key its class declares", async () => {
+      const { Beast, Lion, Bear, Car, Van } = e;
+      const make = (Class: any, values: object) => Object.assign(new Class(), values);
+      const keys = (table: string) => em.query(`SELECT id, club_ref FROM ${table} ORDER BY id`);
+      await em.saveMany(Beast, [make(Lion, { id: 1, clubRef: 7 }), make(Bear, { id: 2, clubId: 8 })]);
+      await em.save(Car, make(Van, { id: 1, clubRef: 7, clubId: 99 }));
+      const [lion, bear] = await em.find(Beast, { orderBy: { id: "ASC" } });
+      expect([lion.clubRef, bear.clubId]).toEqual([7, 8]);
+      await em.saveMany(Beast, [lion, bear]);
+      await em.save(Car, await em.findOne(Van, { where: { id: 1 } }));
+      expect(await keys("rk_beast")).toEqual([{ id: 1, club_ref: 7 }, { id: 2, club_ref: 8 }]);
+      expect(await keys("rk_car")).toEqual([{ id: 1, club_ref: 7 }]);
+
+      lion.clubRef = 99;
+      const buf = em.buffer();
+      const tracked = await buf.findOne(Beast, { where: { id: 2 } });
+      tracked.clubId = 99;
+      await buf.flush();
+      await em.save(Beast, lion);
+      expect(await keys("rk_beast")).toEqual([{ id: 1, club_ref: 99 }, { id: 2, club_ref: 99 }]);
     }, 60000);
 
     it("delete() cascades to the row a declared join column names", async () => {
