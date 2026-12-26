@@ -87,6 +87,8 @@ export class TenantConnectionRouter {
    * (vs. a name string that already exists in DatabaseClient).
    */
   private static nextSuffix = 0;
+  /** Set by {@link close}: no tenant is provisioned from then on. */
+  private closed = false;
 
   constructor(options: TenantConnectionRouterOptions) {
     this.opts = options;
@@ -108,6 +110,8 @@ export class TenantConnectionRouter {
 
     const inFlight = this.inFlight.get(tenantId);
     if (inFlight) return inFlight;
+
+    if (this.closed) throw this.closedError(tenantId);
 
     const promise = this.provision(tenantId).finally(() => {
       this.inFlight.delete(tenantId);
@@ -153,15 +157,7 @@ export class TenantConnectionRouter {
     if (!entry) return;
     this.entries.delete(tenantId);
     if (entry.evictTimer) clearTimeout(entry.evictTimer);
-    if (entry.ownedByRouter) {
-      try {
-        await entry.em.propagateShutdown({ closeConnections: true });
-      } catch (err) {
-        this.logger.warn(
-          `Error releasing tenant pool '${tenantId}': ${(err as Error).message}`,
-        );
-      }
-    }
+    if (entry.ownedByRouter) await this.shutDown(tenantId, entry.em, true);
     try {
       const registry = MetadataLayerRegistry.getInstance();
       if (registry.getLayer(tenantId)) {
@@ -179,14 +175,30 @@ export class TenantConnectionRouter {
     }
   }
 
-  /**
-   * Releases every tenant entry the router owns. One still being provisioned
-   * has no entry yet, so it is waited for: its pool would stay open.
-   */
+  /** Releases every tenant entry. */
   async releaseAll(): Promise<void> {
-    await Promise.allSettled(this.inFlight.values());
     const ids = [...this.entries.keys()];
     await Promise.all(ids.map((id) => this.release(id)));
+  }
+
+  /**
+   * Releases every tenant for good. One still being provisioned has no entry
+   * yet: its connection closes as soon as it is open. Nothing waits for it,
+   * since a resolver may never answer.
+   *
+   * @internal Package-internal — not a public API.
+   */
+  async close(): Promise<void> {
+    this.closed = true;
+    const entries = [...this.entries];
+    await this.releaseAll();
+    // release() leaves the manager on a connection of the caller's alone: an
+    // idle tenant loses its entry while someone may still work with it.
+    await Promise.all(
+      entries
+        .filter(([, entry]) => !entry.ownedByRouter)
+        .map(([tenantId, entry]) => this.shutDown(tenantId, entry.em, false)),
+    );
   }
 
   /**
@@ -199,8 +211,28 @@ export class TenantConnectionRouter {
 
   // ── internal ─────────────────────────────────────────────────────────
 
+  /** Shuts a tenant's manager down; only a pool the router opened closes. */
+  private async shutDown(tenantId: string, em: EntityManager, closeConnections: boolean): Promise<void> {
+    try {
+      await em.propagateShutdown({ closeConnections });
+    } catch (err) {
+      this.logger.warn(
+        `Error releasing tenant pool '${tenantId}': ${(err as Error).message}`,
+      );
+    }
+  }
+
+  private closedError(tenantId: string): OrmError {
+    return new OrmError(
+      OrmErrorCode.NOT_CONNECTED,
+      `Tenant '${tenantId}' has no connection: the tenant connections were closed.`,
+      "Finish the work of every tenant before shutting down, or register() again.",
+    );
+  }
+
   private async provision(tenantId: string): Promise<EntityManager> {
     const resolved = await this.resolveTarget(tenantId);
+    if (this.closed) throw this.closedError(tenantId);
     const client = DatabaseClient.getInstance();
 
     let connectionName: string;
@@ -240,7 +272,7 @@ export class TenantConnectionRouter {
     // caller's first query happened inside MetadataContext.run("acme"), so
     // the new pool is set up the same whichever tenant's request reached it
     // first.
-    await MetadataContext.run("public", async () => {
+    const open = async () => {
       if (ownedByRouter) {
         // Fresh pool — register() handles connect + synchronize.
         await em.register(provisionOptions!, connectionName);
@@ -256,7 +288,20 @@ export class TenantConnectionRouter {
           tenantStrategy: "database",
         });
       }
-    });
+    };
+    try {
+      await MetadataContext.run("public", open);
+    } catch (error) {
+      // register() has closed the connection. The plugins it installed stop
+      // here, since nobody else holds this manager. Not with closeConnections:
+      // a manager that failed before connecting still has the default name.
+      await this.shutDown(tenantId, em, false);
+      throw error;
+    }
+    if (this.closed) {
+      await this.shutDown(tenantId, em, ownedByRouter);
+      throw this.closedError(tenantId);
+    }
 
     const entry: RouterEntry = {
       em,

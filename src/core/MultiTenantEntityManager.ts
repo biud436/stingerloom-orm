@@ -163,18 +163,16 @@ export class MultiTenantEntityManager {
     // Eagerly provision listed tenants so the first request never pays the
     // cold-start cost.
     if (options.eagerProvisionTenants?.length) {
-      // All of them settle first: a pool that opens after the others were
-      // closed would stay open.
-      const provisioned = await Promise.allSettled(
-        options.eagerProvisionTenants.map((id) => this.router!.prewarm(id)),
-      );
-      const failed = provisioned.find((result) => result.status === "rejected");
-      if (failed) {
+      try {
+        await Promise.all(
+          options.eagerProvisionTenants.map((id) => this.router!.prewarm(id)),
+        );
+      } catch (error) {
         // Broadcasts stay, so the same manager can register again.
-        await this.router.releaseAll();
+        await this.router.close();
         this.router = null;
-        await this.defaultEm["lifecycle"].closeOpened(this.adminConnectionName);
-        throw failed.reason;
+        await this.defaultEm["lifecycle"].closeOpened();
+        throw error;
       }
       // Replay broadcast listeners onto eager EMs (none today, but future-proof).
       for (const { tenantId } of this.router!.getAll()) {
@@ -755,7 +753,8 @@ export class MultiTenantEntityManager {
         }),
       );
       allCompleted = results.every(Boolean) && allCompleted;
-      await this.router.releaseAll();
+      if (options?.closeConnections) await this.router.close();
+      else await this.router.releaseAll();
     }
     const defaultOk = await this.defaultEm.propagateShutdown(options);
     return defaultOk && allCompleted;

@@ -319,7 +319,7 @@ try {
 
 Without `retry`, the first failure throws the same way. Earlier versions opened no connection of their own in `register()`, so it succeeded against a server that was down, `retry` never retried, and the failure came back from the first query instead.
 
-`register()` can also fail after it has connected, for example when a relation is invalid or `continueOnError: false` stops the schema synchronization. These failures are not retried. `register()` closes the connection it opened and throws the error, so nothing is left to shut down, and you can call it again on the same EntityManager.
+`register()` can also fail after it has connected, for example when a relation is invalid or `continueOnError: false` stops the schema synchronization. These failures are not retried. `register()` closes the connection it opened and throws the error, and you can call it again on the same EntityManager. Plugins that were already installed stay, so call `propagateShutdown()` if you do not register again.
 
 ### The exponential backoff formula
 

@@ -13,6 +13,7 @@
 import "reflect-metadata";
 import { Column } from "../../../src/decorators/Column";
 import { Entity } from "../../../src/decorators/Entity";
+import { SnakeNamingStrategy } from "../../../src/core/generators/SnakeNamingStrategy";
 import { ManyToOne } from "../../../src/decorators/ManyToOne";
 import { PrimaryGeneratedColumn } from "../../../src/decorators/PrimaryGeneratedColumn";
 import { DatabaseClient } from "../../../src/DatabaseClient";
@@ -34,6 +35,12 @@ export function defineFailedRegistrationSuite(
     class Note {
       @PrimaryGeneratedColumn() id!: number;
       @Column() text!: string;
+    }
+
+    @Entity({ name: "frg_named" })
+    class Named {
+      @PrimaryGeneratedColumn() id!: number;
+      @Column() firstName!: string;
     }
 
     class NotAnEntity {
@@ -64,6 +71,18 @@ export function defineFailedRegistrationSuite(
         },
       }) as any;
 
+    /** Records what a plugin installed before a failing one does. */
+    const recording = (events: string[]) =>
+      ({
+        name: "recording",
+        install: () => {
+          events.push("install");
+        },
+        shutdown: () => {
+          events.push("shutdown");
+        },
+      }) as any;
+
     const added = () => client.getRegisteredNames().filter((name) => !before.includes(name));
 
     const expectClosed = async (connectors: IConnector[]) => {
@@ -90,6 +109,13 @@ export function defineFailedRegistrationSuite(
       for (const name of added()) await client.close(name);
     });
 
+    afterAll(async () => {
+      const em = new EntityManager();
+      await em.register(options(), NAME);
+      await em.query("DROP TABLE IF EXISTS frg_note");
+      await em.propagateShutdown({ closeConnections: true });
+    });
+
     describe("EntityManager", () => {
       it("closes the connection when a relation is refused", async () => {
         await expect(
@@ -98,6 +124,24 @@ export function defineFailedRegistrationSuite(
 
         expect(added()).toEqual([]);
         expect(opened).toHaveLength(1);
+        await expectClosed(opened);
+      });
+
+      it("closes the connection when the schema synchronization stops", async () => {
+        @Entity({ name: "frg_bad_default" })
+        class BadDefault {
+          @PrimaryGeneratedColumn() id!: number;
+          @Column({ type: "int", default: "(SELECT 1 FROM frg_no_such_table)" }) n!: number;
+        }
+
+        await expect(
+          new EntityManager().register(
+            options({ entities: [BadDefault], synchronize: { mode: true, continueOnError: false } }),
+            NAME,
+          ),
+        ).rejects.toMatchObject({ code: "ORM_SCHEMA_SYNC_FAILED" });
+
+        expect(added()).toEqual([]);
         await expectClosed(opened);
       });
 
@@ -155,6 +199,69 @@ export function defineFailedRegistrationSuite(
         await later.query("SELECT 1");
       });
 
+      it("closes its own connection when two managers register under one name at once", async () => {
+        const good = new EntityManager();
+        closing.push(good);
+
+        const [failed, registered] = await Promise.allSettled([
+          new EntityManager().register(options({ plugins: [failing()] }), NAME),
+          good.register(options(), NAME),
+        ]);
+
+        expect([failed.status, registered.status]).toEqual(["rejected", "fulfilled"]);
+        expect(added()).toEqual([NAME]);
+        await good.query("SELECT 1");
+        expect(opened).toHaveLength(2);
+        await expectClosed(opened.filter((connector) => connector !== client.getConnection(NAME)));
+      });
+
+      it("lets another manager name the entities differently afterwards", async () => {
+        const snake = { namingStrategy: new SnakeNamingStrategy() };
+        await expect(
+          new EntityManager().register(options({ ...snake, entities: [Named], plugins: [failing()] }), NAME),
+        ).rejects.toThrow("no install");
+
+        const em = new EntityManager();
+        closing.push(em);
+        await em.register(options({ entities: [Named] }), NAME);
+      });
+
+      it("takes the tenant column back out of the entities", async () => {
+        @Entity({ name: "frg_scoped" })
+        class Scoped {
+          @PrimaryGeneratedColumn() id!: number;
+          @Column() text!: string;
+        }
+        await expect(
+          new EntityManager().register(
+            options({ entities: [Scoped], tenantStrategy: "tenant_column", plugins: [failing()] }),
+            NAME,
+          ),
+        ).rejects.toThrow("no install");
+
+        const em = new EntityManager();
+        closing.push(em);
+        await em.register(options({ entities: [Scoped], synchronize: true }), NAME);
+        await em.save(Scoped, { text: "no tenant" });
+        const [row] = (await em.query("SELECT * FROM frg_scoped")) as Record<string, unknown>[];
+        await em.query("DROP TABLE frg_scoped");
+
+        expect(Object.keys(row).sort()).toEqual(["id", "text"]);
+      });
+
+      it("keeps the connection under a name when the next one has no driver", async () => {
+        const em = new EntityManager();
+        closing.push(em);
+        await em.register(options(), NAME);
+
+        await expect(client.connect({ type: "oracle" } as any, NAME)).rejects.toMatchObject({
+          code: "ORM_UNSUPPORTED_DATABASE",
+        });
+
+        expect(client.getType(NAME)).toBe(baseOptions().type);
+        await em.query("SELECT 1");
+      });
+
       it("forgets a connection that could not be opened", async () => {
         const em = new EntityManager();
 
@@ -174,7 +281,8 @@ export function defineFailedRegistrationSuite(
       it("does not keep a connection for each failed request of a tenant", async () => {
         const mtem = new MultiTenantEntityManager();
         closing.push(mtem);
-        let plugins = [failing("tenant is not ready")];
+        const events: string[] = [];
+        let plugins = [recording(events), failing("tenant is not ready")];
         await mtem.register(
           tenantManager({ tenantDatabaseResolver: () => options({ plugins, synchronize: true }) }),
           NAME,
@@ -186,9 +294,29 @@ export function defineFailedRegistrationSuite(
         expect(added()).toEqual([`${NAME}__admin`]);
         expect(opened).toHaveLength(4);
         await expectClosed(opened.slice(1));
+        expect(events).toEqual(["install", "shutdown", "install", "shutdown", "install", "shutdown"]);
 
         plugins = [];
         await expect(request()).resolves.toEqual(expect.any(Number));
+      });
+
+      it("keeps the default connection when a tenant's options are refused", async () => {
+        const mtem = new MultiTenantEntityManager();
+        closing.push(mtem);
+        const plain = new EntityManager();
+        closing.push(plain);
+        await plain.register(options());
+        await mtem.register(
+          tenantManager({ tenantDatabaseResolver: () => options({ connectionLimit: -1 }) }),
+          NAME,
+        );
+
+        await expect(
+          Promise.resolve(MetadataContext.run("acme", () => mtem.count(Note))),
+        ).rejects.toMatchObject({ code: "ORM_INVALID_CONFIG" });
+
+        await plain.query("SELECT 1");
+        await mtem.getDefaultEntityManager().query("SELECT 1");
       });
 
       it("closes every connection when a tenant in eagerProvisionTenants fails", async () => {
@@ -207,13 +335,88 @@ export function defineFailedRegistrationSuite(
           );
 
         await expect(register([failing("broken tenant")])).rejects.toThrow("broken tenant");
+        // The slow tenant gets its options after that, and does not connect.
+        await new Promise((resolve) => setTimeout(resolve, 200));
 
         expect(added()).toEqual([]);
-        expect(opened).toHaveLength(4);
+        expect(opened).toHaveLength(3);
         await expectClosed(opened);
 
         await register([]);
         expect(added()).toHaveLength(4);
+      });
+
+      it("reports a failed tenant while another one never answers", async () => {
+        const mtem = new MultiTenantEntityManager();
+
+        await expect(
+          mtem.register(
+            tenantManager({
+              eagerProvisionTenants: ["silent", "broken"],
+              tenantDatabaseResolver: (tenant: string) =>
+                tenant === "silent"
+                  ? new Promise<never>(() => undefined)
+                  : options({ plugins: [failing("broken tenant")] }),
+            }),
+            NAME,
+          ),
+        ).rejects.toThrow("broken tenant");
+
+        expect(added()).toEqual([]);
+      });
+
+      it("shuts down a tenant's manager but not a connection the caller registered", async () => {
+        const own = `${NAME}_own`;
+        const snake = { namingStrategy: new SnakeNamingStrategy(), entities: [Named] };
+        await client.connect(options(snake), own);
+        const mtem = new MultiTenantEntityManager();
+
+        await expect(
+          mtem.register(
+            tenantManager({
+              ...snake,
+              tenantDatabaseMap: { ready: own },
+              eagerProvisionTenants: ["ready", "broken"],
+              tenantDatabaseResolver: async () => {
+                await new Promise((resolve) => setTimeout(resolve, 50));
+                return options({ ...snake, plugins: [failing("broken tenant")] });
+              },
+            }),
+            NAME,
+          ),
+        ).rejects.toThrow("broken tenant");
+
+        expect(added()).toEqual([own]);
+        await client.getConnection(own).query("SELECT 1");
+        // A manager that is not shut down keeps its names for the entities.
+        const em = new EntityManager();
+        closing.push(em);
+        await em.register(options({ entities: [Named] }), NAME);
+      });
+
+      it("keeps the listeners of an idle tenant on a connection the caller registered", async () => {
+        const own = `${NAME}_own`;
+        const owner = new EntityManager();
+        closing.push(owner);
+        await owner.register(options({ synchronize: true }), own);
+        const mtem = new MultiTenantEntityManager();
+        closing.push(mtem);
+        const inserted: unknown[] = [];
+        mtem.on("afterInsert", (event) => {
+          inserted.push(event);
+        });
+        await mtem.register(
+          tenantManager({ tenantDatabaseMap: { ready: own }, tenantConnectionTtlMs: 20 }),
+          NAME,
+        );
+        const em = await MetadataContext.run("ready", () => mtem.pickEm());
+
+        await new Promise((resolve) => setTimeout(resolve, 120));
+        expect(mtem.getRouter().getResolvedTenants()).toEqual([]);
+        const saved = await em.save(Note, { text: "long import" });
+        await em.delete(Note, { id: saved.id });
+
+        expect(inserted).toHaveLength(1);
       });
 
       it("closes the connection of a tenant that is still opening at shutdown", async () => {
@@ -222,18 +425,37 @@ export function defineFailedRegistrationSuite(
           tenantManager({
             tenantDatabaseResolver: async () => {
               await new Promise((resolve) => setTimeout(resolve, 100));
-              return options();
+              return options({ plugins: [{ name: "slow", install: () => opening() } as any] });
             },
           }),
           NAME,
         );
+        let opening: () => void = () => undefined;
+        const connected = new Promise<void>((resolve) => (opening = resolve));
+        // Shut down between connecting and the tenant's first statement.
+        const shutdown = connected.then(() => mtem.propagateShutdown({ closeConnections: true }));
         const request = Promise.allSettled([MetadataContext.run("acme", () => mtem.count(Note))]);
 
-        await mtem.propagateShutdown({ closeConnections: true });
-        await request;
+        const [outcome] = await request;
+        await shutdown;
 
+        expect(outcome).toMatchObject({ status: "rejected", reason: { code: "ORM_NOT_CONNECTED" } });
+        expect(opened).toHaveLength(2);
         expect(added()).toEqual([]);
         await expectClosed(opened);
+      });
+
+      it("opens no connection for a tenant after the connections were closed", async () => {
+        const mtem = new MultiTenantEntityManager();
+        await mtem.register(tenantManager({ tenantDatabaseResolver: () => options() }), NAME);
+        await mtem.propagateShutdown({ closeConnections: true });
+
+        await expect(
+          Promise.resolve(MetadataContext.run("acme", () => mtem.count(Note))),
+        ).rejects.toMatchObject({ code: "ORM_NOT_CONNECTED" });
+
+        expect(opened).toHaveLength(1);
+        expect(added()).toEqual([]);
       });
     });
   });

@@ -532,6 +532,7 @@ export class EntityManager implements BaseEntityManager {
     },
     getQueryTracker: () => this.queryTracker,
     shutdownPlugins: () => this.pluginManager.shutdownAll(),
+    releaseInjectedTenantColumns: () => this.schemaRegistrar.releaseInjectedTenantColumns(),
     clearRuntimeState: () => {
       this.removeAllListeners();
       this.subscribers.length = 0;

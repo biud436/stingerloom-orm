@@ -15,6 +15,7 @@ import { QueryResultCache, QueryCacheOptions } from "../cache/QueryResultCache";
 import type { IDatabaseType } from "../../dialects/mysql/MySqlConnector";
 import type { ISqlDriver } from "../../dialects/SqlDriver";
 import type { IDataSource } from "../../dialects/IDataSource";
+import type { IConnector } from "../IConnector";
 import type { NamingStrategy } from "../generators/NamingStrategy";
 import type { StingerloomPlugin } from "../plugin/StingerloomPlugin";
 import type { EntityManagerInternals } from "../EntityManagerInternals";
@@ -60,6 +61,8 @@ export interface ConnectionLifecycleHost {
   getQueryTracker(): QueryTracker | null;
   /** Plugin shutdown in reverse installation order (LIFO). */
   shutdownPlugins(): Promise<void>;
+  /** Takes tenant columns injected for this manager back out of the entities. */
+  releaseInjectedTenantColumns(): void;
   /** Drops event listeners, subscribers, dirty sets and warn-once caches. */
   clearRuntimeState(): void;
   /** Stops health checks and closes the replica node pools. */
@@ -81,6 +84,12 @@ export interface ConnectionLifecycleHost {
  * @internal Package-internal — not a public API.
  */
 export class ConnectionLifecycle {
+  /**
+   * The connection {@link connect} opened last. Kept because another
+   * registration under the name can replace it in `DatabaseClient`.
+   */
+  private opened: IConnector | undefined;
+
   constructor(
     private readonly ctx: EntityManagerInternals,
     private readonly host: ConnectionLifecycleHost,
@@ -108,7 +117,7 @@ export class ConnectionLifecycle {
       this.host.useNamingStrategy(databaseClientOptions.namingStrategy);
     }
     await this.ctx.getManager().connect(databaseClientOptions, connectionName);
-    await this.closingOnFailure(connectionName, async () => {
+    await this.closingOnFailure(async () => {
       applyNamingStrategyToEntities(
         this.ctx.getEntities(),
         databaseClientOptions.namingStrategy,
@@ -142,49 +151,47 @@ export class ConnectionLifecycle {
     );
     this.host.setEntities(resolvedEntities as ClazzType<any>[]);
 
-    await this.host.getClient().connect(databaseClientOptions, connectionName);
+    this.opened = await this.host.getClient().connect(databaseClientOptions, connectionName);
 
-    await this.closingOnFailure(connectionName, () =>
+    await this.closingOnFailure(() =>
       this.initializeFromConnection(databaseClientOptions, connectionName),
     );
   }
 
   /**
-   * Runs `setup` on the connection just opened under `connectionName`. When
-   * it fails, that connection and the replica pools close before the error
-   * goes on: the caller got no manager to shut down, and an open MySQL pool
-   * keeps the process alive. Listeners, subscribers and plugins stay, so the
-   * same manager can register again.
+   * Runs `setup` on the connection {@link connect} opened. When it fails,
+   * that connection and the replica pools close before the error goes on: an
+   * open MySQL pool keeps the process alive. Listeners, subscribers and
+   * plugins stay, so the same manager can register again.
    */
-  private async closingOnFailure(
-    connectionName: string,
-    setup: () => Promise<void>,
-  ): Promise<void> {
-    const client = this.host.getClient();
-    const opened = client.getConnection(connectionName);
+  private async closingOnFailure(setup: () => Promise<void>): Promise<void> {
     try {
       await setup();
     } catch (error) {
-      await this.closeOpened(connectionName, opened);
+      await this.closeOpened();
       throw error;
     }
   }
 
   /**
-   * Closes what a failed registration opened: the replica pools, and the
-   * connection under `connectionName` unless a later registration has
-   * replaced `opened`, and closed it, already.
+   * Closes what a failed registration opened: the replica pools and the
+   * connection. The registered name goes too, unless another registration
+   * has taken it.
    */
-  async closeOpened(connectionName: string, opened?: unknown): Promise<void> {
+  async closeOpened(): Promise<void> {
     const client = this.host.getClient();
+    const connectionName = this.ctx.getConnectionName();
+    const opened = this.opened;
+    this.opened = undefined;
     try {
       releaseNamingStrategyHolds(this.ctx);
+      this.host.releaseInjectedTenantColumns();
       await this.host.shutdownReplication();
-      if (
-        client.hasConnection(connectionName) &&
-        (opened === undefined || client.getConnection(connectionName) === opened)
-      ) {
+      if (!opened) return;
+      if (client.hasConnection(connectionName) && client.getConnection(connectionName) === opened) {
         await client.close(connectionName);
+      } else {
+        await opened.close();
       }
     } catch (closeError) {
       this.ctx

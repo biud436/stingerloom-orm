@@ -858,7 +858,7 @@ The same options work on MySQL and SQLite — only the per-tenant `type` / `host
 
 There are two ways to tell the router which physical DB belongs to which tenant:
 
-- **`tenantDatabaseResolver: (tenantId) => DatabaseClientOptions | string`** — called once per tenant on first use. Return a full options object to provision a brand-new pool, or a string naming a connection you already registered with `DatabaseClient.connect()`. Failures are not cached; a retry calls the resolver again.
+- **`tenantDatabaseResolver: (tenantId) => DatabaseClientOptions | string`** — called once per tenant on first use. Return a full options object to provision a brand-new pool, or a string naming a connection you already registered with `DatabaseClient.connect()`. Failures are not cached; a retry calls the resolver again. Create plugins inside the resolver, so each tenant gets its own instance.
 - **`tenantDatabaseMap: Record<string, string>`** — a static dictionary checked before the resolver runs, useful when every tenant is known at deploy time.
 
 Both are accepted simultaneously; the map wins if both have an entry for the same tenant.
@@ -876,7 +876,7 @@ await em.register({
 });
 ```
 
-`eagerProvisionTenants` runs the resolver and `synchronize` for every listed tenant before `register()` returns. If one of them fails, `register()` closes the connections of all tenants and the default database, and throws that tenant's error. Pair it with a startup health check.
+`eagerProvisionTenants` runs the resolver and `synchronize` for every listed tenant before `register()` returns. If one of them fails, `register()` closes the connections it opened, for the tenants and the admin database, and throws that tenant's error. A connection you registered yourself stays open. Pair it with a startup health check.
 
 ### Public-context behavior
 

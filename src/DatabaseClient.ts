@@ -53,6 +53,8 @@ export class DatabaseClient {
     name = "default",
   ): Promise<IConnector> {
     const { type } = options;
+    // Before anything changes, so a type without a driver replaces nothing.
+    const connector = await this.createConnector(type);
 
     // Re-connecting under a name that is still registered replaces the
     // connection every consumer of that name routes through — a second
@@ -76,7 +78,6 @@ export class DatabaseClient {
     this.connectionsType.set(name, type);
     this.connectionsOptions.set(name, options);
 
-    const connector = await this.createConnector(type);
     this.connectors.set(name, connector);
 
     try {
