@@ -71,6 +71,25 @@ export function joinedSourceContext(em: EntityManager): TpcSourceContext | undef
 }
 
 /**
+ * The columns a read of `entity` selects: the mapped ones, and with them the
+ * `@ComputedColumn`s, which no property map lists.
+ *
+ * @internal
+ */
+export function readColumns(
+  em: EntityManager,
+  entity: ClazzType<any> | undefined,
+  metadata: EntityScannerMetadata | null | undefined,
+  propToCol: ReadonlyMap<string, string>,
+): string[] {
+  const columns = new Set(propToCol.values());
+  if (entity && metadata) {
+    for (const name of emInternals(em)._ctx?.getReadColumnNames?.(entity, metadata) ?? []) columns.add(name);
+  }
+  return [...columns];
+}
+
+/**
  * The JOINs of `SelectQueryBuilder`: string, entity and relation joins, the
  * columns an `*AndSelect` join adds, and the correlated subqueries of
  * `whereHas()` / `withCount()`.
@@ -112,13 +131,15 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       );
     }
 
-    const spansUnion = this.markUnionAlias(alias, entity);
-    const propToCol = this.joinedPropertyToColumn(alias, metadata);
-    this.aliasRegistry.set(alias, {
-      entity,
-      tableName: metadata.name,
-      propertyToColumnMap: propToCol,
-    });
+    let spansUnion = this.markUnionAlias(alias, entity);
+    let propToCol = this.joinedPropertyToColumn(alias, metadata);
+    const register = () =>
+      this.aliasRegistry.set(alias, {
+        entity,
+        tableName: metadata.name,
+        propertyToColumnMap: propToCol,
+      });
+    register();
 
     const builder = new JoinOnBuilder(internalState(this).columnResolver);
     onBuilder(builder);
@@ -129,9 +150,15 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     // Rows of a table joined by name have no known key, so a join from one
     // keeps its own key in a page's order: nothing else tells its rows apart.
     const isKnown = (other: string) => this.aliasRegistry.has(other);
-    if (type !== "RIGHT" && !spansUnion && builder.fixes(key, isKnown)) {
-      internalState(this).toOneAliases.add(alias);
+    // A key names a row of the root's own table, as the join column of a
+    // relation does: another table's row with that key is a different one.
+    if (spansUnion && builder.fixes(key, () => true)) {
+      internalState(this).unionAliases.delete(alias);
+      spansUnion = false;
+      propToCol = this.joinedPropertyToColumn(alias, metadata);
+      register();
     }
+    if (type !== "RIGHT" && builder.fixes(key, isKnown)) internalState(this).toOneAliases.add(alias);
 
     this.joinClauses.push({
       type,
@@ -227,6 +254,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
 
     if (selection) {
       this.joinedSelections.push({ alias, ...selection });
+      internalState(this).selectedJoins.add(alias);
     }
   }
 
@@ -242,7 +270,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       return [...columns.add(tpcDiscriminatorColumn(hierarchy.inheritanceResolver, entity))];
     }
     const metadata = entity && emInternals(this.em).resolver?.resolveEntityMetadata?.(entity);
-    const columns = this.readColumns(entity, metadata, propToCol);
+    const columns = readColumns(this.em, entity, metadata, propToCol);
     // The root of a JOINED hierarchy is joined with every subclass table
     // (see hierarchyJoinSource): each subclass's own columns ride along so
     // the row can be built as its subclass.
@@ -250,22 +278,6 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       columns.push(...joinedSubclassColumns(hierarchy, entity).map((column) => column.alias));
     }
     return columns;
-  }
-
-  /**
-   * The columns a read of `entity` selects: the mapped ones, and with them
-   * the `@ComputedColumn`s, which no property map lists.
-   */
-  private readColumns(
-    entity: ClazzType<any> | undefined,
-    metadata: EntityScannerMetadata | null | undefined,
-    propToCol: ReadonlyMap<string, string>,
-  ): string[] {
-    const columns = new Set(propToCol.values());
-    if (entity && metadata) {
-      for (const name of emInternals(this.em)._ctx?.getReadColumnNames?.(entity, metadata) ?? []) columns.add(name);
-    }
-    return [...columns];
   }
 
   /**
@@ -298,7 +310,8 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const rootMeta = resolver?.resolveEntityMetadata?.(this.entity);
     if (!rootMeta) return star;
 
-    const cols = this.readColumns(
+    const cols = readColumns(
+      this.em,
       this.entity,
       rootMeta,
       this.buildPropertyToColumnMapFromMetadata(rootMeta),
@@ -769,7 +782,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       ],
     );
 
-    return this.correlatedSubquery(RelatedEntity, relatedMeta, innerAlias, correlation, mode, fn);
+    return this.correlatedSubquery(RelatedEntity, relatedMeta, innerAlias, correlation, false, mode, fn);
   }
 
   private buildO2MSubquery(
@@ -809,7 +822,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       ],
     );
 
-    return this.correlatedSubquery(RelatedEntity, relatedMeta, innerAlias, correlation, mode, fn);
+    return this.correlatedSubquery(RelatedEntity, relatedMeta, innerAlias, correlation, true, mode, fn);
   }
 
   private buildO2OSubquery(
@@ -834,24 +847,26 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       ],
     );
 
-    return this.correlatedSubquery(RelatedEntity, relatedMeta, innerAlias, correlation, mode, fn);
+    return this.correlatedSubquery(RelatedEntity, relatedMeta, innerAlias, correlation, !rel.joinColumn, mode, fn);
   }
 
   /**
    * `SELECT 1` or `SELECT COUNT(*)` over the rows of `RelatedEntity` that
    * `correlation` ties to a row of the outer query, each pair a column of
-   * the subquery and one of the outer.
+   * the subquery and one of the outer. `inverse` is the side without the
+   * join column, which the rows of any table of a hierarchy may point at.
    */
   private correlatedSubquery(
     RelatedEntity: ClazzType<any>,
     relatedMeta: EntityScannerMetadata,
     innerAlias: string,
     correlation: ReadonlyArray<[inner: string, outer: string]>,
+    inverse: boolean,
     mode: "exists" | "count",
     fn?: (subQb: SelectQueryBuilder<any, any>) => void,
   ): Sql {
     const subQb = newSelectQueryBuilder<any>(RelatedEntity, innerAlias, this.em);
-    const spansUnion = subQb.markUnionAlias(innerAlias, RelatedEntity);
+    const spansUnion = inverse && subQb.markUnionAlias(innerAlias, RelatedEntity);
     subQb.propertyToColumnMap = subQb.joinedPropertyToColumn(innerAlias, relatedMeta);
     subQb.aliasRegistry.set(innerAlias, {
       entity: RelatedEntity,
@@ -933,7 +948,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     if (!andSelect || !isJoinedPolymorphicRoot(ctx.inheritanceResolver, entity)) return undefined;
     const metadata = ctx.resolver.resolveEntityMetadata(entity);
     if (!metadata) return undefined;
-    const columns = this.readColumns(entity, metadata, this.buildPropertyToColumnMapFromMetadata(metadata));
+    const columns = readColumns(this.em, entity, metadata, this.buildPropertyToColumnMapFromMetadata(metadata));
     return buildJoinedRootSelect(ctx, entity, columns) ?? undefined;
   }
 }

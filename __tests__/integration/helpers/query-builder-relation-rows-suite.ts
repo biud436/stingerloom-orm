@@ -138,6 +138,11 @@ export function defineQueryBuilderRelationRowsSuite(label: string, optionsOf: ()
         await em.save(T.Van, { id, wheelNo: 6, loadNo: 8, shop: shop(two) });
         await em.save(T.Part, { car: { id: 2 } });
         await em.save(T.Trip, { vehicle: { id: 1 } });
+        if (strategy === "TABLE_PER_CLASS") {
+          // A row of the root's own table. A car and a van have the same id.
+          await em.save(T.Vehicle, { id: 2, wheelNo: 8 });
+          await em.save(T.Trip, { vehicle: { id: 2 } });
+        }
       });
 
       afterAll(async () => {
@@ -252,11 +257,43 @@ export function defineQueryBuilderRelationRowsSuite(label: string, optionsOf: ()
         expect(shop.cars).toBeUndefined();
       });
 
+      it("keeps a selected column that starts like the alias of the join", async () => {
+        const [row] = await em
+          .createQueryBuilder(T.Vehicle, "v")
+          .leftJoinRelationAndSelect("shop", "shop")
+          .select(["id", "wheelNo", "shopId"])
+          .where("v.wheelNo", 3)
+          .getMany();
+        expect(row.shopId).toBe(2);
+        expect(row.shop).toBeUndefined();
+      });
+
+      it("reads a prepared statement as it was when it was prepared", async () => {
+        const query = em.createQueryBuilder(T.Vehicle, "v").leftJoinRelationAndSelect("shop", "s").where("v.wheelNo", 3);
+        const prepared = query.prepare();
+        query.leftJoinRelationAndSelect("home", "h").select(["id"]);
+        const [row] = await prepared.execute({});
+        expect(row).toBeInstanceOf(T.Car);
+        expect(row).toMatchObject({ id: 2, wheelNo: 3, doorNo: 2, shop: { floorNo: 2 } });
+        expect(row.home).toBeUndefined();
+      });
+
       // PostgreSQL knows no key of a UNION ALL, so it refuses the other columns there.
       if (strategy !== "TABLE_PER_CLASS") {
         it("groups the root by its key", async () => {
           const grouped = await em.createQueryBuilder(T.Vehicle, "v").groupBy(["id"]).getMany();
           expect(plain(grouped)).toEqual(plain(await em.find(T.Vehicle)));
+        });
+
+        it("builds each row as its class after selectRaw()", async () => {
+          const [row] = await em
+            .createQueryBuilder(T.Vehicle, "v")
+            .leftJoinRelationAndSelect("shop", "s")
+            .selectRaw(strategy === "JOINED" ? ["v.id", "v.wheelNo", "v.kind"] : ["v.id", "v.wheelNo", "v.kind", "v.doorNo"])
+            .where("v.wheelNo", 3)
+            .getMany();
+          expect(row).toBeInstanceOf(T.Car);
+          expect(row).toMatchObject({ id: 2, wheelNo: 3, doorNo: 2 });
         });
         return;
       }
@@ -275,6 +312,21 @@ export function defineQueryBuilderRelationRowsSuite(label: string, optionsOf: ()
           .whereHas("vehicles", (vehicle: any) => vehicle.where("loadNo", 9))
           .getMany();
         expect(has.map((row: any) => row.floorNo)).toEqual([1]);
+      });
+
+      it("takes a key that points at the TABLE_PER_CLASS root for a row of the root's own table", async () => {
+        const trips = () => em.createQueryBuilder(T.Trip, "t");
+        const found = plain(await em.find(T.Trip, { relations: ["vehicle"] }));
+        const joined = trips().leftJoinAndSelect(T.Vehicle, "v", (join: any) => join.on("t.vehicleId", "=", "v.id"));
+        expect(plain(await joined.getMany())).toEqual(found);
+        expect(await joined.getRawMany()).toHaveLength(2);
+
+        const byWheels = (wheelNo: number) =>
+          trips().whereHas("vehicle", (vehicle: any) => vehicle.where("wheelNo", wheelNo)).getMany();
+        expect(await byWheels(3)).toHaveLength(0);
+        expect((await byWheels(8)).map((row: any) => row.vehicleId)).toEqual([2]);
+        const counts = await trips().withCount("vehicle", "n").orderBy({ id: "ASC" }).getRawMany();
+        expect(counts.map((row: any) => Number(row.n))).toEqual([0, 1]);
       });
     },
   );

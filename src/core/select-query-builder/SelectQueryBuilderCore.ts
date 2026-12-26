@@ -144,6 +144,11 @@ export interface SelectQueryBuilderInternals {
    * together with the discriminator.
    */
   unionAliases: Set<string>;
+  /**
+   * Aliases whose columns an `*AndSelect` join put in the SELECT list. A
+   * later select() replaces the list, so their columns are gone from it.
+   */
+  selectedJoins: Set<string>;
 }
 
 const builderInternals = new WeakMap<object, SelectQueryBuilderInternals>();
@@ -365,6 +370,7 @@ export abstract class SelectQueryBuilderCore<T> {
       explicitColumns: new Set(),
       toOneAliases: new Set(),
       unionAliases: new Set(),
+      selectedJoins: new Set(),
     });
   }
 

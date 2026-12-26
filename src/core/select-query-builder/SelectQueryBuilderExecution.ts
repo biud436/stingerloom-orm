@@ -34,6 +34,7 @@ import { coerceRows, type RawResultOptions } from "../RawValueCoercion";
 import { COLUMN_TOKEN } from "../../decorators/Column";
 import { polymorphicRowClassifier, unionRowClassifier } from "../PolymorphicRows";
 import { tpcDiscriminatorColumn } from "../TpcUnionSource";
+import { joinedSubclassColumns } from "../JoinedChildSource";
 import { Logger } from "../../utils/Logger";
 import { aggregateToNumber } from "../BigintColumnTransformer";
 import { ExplainResult } from "../ExplainResult";
@@ -47,7 +48,7 @@ import {
   internalState,
   type ColumnOf,
 } from "./SelectQueryBuilderCore";
-import { joinedSourceContext } from "./SelectQueryBuilderRelationJoins";
+import { joinedSourceContext, readColumns } from "./SelectQueryBuilderRelationJoins";
 import {
   SelectQueryBuilderRendering,
   joinTarget,
@@ -303,6 +304,13 @@ export abstract class SelectQueryBuilderExecution<
       const classified = classify(row);
       return toEntity(classified.entityClass, classified.row);
     };
+    // The root's columns come back under their own names once a select()
+    // replaced the list, and one may start like a join's: `shop_id` next to
+    // the alias `shop`.
+    const { selectedJoins } = internalState(this);
+    const rootKeys = this.joinedSelections.every((sel) => selectedJoins.has(sel.alias))
+      ? undefined
+      : new Set(this.rootColumnNames());
     const isAllNull = (row: any) =>
       !row || Object.values(row).every((v) => v === null || v === undefined);
     const pkKeyOf = (pkCols: string[], row: any): string | null => {
@@ -335,6 +343,7 @@ export abstract class SelectQueryBuilderExecution<
         let stripped = key;
         for (const { prefix, alias } of prefixes) {
           if (key.startsWith(prefix)) {
+            if (alias !== null && !selectedJoins.has(alias) && rootKeys?.has(key)) continue;
             target = alias;
             stripped = key.substring(prefix.length);
             break;
@@ -452,11 +461,13 @@ export abstract class SelectQueryBuilderExecution<
     const strategy = this.inheritanceStrategy;
     const tptMap = this.tptChildPrefixMap;
     const hasJoinedSelections = this.joinedSelections.length > 0;
-    const deserializePoly = this.deserializePolymorphic.bind(this);
-    const deserializeTPT = this.deserializeTPTPolymorphic.bind(this);
-    const transformJoined = this.transformJoinedEntityRows.bind(this);
+    // The rows are read by the state the statement was built from.
+    const frozen = this.clone() as unknown as this;
+    const deserializePoly = frozen.deserializePolymorphic.bind(frozen);
+    const deserializeTPT = frozen.deserializeTPTPolymorphic.bind(frozen);
+    const transformJoined = frozen.transformJoinedEntityRows.bind(frozen);
     const applyVal = this.applyValidation.bind(this);
-    const shapeRows = this.shapeRows.bind(this);
+    const shapeRows = frozen.shapeRows.bind(frozen);
 
     const deserialize = (rows: any[]): TResult[] => {
       if (hasJoinedSelections) {
@@ -1862,6 +1873,18 @@ export abstract class SelectQueryBuilderExecution<
     }
 
     return result;
+  }
+
+  /** The names an unexpanded `alias.*` returns the root's columns under. */
+  private rootColumnNames(): string[] {
+    const { polymorphicRootColumns, joinedChildColumns } = internalState(this);
+    const hierarchy = this.tptPolymorphicSelectColumns ? joinedSourceContext(this.em) : undefined;
+    const metadata = emInternals(this.em).resolver?.resolveEntityMetadata?.(this.entity);
+    return [
+      ...readColumns(this.em, this.entity, metadata, this.propertyToColumnMap ?? new Map()),
+      ...(polymorphicRootColumns ?? joinedChildColumns ?? []),
+      ...(hierarchy ? joinedSubclassColumns(hierarchy, this.entity).map((column) => column.alias) : []),
+    ];
   }
 
   // ── Inheritance deserialization ─────────────────────────
