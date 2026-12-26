@@ -17,9 +17,10 @@ import {
   CallHandler,
   CanActivate,
   ExecutionContext,
-  Get,
   Injectable,
   NestInterceptor,
+  Post,
+  RequestMethod,
   SetMetadata,
   UseGuards,
   UseInterceptors,
@@ -106,7 +107,7 @@ class NoteService {
   }
 
   @Transactional()
-  @Get("notes")
+  @Post("notes")
   async route() {
     return this.em.find(Note);
   }
@@ -175,6 +176,8 @@ describeIf("@Transactional() beside NestJS decorators", () => {
   });
 
   it("keeps the route of a method", () => {
-    expect(Reflect.getMetadata("path", NoteService.prototype.route)).toBe("notes");
+    const { route } = NoteService.prototype;
+    expect(Reflect.getMetadata("path", route)).toBe("notes");
+    expect(Reflect.getMetadata("method", route)).toBe(RequestMethod.POST);
   });
 });

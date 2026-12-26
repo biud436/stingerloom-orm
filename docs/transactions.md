@@ -89,8 +89,6 @@ COMMIT;
 
 That is all there is to it. If the method returns normally, the transaction commits. If the method throws an error, the transaction rolls back automatically.
 
-The order of `@Transactional()` and the other decorators of a method does not matter. In NestJS, a route, guard, pipe or interceptor applies whether you write it above or below.
-
 ---
 
 ## em.transaction() -- The Callback Approach
@@ -709,6 +707,12 @@ SELECT * FROM "cats" WHERE "id" = 1;
 UPDATE "cats" SET "age" = 4 WHERE "id" = 1;
 COMMIT;
 ```
+
+### Order of decorators
+
+On a controller method, the NestJS decorators for a route, guard, pipe or interceptor apply whether you write them above or below `@Transactional()`. Guards, pipes and interceptors run outside its transaction either way. NestJS does not run them on a service method that your code calls directly.
+
+For a decorator that wraps the method itself, the order matters. A retry decorator below `@Transactional()` runs every attempt in one transaction. Above it, each attempt opens a new one.
 
 ---
 

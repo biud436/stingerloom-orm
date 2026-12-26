@@ -289,6 +289,37 @@ describe("@Transactional decorator", () => {
       expect(Reflect.getOwnMetadata("role", inner)).toBe("user");
     });
 
+    it("keeps the metadata when it is applied twice", () => {
+      class TestService {
+        @Transactional()
+        @Transactional({ propagation: "REQUIRES_NEW" })
+        @Tag("below", 2)
+        async doWork() {
+          return "done";
+        }
+      }
+
+      expect(Reflect.getOwnMetadata("below", TestService.prototype.doWork)).toBe(2);
+      expect(TestService.prototype.doWork.name).toBe("doWork");
+    });
+
+    it("works without reflect-metadata", async () => {
+      const { getOwnMetadataKeys } = Reflect;
+      (Reflect as any).getOwnMetadataKeys = undefined;
+      try {
+        class TestService {
+          @Transactional()
+          async doWork() {
+            return "done";
+          }
+        }
+
+        expect(await new TestService().doWork()).toBe("done");
+      } finally {
+        Reflect.getOwnMetadataKeys = getOwnMetadataKeys;
+      }
+    });
+
     it("keeps the name and the parameter count of the method", () => {
       class TestService {
         @Transactional()
