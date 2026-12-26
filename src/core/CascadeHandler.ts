@@ -100,11 +100,12 @@ const storedBatch = new AsyncLocalStorage<StoredRows>();
  *
  * Only a cascade of the items takes them for stored. A hook or subscriber
  * that changes one of them and saves it, or a row that refers to it, on its
- * own starts another cascade, and that one writes the change.
+ * own starts another cascade, and that one writes the change. One that runs
+ * inside a cascade of the items still takes them for stored.
  */
 class StoredRows {
   private readonly rows = new Map<object, unknown>();
-  private readonly items: ReadonlySet<unknown>;
+  private readonly items: Set<unknown>;
 
   constructor(
     items: readonly unknown[],
@@ -135,6 +136,7 @@ class StoredRows {
 
   clear(): void {
     this.rows.clear();
+    this.items.clear();
   }
 }
 

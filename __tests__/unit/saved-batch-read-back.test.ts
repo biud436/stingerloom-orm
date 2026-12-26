@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import "reflect-metadata";
+import { InheritanceResolver } from "../../src/core/InheritanceResolver";
 import { WriteExecutor } from "../../src/core/entity-manager/WriteExecutor";
 
 /** collectBatchInsertResults() on a MySQL whose generated keys are `ids`, for an INSERT that reported the first. */
@@ -19,6 +20,7 @@ function collect(ids: number[], transformer?: object, type = "int") {
     propKey: (col: any) => col.propertyKey,
     isMySqlFamily: () => true,
     isSqlite: () => false,
+    getInheritanceResolver: () => new InheritanceResolver(),
     findInternal: async (_: any, { where }: any) => ids.filter((id) => wanted(where).includes(id)).map(read),
     findOneInternal: async (_: any, { where }: any) => ids.filter((id) => wanted(where).includes(id)).map(read)[0] ?? null,
   };
