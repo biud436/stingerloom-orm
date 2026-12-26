@@ -4,7 +4,6 @@ import { ClazzType } from "../utils";
 import type { ColumnMetadata } from "../scanner/ColumnScanner";
 import { InheritanceResolver } from "./InheritanceResolver";
 import { RelationMetadataResolver } from "./RelationMetadataResolver";
-import { columnsOf } from "./relationKeys";
 import { relationJoinColumns } from "../decorators/RelationColumn";
 import { collectTableComputedColumns, declaredComputedColumns } from "./generators/entityColumns";
 
@@ -38,7 +37,10 @@ export function isJoinedChild(
  * The columns a JOINED hierarchy's root table holds besides the shared key:
  * the root's own columns, the join columns of the relations it declares and
  * its `@ComputedColumn`s. Every other column of a child lives on the child's
- * table.
+ * table. A child may declare one of these columns again, for example
+ * `@Column({ name: "owner_id" }) ownerId` for the join column of the root's
+ * `owner`. That names a property for the column of the root's table and adds
+ * none to the child's.
  */
 export function joinedRootColumns(
   resolver: RelationMetadataResolver,
@@ -79,27 +81,6 @@ export function joinedChildJoinColumns(
     }
   }
   return columns;
-}
-
-/**
- * Whether `child`, a JOINED child, declares as a column of its own a join
- * column that `root` holds for a relation without declaring it. Both tables
- * then have the column. save() writes the declared property to the child's. A
- * key stated as the relation goes to the root's, and to the child's too when
- * the item has the declared property. A read of the child takes the root's
- * value, and a read of the root the child's.
- */
-export function redeclaresRootJoinColumn(
-  resolver: RelationMetadataResolver,
-  child: ClazzType<any>,
-  root: ClazzType<any>,
-  joinColumn: string,
-): boolean {
-  const declares = (entity: ClazzType<any>) =>
-    columnsOf(entity).some((col) => col.name === joinColumn);
-  return (
-    declares(child) && !declares(root) && joinedRootColumns(resolver, root).has(joinColumn)
-  );
 }
 
 /**
@@ -234,6 +215,7 @@ export function joinedSubclassColumns(
   const columns: Array<{ table: string; column: string; select: string; alias: string }> = [];
   const pk = resolver.resolveEntityMetadata(root)?.columns.find((c: any) => c.options?.primary);
   if (!pk) return columns;
+  const rootColumns = joinedRootColumns(resolver, root);
   for (const child of joinedSubclasses(inheritanceResolver, root)) {
     const childMeta = resolver.resolveEntityMetadata(child);
     if (!childMeta) continue;
@@ -244,6 +226,7 @@ export function joinedSubclassColumns(
     for (const name of joinedChildJoinColumns(resolver, child, root)) names.add(name);
     for (const computed of collectTableComputedColumns(child)) names.add(computed.name);
     for (const name of names) {
+      if (rootColumns.has(name)) continue;
       const alias = `${childTable}_${name}`;
       columns.push({
         table: childTable,
@@ -337,7 +320,7 @@ export function buildJoinedRootSelect(
 }
 
 /** Every column of a JOINED root's table: its key and {@link joinedRootColumns}. */
-function joinedRootTableColumns(
+export function joinedRootTableColumns(
   resolver: RelationMetadataResolver,
   root: ClazzType<any>,
 ): Set<string> {

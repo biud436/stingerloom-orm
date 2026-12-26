@@ -49,7 +49,7 @@ import {
   joinedChildJoinColumns,
   joinedKeyCondition,
   joinedRootColumns,
-  redeclaresRootJoinColumn,
+  joinedRootTableColumns,
 } from "../JoinedChildSource";
 import { columnMetadataRead, hasCustomRead } from "../ColumnReadTransform";
 import { isTemporalColumnType } from "../TemporalColumnTransformer";
@@ -57,7 +57,6 @@ import {
   relationKeyOf,
   carriedKeyValue,
   convertsOnReadOnly,
-  declaredKeyProperty,
   storedKeyValue,
 } from "../relationKeys";
 import { rowClassOf, rowRunsOf, type RowRun } from "../rowClass";
@@ -1217,9 +1216,7 @@ export class WriteExecutor {
     const rootMeta = this.resolver.resolveEntityMetadata(root);
     if (!rootMeta) return null;
 
-    const rootColNames = new Set(
-      rootMeta.columns.map((c: ColumnMetadata) => c.name),
-    );
+    const rootColNames = joinedRootTableColumns(this.resolver, root);
     const pkColNames = new Set(
       pkColumns.map((col: ColumnMetadata) => col.name),
     );
@@ -1231,14 +1228,13 @@ export class WriteExecutor {
     const childVals: RawValue[] = [];
     /** The names behind {@link childCols}, for finding the key among them. */
     const childColNames: string[] = [];
-    const sharedKeys = this.relatedRootKeys(op, root);
 
     for (let i = 0; i < insertableColumns.length; i++) {
       const col = insertableColumns[i];
       const isPk = pkColNames.has(col.name);
       const isRoot = rootColNames.has(col.name);
 
-      if (isPk || isRoot || sharedKeys.has(col.name)) {
+      if (isPk || isRoot) {
         parentCols.push(columns[i]);
         parentVals.push(values[i]);
       }
@@ -1759,19 +1755,14 @@ export class WriteExecutor {
     const rootMeta = this.resolver.resolveEntityMetadata(root);
     if (!rootMeta) return null;
 
-    const rootColNames = new Set(
-      rootMeta.columns.map((c: ColumnMetadata) => c.name),
-    );
+    const rootColNames = joinedRootTableColumns(this.resolver, root);
 
     const parentUpdateMap: Sql[] = [];
     const childUpdateMap: Sql[] = [];
 
-    const sharedKeys = this.relatedRootKeys(op, root);
     for (let i = 0; i < updatableColumns.length; i++) {
-      const { name } = updatableColumns[i];
-      const isRoot = rootColNames.has(name);
-      if (isRoot || sharedKeys.has(name)) parentUpdateMap.push(updateMap[i]);
-      if (!isRoot) childUpdateMap.push(updateMap[i]);
+      const isRoot = rootColNames.has(updatableColumns[i].name);
+      (isRoot ? parentUpdateMap : childUpdateMap).push(updateMap[i]);
     }
 
     // Appended items (@UpdateTimestamp, @Version, FK) belong on the parent
@@ -2680,34 +2671,6 @@ export class WriteExecutor {
     }
 
     return this.shadowFkValue(rel, itemFields);
-  }
-
-  /**
-   * The join columns of a JOINED child that its root's table holds for a
-   * relation while the child declares them as columns of its own, for the
-   * relations whose key the item states other than under the declared
-   * property. Both tables have such a column. Reads of the child take the
-   * root's, so the key goes there too.
-   *
-   * A null counts only while the declared property holds a key. A read
-   * through the root takes both from the child's column, which can be NULL
-   * while the root's is not.
-   */
-  private relatedRootKeys<T>(op: SaveOperation<T>, root: ClazzType<any>): Set<string> {
-    const { entity, metadata, itemFields } = op;
-    const keys = new Set<string>();
-    for (const rel of this.resolver.resolveForeignKeyRelations(entity)) {
-      if (isCompositeJoin(rel)) continue;
-      const { joinColumn } = rel;
-      if (!redeclaresRootJoinColumn(this.resolver, entity, root, joinColumn)) continue;
-      const declared = declaredKeyProperty(rel.propertyKey, joinColumn, metadata.columns);
-      const stated = declared ? { ...itemFields, [declared]: undefined } : itemFields;
-      const key = this.resolveFkValue(rel, stated);
-      if (key === undefined) continue;
-      if (key === null && declared && (itemFields[declared] ?? null) === null) continue;
-      keys.add(joinColumn);
-    }
-    return keys;
   }
 
   /**

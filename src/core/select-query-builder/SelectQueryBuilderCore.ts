@@ -104,6 +104,16 @@ export interface SelectQueryBuilderInternals {
   /** The builder's `aggregateFromStored()`. */
   aggregateFromStored(fn: string, ref: string, value: number): number;
   /**
+   * A database column of `tableAlias`, qualified with the table that holds
+   * it. Never takes `dbCol` for the property of another column, as
+   * `qualifiedCol()` does.
+   */
+  databaseColumn(tableAlias: string, dbCol: string): string;
+  /** The builder's `groupByKeys()`. */
+  groupByKeys(): Sql[];
+  /** TPT child: the names of the columns `tptSelectColumns` reads. */
+  joinedChildColumns?: readonly string[];
+  /**
    * STI / TPC polymorphic root: every column the hierarchy's rows occupy plus
    * the discriminator — what the root `alias.*` expands to when a joined
    * selection needs the root's columns kept apart from its own.
@@ -327,6 +337,11 @@ export abstract class SelectQueryBuilderCore<T> {
       toStoredOperand: (ref, value) => this.toStoredOperand(ref, value),
       toStoredOperands: (ref, values) => this.toStoredOperands(ref, values),
       aggregateFromStored: (fn, ref, value) => this.aggregateFromStored(fn, ref, value),
+      databaseColumn: (tableAlias, dbCol) =>
+        tableAlias === this.alias
+          ? this.mainColumn(dbCol)
+          : `${this.em.wrap(tableAlias)}.${this.em.wrap(dbCol)}`,
+      groupByKeys: () => this.groupByKeys(),
       explicitColumns: new Set(),
       toOneAliases: new Set(),
     });
@@ -358,13 +373,35 @@ export abstract class SelectQueryBuilderCore<T> {
 
   /** Qualify a column with the main alias: `"u"."name"` */
   protected col(column: string): string {
-    const dbCol = this.propertyToColumnMap?.get(column) ?? column;
+    return this.mainColumn(this.propertyToColumnMap?.get(column) ?? column);
+  }
+
+  /** `dbCol` of the main alias, qualified with the table that holds it. */
+  private mainColumn(dbCol: string): string {
     // TPT child: route parent-only columns to parent table alias
     if (this.tptParentInfo?.parentOnlyColumns.has(dbCol)) {
       return `${this.em.wrap(this.tptParentInfo.alias)}.${this.em.wrap(dbCol)}`;
     }
     if (this.tptRootColumn) return this.tptRootColumn(dbCol);
     return `${this.em.wrap(this.alias)}.${this.em.wrap(dbCol)}`;
+  }
+
+  /**
+   * The GROUP BY keys. A JOINED child grouped by its whole key is grouped by
+   * the root's key too. The JOIN makes them equal, so the groups are the
+   * same, but PostgreSQL takes the key of each table to decide only that
+   * table's columns.
+   */
+  private groupByKeys(): Sql[] {
+    const parent = this.tptParentInfo;
+    if (!parent || this.groupByCols.length === 0) return this.groupByCols;
+    const key = (emInternals(this.em).resolver?.resolveEntityMetadata(this.entity)?.columns ?? [])
+      .filter((column) => column.options?.primary)
+      .map((column) => column.name);
+    const grouped = new Set(this.groupByCols.map((column) => column.sql));
+    if (!key.every((name) => grouped.has(this.mainColumn(name)))) return this.groupByCols;
+    const parentKey = key.map((name) => sql`${raw(`${this.em.wrap(parent.alias)}.${this.em.wrap(name)}`)}`);
+    return [...this.groupByCols, ...parentKey];
   }
 
   /** Qualify a column for a different alias, resolving property names via alias registry. */

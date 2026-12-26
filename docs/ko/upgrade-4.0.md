@@ -181,6 +181,37 @@ price!: number;
 
 자식 테이블의 외래 키는 이제 복합 기본 키의 첫 번째 컬럼뿐 아니라 모든 컬럼을 참조합니다. PostgreSQL과 MariaDB에서는 이전 버전이 자식 행을 잘못된 키로 저장했습니다. 이런 행은 새 버전을 처음 실행하기 전에 고쳐야 합니다. 방법은 [업그레이드 시 복합 기본 키](./inheritance-tpt.md#_2-엔티티-정의)에 있습니다.
 
+### `JOINED` 루트와 서브클래스에 모두 있는 조인 컬럼
+
+루트가 선언한 관계의 조인 컬럼을 서브클래스에서만 `@Column`으로 선언했다면 이 항목을 확인하세요. 예를 들어 `Animal`에 관계 `owner`가 있고 `Dog`에 `@Column({ name: "owner_id" }) ownerId`가 있는 계층입니다. 이전 버전은 두 테이블에 모두 `owner_id`를 생성했습니다. `save()`는 `ownerId`를 `Dog`의 테이블에 저장했지만 `find()`는 `Animal`의 테이블에서 값을 조회했습니다. 이제 `owner_id`는 `Animal`의 테이블에만 있습니다. 모든 조회와 쓰기가 이 컬럼을 사용합니다.
+
+새 버전으로 행을 저장하기 전에 서브클래스 테이블에만 있는 외래 키 값을 루트 테이블로 복사하세요. 아래 SQL 문은 세 데이터베이스에서 모두 실행됩니다. `dog.owner_id`에는 외래 키 제약 조건이 없어서 이미 삭제된 `owner` 행을 가리키는 값이 남아 있을 수 있습니다. 이 SQL 문은 그런 값을 복사하지 않습니다.
+
+```sql
+UPDATE animal
+SET owner_id = (SELECT dog.owner_id FROM dog WHERE dog.id = animal.id)
+WHERE owner_id IS NULL
+  AND id IN (SELECT id FROM dog WHERE owner_id IN (SELECT id FROM owner));
+```
+
+두 테이블의 외래 키 값이 서로 일치하지 않는 행도 있을 수 있습니다. 아래 SQL 문으로 이런 행을 찾아 어느 값이 맞는지 확인하세요.
+
+```sql
+SELECT animal.id, animal.owner_id, dog.owner_id AS dog_owner_id
+FROM animal JOIN dog ON dog.id = animal.id
+WHERE animal.owner_id <> dog.owner_id;
+```
+
+`animal.owner_id`에는 값이 있고 `dog.owner_id`는 NULL인 행은 이 결과에 나오지 않습니다. `ownerId`를 `null`로 저장한 행일 수도 있고 `owner`로만 저장한 행일 수도 있습니다. 테이블에 있는 값만으로는 두 경우를 구분할 수 없습니다. 이런 행은 `animal.owner_id`의 값을 그대로 유지합니다.
+
+그다음 `Dog`의 테이블에서 `owner_id`를 삭제하세요. `synchronize`는 어떤 모드에서도 이 컬럼을 삭제하지 않고 로그도 남기지 않습니다. 이 컬럼이 `NOT NULL`이고 기본값도 없으면 컬럼을 삭제하기 전까지 새 `Dog`를 저장할 때 에러가 발생합니다. `migrate:generate`는 `DROP COLUMN`을 주석 처리해서 작성합니다. 외래 키 값을 복사한 뒤에 주석을 해제하세요.
+
+`Dog`에도 `owner_id`를 조인 컬럼으로 사용하는 관계를 선언했다면 `Dog`의 테이블에 이 컬럼의 외래 키 제약 조건이 있습니다. MySQL과 MariaDB에서는 이 제약 조건을 먼저 삭제해야 합니다. SQLite에서는 제약 조건만 삭제할 수 없으므로 테이블을 다시 생성해야 합니다. 새 버전은 이런 관계의 외래 키 제약 조건을 `Dog`의 테이블에 생성하지 않습니다. `@OneToOne`의 고유 인덱스도 생성하지 않습니다.
+
+- `ownerId`의 `type`, `nullable`, `default`는 더 이상 `owner_id` 컬럼에 적용되지 않습니다. 컬럼의 타입과 NULL 허용 여부는 `owner`의 `@RelationColumn`으로 지정합니다.
+- `ownerId`에 지정한 `@Index()`는 이제 `Animal`의 테이블에 생성됩니다.
+- `Dog`에 선언한 `@UniqueIndex`와 `@Index([...])`에는 `ownerId`를 더 이상 쓸 수 없습니다. `Animal`의 컬럼만 사용하는 인덱스는 `Animal`에 선언합니다. 두 테이블의 컬럼을 함께 묶는 인덱스는 생성할 수 없습니다. 이전 컬럼을 삭제하기 전까지는 기존 고유 인덱스가 남아 있습니다. 하지만 새로 저장하는 행의 고유성은 검사하지 않습니다.
+
 ## 새로 에러를 던지는 경우
 
 아래는 모두 경고 없이 틀린 결과를 냈거나 원인과 먼 곳에서 실패하던 경우입니다.

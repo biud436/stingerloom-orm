@@ -23,6 +23,16 @@ export interface TableRelation<R> {
   shared: boolean;
 }
 
+/**
+ * A relation of a JOINED child with a join column that the root's table
+ * holds (`rootColumns`). A constraint cannot span two tables, so the child's
+ * table has none for it, only the other columns of its key.
+ */
+export interface SplitRelation extends TableRelation<ManyToOneMetadata<any> | OneToOneMetadata<any>> {
+  target: ClazzType<any> | undefined;
+  rootColumns: ReadonlySet<string>;
+}
+
 /** A foreign key of a table, with the entity whose table it references. */
 export interface TableForeignKey extends CreateTableForeignKey {
   referencedEntity: ClazzType<any>;
@@ -56,7 +66,8 @@ export function generatorRelationResolver(): RelationMetadataResolver {
  * The ManyToOne and OneToOne relations whose join columns live on `entity`'s
  * table, each with the class that declares it. A JOINED child's table holds
  * only the relations the child declares — the root's join columns are on the
- * root's table. A SINGLE_TABLE root's table also holds every child's
+ * root's table, and a relation of the child that uses one of them is in
+ * `split`. A SINGLE_TABLE root's table also holds every child's
  * (`shared`: nullable whatever the relation says, since a row of one subtype
  * leaves the others' join columns empty).
  */
@@ -66,6 +77,7 @@ export function collectTableRelations(
 ): {
   manyToOnes: Array<TableRelation<ManyToOneMetadata<any>>>;
   oneToOnes: Array<TableRelation<OneToOneMetadata<any>>>;
+  split: SplitRelation[];
 } {
   const own = (target: ClazzType<any>, shared: boolean) => ({
     manyToOnes: resolver
@@ -74,6 +86,7 @@ export function collectTableRelations(
     oneToOnes: resolver
       .resolveOneToOneMetadata(target)
       .map((relation) => ({ relation, declaredBy: target, shared })),
+    split: [] as SplitRelation[],
   });
   const result = own(entity, false);
 
@@ -88,13 +101,30 @@ export function collectTableRelations(
   );
 
   if (strategy === "JOINED" && root !== entity) {
+    const rootTable = own(root, false);
+    const rootColumns = new Set(
+      [...rootTable.manyToOnes, ...rootTable.oneToOnes].flatMap((r) =>
+        relationJoinColumns(r.relation).map((c) => c.name),
+      ),
+    );
+    for (const col of resolver.resolveEntityMetadata(root)?.columns ?? []) {
+      // Both tables have the key.
+      if (col.options?.primary) rootColumns.delete(col.name);
+      else rootColumns.add(col.name);
+    }
+    const isSplit = (relation: ManyToOneMetadata<any> | OneToOneMetadata<any>) =>
+      relationJoinColumns(relation).some((c) => rootColumns.has(c.name));
+    const manyToOnes = result.manyToOnes.filter((r) => !rootM2o.has(r.relation.columnName));
+    const oneToOnes = result.oneToOnes.filter((r) => !rootO2o.has(r.relation.propertyKey));
     return {
-      manyToOnes: result.manyToOnes.filter(
-        (r) => !rootM2o.has(r.relation.columnName),
-      ),
-      oneToOnes: result.oneToOnes.filter(
-        (r) => !rootO2o.has(r.relation.propertyKey),
-      ),
+      manyToOnes: manyToOnes.filter((r) => !isSplit(r.relation)),
+      oneToOnes: oneToOnes.filter((r) => !isSplit(r.relation)),
+      split: [
+        ...manyToOnes.map((r) => ({ ...r, target: r.relation.getMappingEntity() as ClazzType<any> | undefined })),
+        ...oneToOnes.map((r) => ({ ...r, target: r.relation.getRelatedEntity() as ClazzType<any> | undefined })),
+      ]
+        .filter((r) => isSplit(r.relation))
+        .map((r) => ({ ...r, rootColumns })),
     };
   }
 
@@ -237,7 +267,7 @@ export function collectTableForeignKeys(
     extraColumns.push(def);
   };
 
-  const { manyToOnes, oneToOnes } = collectTableRelations(entity, resolver);
+  const { manyToOnes, oneToOnes, split } = collectTableRelations(entity, resolver);
 
   // A key over several columns: one constraint over all of them, each
   // column typed after the target column it holds.
@@ -322,6 +352,14 @@ export function collectTableForeignKeys(
     pushJoinColumnIfMissing(joinColumn, column, owned);
   };
 
+  for (const { relation, target, rootColumns, ...owned } of split) {
+    const referencedMeta = target && resolver.resolveEntityMetadata(target);
+    if (!referencedMeta) continue;
+    for (const pair of joinColumnPairsIn(relationJoinColumns(relation), referencedMeta.columns) ?? []) {
+      if (rootColumns.has(pair.joinColumn)) continue;
+      pushJoinColumnIfMissing(pair.joinColumn, { held: pair.referenced, key: pair.referenced }, owned);
+    }
+  }
   for (const owned of manyToOnes) {
     const rel = owned.relation;
     addRelation(

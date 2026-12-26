@@ -28,6 +28,7 @@ jest.mock("../../src/scanner/ScannerContainer", () => ({
     makeEntities: () => entityQueue[Symbol.iterator](),
     scan: (entity: any) =>
       entityQueue.find((m) => m.target === entity) ?? null,
+    getByTarget: () => [],
   })),
 }));
 

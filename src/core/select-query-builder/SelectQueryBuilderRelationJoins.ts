@@ -240,13 +240,13 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
    * #370: expand the root `alias.*` into explicit `alias_col`-aliased
    * columns so root and joined columns can never collide in the row object
    * (e.g. a root FK `user_id` vs. a joined `` `user`.`id` AS `user_id` ``).
-   * An STI / TPC polymorphic root expands to the hierarchy's columns; the
-   * JOINED strategy falls back to plain `alias.*`, its SELECT assembly
-   * managing its own column lists.
+   * An STI / TPC polymorphic root expands to the hierarchy's columns, and a
+   * JOINED child to those of both its tables; a JOINED root falls back to
+   * plain `alias.*`, its SELECT assembly managing its own column lists.
    */
   private expandRootSelectColumns(): string[] {
     const star = [`${this.em.wrap(this.alias)}.*`];
-    const polymorphicRootColumns = internalState(this).polymorphicRootColumns;
+    const { polymorphicRootColumns, joinedChildColumns, databaseColumn } = internalState(this);
     if (polymorphicRootColumns) {
       this.rootSelectExpanded = true;
       return polymorphicRootColumns.map(
@@ -254,9 +254,14 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
           `${this.em.wrap(this.alias)}.${this.em.wrap(dbCol)} AS ${this.em.wrap(`${this.alias}_${dbCol}`)}`,
       );
     }
+    if (joinedChildColumns) {
+      this.rootSelectExpanded = true;
+      return joinedChildColumns.map(
+        (name) => `${databaseColumn(this.alias, name)} AS ${this.em.wrap(`${this.alias}_${name}`)}`,
+      );
+    }
     if (
       this.isPolymorphicQuery ||
-      this.tptSelectColumns ||
       this.tptPolymorphicSelectColumns?.length ||
       this.tpcFromSql
     ) {
@@ -377,7 +382,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const condition = this.columnsEqual(
       this.relationColumnPairs(resolver, rel, RelatedEntity, [joinColumn, referencedColumn]).map(
         ([fk, ref]) => [
-          `${this.em.wrap(sourceAlias)}.${this.em.wrap(fk)}`,
+          internalState(this).databaseColumn(sourceAlias, fk),
           `${this.em.wrap(alias)}.${this.em.wrap(ref)}`,
         ],
       ),
@@ -450,7 +455,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const condition = this.columnsEqual(
       this.relationColumnPairs(resolver, reverseRel ?? {}, sourceEntity, [fkColumn, pk]).map(
         ([fk, ref]) => [
-          `${this.em.wrap(sourceAlias)}.${this.em.wrap(ref)}`,
+          internalState(this).databaseColumn(sourceAlias, ref),
           `${this.em.wrap(alias)}.${this.em.wrap(fk)}`,
         ],
       ),
@@ -503,7 +508,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
 
     const condition = this.columnsEqual(
       pairs.map(([sourceColumn, relatedColumn]) => [
-        `${this.em.wrap(sourceAlias)}.${this.em.wrap(sourceColumn)}`,
+        internalState(this).databaseColumn(sourceAlias, sourceColumn),
         `${this.em.wrap(alias)}.${this.em.wrap(relatedColumn)}`,
       ]),
     );
@@ -721,42 +726,15 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const referencedColumn = this.keyColumnIn(relatedMeta, rel.references);
 
     const innerAlias = `__sub_${rel.columnName}`;
-    const selectExpr = mode === "exists" ? "1" : "COUNT(*)";
 
     const correlation = this.relationColumnPairs(resolver, rel, RelatedEntity, [joinColumn, referencedColumn]).map(
       ([fk, ref]): [string, string] => [
         `${this.em.wrap(innerAlias)}.${this.em.wrap(ref)}`,
-        `${this.em.wrap(sourceAlias)}.${this.em.wrap(fk)}`,
+        internalState(this).databaseColumn(sourceAlias, fk),
       ],
     );
 
-    const subQb = newSelectQueryBuilder<any>(RelatedEntity, innerAlias, this.em);
-    subQb.propertyToColumnMap = this.buildPropertyToColumnMapFromMetadata(relatedMeta);
-    subQb.aliasRegistry.set(innerAlias, {
-      entity: RelatedEntity,
-      tableName: relatedMeta.name,
-      propertyToColumnMap: subQb.propertyToColumnMap,
-    });
-    subQb.dialectExpression = this.dialectExpression;
-    // The subquery inherits the outer builder's soft-delete stance as it
-    // stands when the relation predicate is declared; the callback may
-    // still lift it per relation with `sub.withDeleted()`.
-    subQb.withDeletedFlag = this.withDeletedFlag;
-    subQb.withoutTenantScopeFlag = this.withoutTenantScopeFlag;
-
-    for (const [inner, outer] of correlation) {
-      subQb.whereClauses.push(Conditions.compareColumns(inner, "=", outer));
-    }
-    if (fn) fn(subQb);
-
-    subQb.appendSoftDeletePredicate(subQb.whereClauses, RelatedEntity, innerAlias);
-    this.appendTenantPredicate(subQb.whereClauses, RelatedEntity, innerAlias);
-
-    const innerWhere = subQb.whereClauses.length > 0
-      ? sql`WHERE ${join(subQb.whereClauses, " AND ")}`
-      : sql``;
-
-    return sql`SELECT ${raw(selectExpr)} FROM ${raw(this.em.wrapTable(relatedMeta.name))} AS ${raw(this.em.wrap(innerAlias))} ${innerWhere}`;
+    return this.correlatedSubquery(RelatedEntity, relatedMeta, innerAlias, correlation, mode, fn);
   }
 
   private buildO2MSubquery(
@@ -788,42 +766,15 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const pk = sourceMeta ? this.keyColumnIn(sourceMeta, reverseRel?.references) : "id";
 
     const innerAlias = `__sub_${rel.propertyKey}`;
-    const selectExpr = mode === "exists" ? "1" : "COUNT(*)";
 
     const correlation = this.relationColumnPairs(resolver, reverseRel ?? {}, sourceEntity, [fkColumn, pk]).map(
       ([fk, ref]): [string, string] => [
         `${this.em.wrap(innerAlias)}.${this.em.wrap(fk)}`,
-        `${this.em.wrap(sourceAlias)}.${this.em.wrap(ref)}`,
+        internalState(this).databaseColumn(sourceAlias, ref),
       ],
     );
 
-    const subQb = newSelectQueryBuilder<any>(RelatedEntity, innerAlias, this.em);
-    subQb.propertyToColumnMap = propToCol;
-    subQb.aliasRegistry.set(innerAlias, {
-      entity: RelatedEntity,
-      tableName: relatedMeta.name,
-      propertyToColumnMap: propToCol,
-    });
-    subQb.dialectExpression = this.dialectExpression;
-    // The subquery inherits the outer builder's soft-delete stance as it
-    // stands when the relation predicate is declared; the callback may
-    // still lift it per relation with `sub.withDeleted()`.
-    subQb.withDeletedFlag = this.withDeletedFlag;
-    subQb.withoutTenantScopeFlag = this.withoutTenantScopeFlag;
-
-    for (const [inner, outer] of correlation) {
-      subQb.whereClauses.push(Conditions.compareColumns(inner, "=", outer));
-    }
-    if (fn) fn(subQb);
-
-    subQb.appendSoftDeletePredicate(subQb.whereClauses, RelatedEntity, innerAlias);
-    this.appendTenantPredicate(subQb.whereClauses, RelatedEntity, innerAlias);
-
-    const innerWhere = subQb.whereClauses.length > 0
-      ? sql`WHERE ${join(subQb.whereClauses, " AND ")}`
-      : sql``;
-
-    return sql`SELECT ${raw(selectExpr)} FROM ${raw(this.em.wrapTable(relatedMeta.name))} AS ${raw(this.em.wrap(innerAlias))} ${innerWhere}`;
+    return this.correlatedSubquery(RelatedEntity, relatedMeta, innerAlias, correlation, mode, fn);
   }
 
   private buildO2OSubquery(
@@ -840,15 +791,30 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     }
 
     const innerAlias = `__sub_${rel.propertyKey}`;
-    const selectExpr = mode === "exists" ? "1" : "COUNT(*)";
 
     const correlation = this.oneToOneColumnPairs(resolver, rel, sourceAlias, RelatedEntity, relatedMeta).map(
       ([sourceColumn, relatedColumn]): [string, string] => [
         `${this.em.wrap(innerAlias)}.${this.em.wrap(relatedColumn)}`,
-        `${this.em.wrap(sourceAlias)}.${this.em.wrap(sourceColumn)}`,
+        internalState(this).databaseColumn(sourceAlias, sourceColumn),
       ],
     );
 
+    return this.correlatedSubquery(RelatedEntity, relatedMeta, innerAlias, correlation, mode, fn);
+  }
+
+  /**
+   * `SELECT 1` or `SELECT COUNT(*)` over the rows of `RelatedEntity` that
+   * `correlation` ties to a row of the outer query, each pair a column of
+   * the subquery and one of the outer.
+   */
+  private correlatedSubquery(
+    RelatedEntity: ClazzType<any>,
+    relatedMeta: EntityScannerMetadata,
+    innerAlias: string,
+    correlation: ReadonlyArray<[inner: string, outer: string]>,
+    mode: "exists" | "count",
+    fn?: (subQb: SelectQueryBuilder<any, any>) => void,
+  ): Sql {
     const subQb = newSelectQueryBuilder<any>(RelatedEntity, innerAlias, this.em);
     subQb.propertyToColumnMap = this.buildPropertyToColumnMapFromMetadata(relatedMeta);
     subQb.aliasRegistry.set(innerAlias, {
@@ -875,7 +841,10 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
       ? sql`WHERE ${join(subQb.whereClauses, " AND ")}`
       : sql``;
 
-    return sql`SELECT ${raw(selectExpr)} FROM ${raw(this.em.wrapTable(relatedMeta.name))} AS ${raw(this.em.wrap(innerAlias))} ${innerWhere}`;
+    // A child of a JOINED hierarchy has its inherited columns on the root's table.
+    const source = this.hierarchyJoinSource(RelatedEntity, false);
+    const from = source ? sql`(${source})` : raw(this.em.wrapTable(relatedMeta.name));
+    return sql`SELECT ${raw(mode === "exists" ? "1" : "COUNT(*)")} FROM ${from} AS ${raw(this.em.wrap(innerAlias))} ${innerWhere}`;
   }
 
   /**

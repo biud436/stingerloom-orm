@@ -611,7 +611,9 @@ export class SelectQueryBuilder<
       return;
     }
     if (this.selectColumns === "*") {
-      this.selectColumns = [`${this.em.wrap(this.alias)}.*`, fragment];
+      // A JOINED child's columns are in two tables.
+      const own = this.tptSelectColumns ?? [`${this.em.wrap(this.alias)}.*`];
+      this.selectColumns = [...own, fragment];
     } else {
       (this.selectColumns as string[]).push(fragment);
     }
@@ -1957,6 +1959,7 @@ export class SelectQueryBuilder<
     clonedState.polymorphicRootColumns = state.polymorphicRootColumns;
     clonedState.tpcRowPruner = state.tpcRowPruner;
     clonedState.stiRowShape = state.stiRowShape;
+    clonedState.joinedChildColumns = state.joinedChildColumns;
     clonedState.explicitColumns = new Set(state.explicitColumns);
     clonedState.toOneAliases = new Set(state.toOneAliases);
     return cloned;

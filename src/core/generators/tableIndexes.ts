@@ -16,6 +16,10 @@ import {
 } from "../../decorators/FullTextIndex";
 import { JSON_INDEX_TOKEN, JsonIndexMetadata } from "../../decorators/JsonIndex";
 import { InheritanceResolver } from "../InheritanceResolver";
+import { joinedRootColumns } from "../JoinedChildSource";
+import { buildKeyColumnMap } from "../PropertyColumnMap";
+import { columnsOf } from "../relationKeys";
+import { generatorRelationResolver } from "./tableRelations";
 
 const INHERITANCE = new InheritanceResolver();
 
@@ -57,17 +61,34 @@ function ownTableIndexes<M>(
 
 /**
  * The property-level `@Index()` declarations on `entity`'s table. A JOINED
- * child may declare an indexed property of the root again: the column and its
- * index stay on the root's table.
+ * child may declare a column of the root's table again: the column and its
+ * index are on the root's table, whichever class declares the index.
  */
 export function tableSingleIndexes(entity: ClazzType<any>): IndexMetadata[] {
   const read = (target: ClazzType<any>) =>
     Reflect.getMetadata(INDEX_TOKEN, target.prototype) as IndexMetadata[] | undefined;
   const own = ownTableIndexes(entity, read);
   const root = INHERITANCE.getRoot(entity);
-  if (!root || root === entity || INHERITANCE.getStrategy(entity) !== "JOINED") return own;
-  const ofRoot = new Set((read(root) ?? []).map((index) => index.name));
-  return own.filter((index) => !ofRoot.has(index.name));
+  if (!root || INHERITANCE.getStrategy(entity) !== "JOINED") return own;
+
+  const resolver = generatorRelationResolver();
+  const rootColumns = joinedRootColumns(resolver, root);
+  const columnOf = (target: ClazzType<any>, index: IndexMetadata) =>
+    buildKeyColumnMap({ target, columns: [...columnsOf(target)] }, resolver).get(index.name) ?? index.name;
+  if (root !== entity) return own.filter((index) => !rootColumns.has(columnOf(entity, index)));
+
+  const indexed = new Set(own.map((index) => columnOf(root, index)));
+  for (const child of INHERITANCE.getConcreteEntities(root)) {
+    if (child === root) continue;
+    for (const index of read(child) ?? []) {
+      const column = columnOf(child, index);
+      if (!rootColumns.has(column) || indexed.has(column)) continue;
+      indexed.add(column);
+      // Named by its column: the root may have no property for it.
+      own.push({ ...index, name: column });
+    }
+  }
+  return own;
 }
 
 /** The class-level `@Index([...])` declarations on `entity`'s table. */

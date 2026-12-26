@@ -1314,7 +1314,7 @@ export abstract class SelectQueryBuilderExecution<
       inner.setDatabaseType(dbType);
       inner.select(["1"]);
       this.applyCountSource(inner);
-      inner.groupBy(this.groupByCols);
+      inner.groupBy(internalState(this).groupByKeys());
       if (this.havingClauses.length > 0) {
         inner.having(this.havingClauses);
       }

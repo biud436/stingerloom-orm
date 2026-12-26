@@ -6,6 +6,7 @@ import { ColumnMetadata } from "../../scanner/ColumnScanner";
 import {
   RELATION_COLUMN_TOKEN,
   RelationColumnMetadata,
+  relationJoinColumns,
 } from "../../decorators/RelationColumn";
 import {
   COMPUTED_COLUMN_TOKEN,
@@ -19,6 +20,7 @@ import { InheritanceResolver } from "../InheritanceResolver";
 import { DefaultNamingStrategy } from "./NamingStrategy";
 import {
   collectTableForeignKeys,
+  collectTableRelations,
   generatorRelationResolver,
 } from "./tableRelations";
 
@@ -174,6 +176,12 @@ function collectDeclaredTableColumns<T>(
     const root = inheritance.getRoot(owner);
     if (!root) return columns;
     const inherited = new Set(collectEntityColumns(root).map((c) => c.name));
+    const { manyToOnes, oneToOnes } = collectTableRelations(root, generatorRelationResolver());
+    for (const { relation } of [...manyToOnes, ...oneToOnes]) {
+      for (const ref of relationJoinColumns(relation)) inherited.add(ref.name);
+    }
+    const discriminator = inheritance.getDiscriminatorColumn(owner);
+    if (discriminator) inherited.add(discriminator.name);
     return columns.filter((c) => c.options.primary || !inherited.has(c.name));
   }
 

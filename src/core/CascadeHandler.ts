@@ -21,8 +21,6 @@ import { TransactionSessionManager } from "../dialects/TransactionSessionManager
 import { runScopeExempt } from "./entity-manager/scope-exemption";
 import { rowClassOf } from "./rowClass";
 import { statedRelation } from "./LazyLoader";
-import { isJoinedChild, redeclaresRootJoinColumn } from "./JoinedChildSource";
-import { InheritanceResolver } from "./InheritanceResolver";
 import {
   byRowClass,
   carriedKey,
@@ -1026,8 +1024,7 @@ export class CascadeHandler {
    * - in the primary key: save() finds the row by that property, so the new
    *   key goes under the other names. A key property that has one of those
    *   names is still overwritten;
-   * - converted on write only: the stored key would be converted again;
-   * - in the table of a JOINED child while the root's holds the relation's.
+   * - converted on write only: the stored key would be converted again.
    */
   private writeKeysOf(
     entity: ClazzType<any>,
@@ -1035,8 +1032,6 @@ export class CascadeHandler {
     rel: { joinColumn?: string; option?: { fkProperty?: string } } | undefined,
   ): CascadeWriteKeys {
     const columns = columnsOf(entity);
-    const inheritance = new InheritanceResolver();
-    const root = isJoinedChild(inheritance, entity) ? inheritance.getRoot(entity) : null;
     const property = rel?.joinColumn && declaredKeyProperty(relation, rel.joinColumn, columns);
     const column = columns.find((col) => col.name === rel?.joinColumn);
     const declared =
@@ -1044,8 +1039,7 @@ export class CascadeHandler {
       property !== relation &&
       !!column &&
       !column.options?.primary &&
-      !convertsOnWriteOnly(column) &&
-      !(root && redeclaresRootJoinColumn(this.resolver, entity, root, column.name));
+      !convertsOnWriteOnly(column);
     return {
       declared,
       fkColumn: declared ? property : this.joinColumnField(entity, relation, rel),

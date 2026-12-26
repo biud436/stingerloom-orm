@@ -470,6 +470,28 @@ const cards = await em.find(CreditCardPayment, {
 });
 ```
 
+A child can also declare the join column of a root's relation, to have a property for the key. The column stays on the root's table, and the child's table gets none:
+
+```typescript
+@Entity()
+@Inheritance({ strategy: "JOINED" })
+export class Animal {
+  @PrimaryGeneratedColumn()
+  id!: number;
+
+  @ManyToOne(() => Owner, (owner) => owner.animals)
+  @RelationColumn({ name: "owner_id" })
+  owner!: Owner;
+}
+
+@Entity()
+@DiscriminatorValue("dog")
+export class Dog extends Animal {
+  @Column({ type: "int", name: "owner_id", nullable: true })
+  ownerId!: number | null; // animal.owner_id
+}
+```
+
 ### A relation that targets a child
 
 A relation of another entity can point at a child -- `Refund.payment` typed `CreditCardPayment`, `Bank.cards`, a ManyToMany of card payments. The child's row is split between its table and the root's, so every read of the relation -- the JOIN of a ManyToOne or owning OneToOne, the batched OneToMany, ManyToMany and inverse OneToOne reads, a cursor page's to-one reads, the query builder's relation joins -- reads the child's table joined to the root's, the way `find(CreditCardPayment)` does. The inherited columns are there, and a relation's `where` / `orderBy` / `take` -- or a query builder `where("p.amount", ...)` on the join alias -- can name them.

@@ -26,6 +26,7 @@ import {
   tableSingleIndexes,
   tableUniqueIndexes,
 } from "./generators/tableIndexes";
+import { joinedRootColumns } from "./JoinedChildSource";
 import { catalogName, fitGeneratedIndexName } from "./generators/catalogName";
 import {
   ENTITY_TOKEN,
@@ -556,8 +557,11 @@ export class SchemaRegistrar {
           const ownColNames = new Set(
             ownCols.map((c: any) => c.propertyKey ?? c.name),
           );
+          const root = this.inheritanceResolver.getRoot(TargetEntity);
+          const rootColumns = root ? joinedRootColumns(this.resolver, root) : new Set<string>();
           tptDdlColumns = metadata.columns.filter(
-            (c: any) => c.options?.primary || ownColNames.has(c.propertyKey ?? c.name),
+            (c: any) =>
+              c.options?.primary || (ownColNames.has(c.propertyKey ?? c.name) && !rootColumns.has(c.name)),
           );
         }
       }

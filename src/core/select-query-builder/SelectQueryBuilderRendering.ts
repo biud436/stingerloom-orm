@@ -176,7 +176,7 @@ export abstract class SelectQueryBuilderRendering<T> extends SelectQueryBuilderI
 
     // GROUP BY
     if (this.groupByCols.length > 0) {
-      qb.groupBy(this.groupByCols);
+      qb.groupBy(internalState(this).groupByKeys());
     }
 
     // HAVING
