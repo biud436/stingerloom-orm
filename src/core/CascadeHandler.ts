@@ -20,6 +20,7 @@ import { EntityMetadataNotFoundError } from "../errors/EntityMetadataNotFoundErr
 import { TransactionSessionManager } from "../dialects/TransactionSessionManager";
 import { runScopeExempt } from "./entity-manager/scope-exemption";
 import { rowClassOf } from "./rowClass";
+import { redeclaresRootJoinColumn } from "./JoinedChildSource";
 import {
   byRowClass,
   carriedKey,
@@ -1022,7 +1023,8 @@ export class CascadeHandler {
    * - the relation property itself;
    * - in the primary key: save() finds the row by the key it has, so the new
    *   one goes beside it;
-   * - converted on write only: the stored key would be converted again.
+   * - converted on write only: the stored key would be converted again;
+   * - in the table of a JOINED child while the root's holds the relation's.
    */
   private writeKeysOf(
     entity: ClazzType<any>,
@@ -1037,7 +1039,8 @@ export class CascadeHandler {
       property !== relation &&
       !!column &&
       !column.options?.primary &&
-      !convertsOnWriteOnly(column);
+      !convertsOnWriteOnly(column) &&
+      !redeclaresRootJoinColumn(this.resolver, entity, column.name);
     return {
       declared,
       fkColumn: declared ? property : this.joinColumnField(entity, relation, rel),

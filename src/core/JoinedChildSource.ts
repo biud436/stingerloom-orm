@@ -4,6 +4,7 @@ import { ClazzType } from "../utils";
 import type { ColumnMetadata } from "../scanner/ColumnScanner";
 import { InheritanceResolver } from "./InheritanceResolver";
 import { RelationMetadataResolver } from "./RelationMetadataResolver";
+import { columnsOf } from "./relationKeys";
 import { relationJoinColumns } from "../decorators/RelationColumn";
 import { collectTableComputedColumns, declaredComputedColumns } from "./generators/entityColumns";
 
@@ -78,6 +79,26 @@ export function joinedChildJoinColumns(
     }
   }
   return columns;
+}
+
+/**
+ * Whether `child`, a JOINED child, declares as a column of its own a join
+ * column that its root holds for a relation without declaring it. Both tables
+ * then have the column: the relation is read and written in the root's, the
+ * declared property in the child's.
+ */
+export function redeclaresRootJoinColumn(
+  resolver: RelationMetadataResolver,
+  child: ClazzType<any>,
+  joinColumn: string,
+): boolean {
+  const inheritance = new InheritanceResolver();
+  const root = isJoinedChild(inheritance, child) ? inheritance.getRoot(child) : null;
+  if (!root) return false;
+  return (
+    joinedRootColumns(resolver, root).has(joinColumn) &&
+    !columnsOf(root).some((col) => col.name === joinColumn)
+  );
 }
 
 /**
