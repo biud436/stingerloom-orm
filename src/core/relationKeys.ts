@@ -85,7 +85,10 @@ export function carriedKey(
  * The property a row states the single-column key of `relation` under when it
  * names no related entity: `${relation}Id`. An unrelated `@Column` may have
  * that name. The key is then under the property that declares the join column,
- * or under the configured `fkProperty`. With neither, the name stays the key's.
+ * or under the configured `fkProperty`. With neither it is under the join
+ * column's own name, or both names together when that is another property.
+ *
+ * `columns` are the ones a row of the entity holds (see {@link columnsOf}).
  */
 export function relationKeyProperty(
   relation: string,
@@ -97,7 +100,25 @@ export function relationKeyProperty(
   const namesake = columns?.find((col) => (col.propertyKey ?? col.name) === property);
   if (!joinColumn || !namesake || namesake.name === joinColumn) return property;
   const declared = columns?.find((col) => col.name === joinColumn);
-  return declared ? (declared.propertyKey ?? declared.name) : (fkProperty ?? property);
+  if (declared) return declared.propertyKey ?? declared.name;
+  const taken = joinColumn === relation || isOtherProperty(columns, joinColumn);
+  return fkProperty ?? (taken ? `${relation}_${joinColumn}` : joinColumn);
+}
+
+/**
+ * The property of the `@Column` that declares the join column of `relation`,
+ * which a read puts the key under. Undefined without one, and for a `@Column`
+ * on the relation itself that is spelled like the join column: the related
+ * entity goes there, so the key has the name `relationKeyProperty` gives.
+ */
+export function declaredKeyProperty(
+  relation: string,
+  joinColumn: string,
+  columns: readonly ColumnMetadata[],
+): string | undefined {
+  const declared = columns.find((col) => col.name === joinColumn);
+  const property = declared && (declared.propertyKey ?? declared.name);
+  return property === relation && property === joinColumn ? undefined : property;
 }
 
 /** A `@ManyToOne` or owning `@OneToOne` with a single-column key, its join column resolved. */
@@ -148,17 +169,17 @@ export function rowPropertyOf(rowClass: ClazzType<any>, column: string): string 
  * key of `relation` under; the first one with a value counts.
  *
  * A read puts the key under the property that declares the join column. When
- * that property has the column's own name, or no `@Column` declares the
- * column, the key is under the `fkProperty` or `${relation}Id` instead, and
- * under the column's name for a relation without `@RelationColumn`. Without a
- * join column the relation's own name stands for it.
+ * none does (see {@link declaredKeyProperty}), the key is under the
+ * `fkProperty` or `${relation}Id` instead, and under the column's name for a
+ * relation without `@RelationColumn`. Without a join column the relation's
+ * own name stands for it.
  */
 export function relationKeyProperties(rowClass: ClazzType<any>, relation: string, rel: KeyedRelation): string[] {
   const { joinColumn, option } = rel;
   if (!joinColumn) return [option?.fkProperty ?? `${relation}Id`, relation];
-  const property = rowPropertyOf(rowClass, joinColumn);
-  if (property !== joinColumn) return [property];
   const columns = columnsOf(rowClass);
+  const property = declaredKeyProperty(relation, joinColumn, columns);
+  if (property !== undefined) return [property];
   const shadow = option?.fkProperty ?? relationKeyProperty(relation, joinColumn, columns);
   return isOtherProperty(columns, joinColumn) ? [shadow] : [shadow, joinColumn];
 }

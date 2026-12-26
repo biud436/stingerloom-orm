@@ -41,7 +41,7 @@ import {
   sharedColumnConflict,
   sharedPrimaryKeyConflict,
 } from "./entity-manager/CompositeKey";
-import { relationKeyProperty, storedKeyValue } from "./relationKeys";
+import { columnsOf, relationKeyProperty, storedKeyValue } from "./relationKeys";
 import { buildWhereValueTransform, type WhereValueTransform } from "./WhereValueTransform";
 
 /** The relation kinds {@link RelationMetadataResolver} caches lookups for. */
@@ -807,8 +807,7 @@ export class RelationMetadataResolver {
     relation: string,
     rel: { joinColumn?: string; option?: { fkProperty?: string } } | undefined,
   ): string {
-    const columns = this.resolveEntityMetadata(entity)?.columns;
-    return relationKeyProperty(relation, rel?.joinColumn, columns, rel?.option?.fkProperty);
+    return relationKeyProperty(relation, rel?.joinColumn, columnsOf(entity), rel?.option?.fkProperty);
   }
 
   /**
@@ -856,7 +855,7 @@ export class RelationMetadataResolver {
         propertyKey: rel.columnName,
         joinColumn: rel.joinColumn,
         getRelatedEntity: () => rel.getMappingEntity() as ClazzType<unknown>,
-        keyProperty: relationKeyProperty(rel.columnName, rel.joinColumn, columns, rel.option?.fkProperty),
+        keyProperty: this.relationKeyProperty(entity, rel.columnName, rel),
         fkProperty: rel.option?.fkProperty,
         references: rel.references,
         joinColumns: relationJoinColumns(rel),
@@ -869,7 +868,7 @@ export class RelationMetadataResolver {
         propertyKey: rel.propertyKey,
         joinColumn: rel.joinColumn,
         getRelatedEntity: rel.getRelatedEntity as () => ClazzType<unknown>,
-        keyProperty: relationKeyProperty(rel.propertyKey, rel.joinColumn, columns, rel.option?.fkProperty),
+        keyProperty: this.relationKeyProperty(entity, rel.propertyKey, rel),
         fkProperty: rel.option?.fkProperty,
         joinColumns: relationJoinColumns(rel),
         toStored,

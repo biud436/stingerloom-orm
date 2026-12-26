@@ -22,7 +22,7 @@ import { ClazzType } from "../utils";
 import { ColumnMetadata } from "../scanner/ColumnScanner";
 import { resolveOneToOneJoinColumns } from "./RelationMetadataResolver";
 import { columnMetadataRead } from "./ColumnReadTransform";
-import { isOtherProperty, relationKeyProperty } from "./relationKeys";
+import { declaredKeyProperty, isOtherProperty, relationKeyProperty } from "./relationKeys";
 
 export type ForeignObject<T = any> = { [key: string]: T };
 
@@ -100,6 +100,8 @@ interface CachedColumnInfo {
    * plus each undeclared column of a key over several columns, mapped to itself)
    */
   remapMap: Map<string, string> | null;
+  /** Whether a row key is a column of a JOINed relation, by row key (see `isJoinedColumn`). */
+  joinedColumns: Map<string, boolean>;
   /** True if any column has a transformer or transform function */
   hasTransformers: boolean;
   /** Columns that have transformer.from or legacy transform */
@@ -160,7 +162,13 @@ function getCachedColumnInfo(entityClass: MyClassConstructor<any>): CachedColumn
   );
 
   if (!columns || columns.length === 0) {
-    cached = { columns: [], remapMap: null, hasTransformers: false, transformColumns: [] };
+    cached = {
+      columns: [],
+      remapMap: null,
+      joinedColumns: new Map(),
+      hasTransformers: false,
+      transformColumns: [],
+    };
     columnInfoCache.set(entityClass, cached);
     return cached;
   }
@@ -219,6 +227,7 @@ function getCachedColumnInfo(entityClass: MyClassConstructor<any>): CachedColumn
 
     for (const rel of relationColumns) {
       if (!rel.name || !rel.propertyKey) continue;
+      if (declaredKeyProperty(rel.propertyKey, rel.name, columns) !== undefined) continue;
       const shadow =
         fkPropertyByRelationProp.get(rel.propertyKey) ??
         relationKeyProperty(rel.propertyKey, rel.name, columns);
@@ -257,6 +266,7 @@ function getCachedColumnInfo(entityClass: MyClassConstructor<any>): CachedColumn
   cached = {
     columns,
     remapMap,
+    joinedColumns: new Map(),
     hasTransformers: transformColumns.length > 0,
     transformColumns,
   };
@@ -283,6 +293,27 @@ function remapRowToPropertyKeys(
   return remapped;
 }
 
+/**
+ * Whether `key` of a row of `entityClass` is a column of a relation the read
+ * JOINed (see {@link joinedColumnAlias}) and not one of the entity's own.
+ */
+function isJoinedColumn(entityClass: MyClassConstructor<any>, key: string): boolean {
+  const { columns, joinedColumns } = getCachedColumnInfo(entityClass);
+  let joined = joinedColumns.get(key);
+  if (joined === undefined) {
+    const { manyToOne, oneToOne } = getCachedRelationInfo(entityClass);
+    const relations = [
+      ...(manyToOne ?? []).map((rel) => rel.columnName),
+      ...(oneToOne ?? []).map((rel) => rel.propertyKey),
+    ];
+    joined =
+      relations.some((relation) => key.startsWith(joinedColumnAlias(relation, ""))) &&
+      !columns.some((col) => col.name === key);
+    joinedColumns.set(key, joined);
+  }
+  return joined;
+}
+
 /** `row` without the keys in `omit`. */
 function withoutKeys(row: any, omit: readonly string[]): any {
   if (!row || typeof row !== "object") return row;
@@ -292,8 +323,6 @@ function withoutKeys(row: any, omit: readonly string[]): any {
 }
 
 export class ResultTransformer implements BaseResultTransformer {
-  private static PropertySeparator = "_";
-
   /**
    * Returns true when the query result is empty.
    */
@@ -330,18 +359,14 @@ export class ResultTransformer implements BaseResultTransformer {
     const { remapMap } = getCachedColumnInfo(entityClass);
 
     for (const key in row) {
-      // A row key with a remap entry is a base column on this entity (e.g.
-      // snake_case @Column like `created_at` → `createdAt`, or
-      // @RelationColumn FK like `project_id` → `projectId`). Underscore
-      // does not imply "joined relation column" in that case — only keys
-      // with no remap entry are candidates for the foreign-object handler.
+      // A row key with a remap entry is a column of this entity (e.g.
+      // `created_at` → `createdAt`, or a @RelationColumn FK like
+      // `project_id` → `projectId`). So is every other key, `full_name`
+      // included, except the columns of the JOINed relations.
       const remapped = remapMap?.get(key);
       if (remapped !== undefined) {
         baseEntity[remapped] = row[key];
-        continue;
-      }
-      const isUnderScored = key.includes(ResultTransformer.PropertySeparator);
-      if (!isUnderScored) {
+      } else if (!isJoinedColumn(entityClass, key)) {
         baseEntity[key] = row[key];
       }
     }

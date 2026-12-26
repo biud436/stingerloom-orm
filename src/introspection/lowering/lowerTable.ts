@@ -95,17 +95,13 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
   const relationOnly = new Set([...relationColumns].filter((c) => !declared.has(c)));
   const isBeside = ({ columns: [column, ...rest] }: ForeignKeyIR) =>
     rest.length === 0 && declared.has(column) && !primaryKey.has(column);
-  const beside = new Set(relationFks.filter(isBeside).map((fk) => fk.columns[0]));
 
   // ── Property names ──────────────────────────────────────────────────────
   const namer = new PropertyNamer();
   const propertyOf = new Map<string, string>();
   table.columns.forEach((col, i) => {
     if (relationOnly.has(col.name)) return;
-    const name = columnNameToPropertyName(col.name) || `column${i + 1}`;
-    // Beside a relation, the ORM reads a join column into the declared property
-    // only when the property is not spelled like the column.
-    propertyOf.set(col.name, namer.claim(beside.has(col.name) && name === col.name ? `${name}Key` : name));
+    propertyOf.set(col.name, namer.claim(columnNameToPropertyName(col.name) || `column${i + 1}`));
   });
   const relationNames = new Map<ForeignKeyIR, string>();
   const nameRelation = (fk: ForeignKeyIR, fallback: string[] = []) => {

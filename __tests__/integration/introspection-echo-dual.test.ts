@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseClient } from "../../src/DatabaseClient";
 import { ENTITY_TOKEN } from "../../src/decorators/Entity";
+import { MANY_TO_ONE_TOKEN } from "../../src/decorators/ManyToOne";
 import type { EntityCodeStyle } from "../../src/introspection/EntityCodeBuilder";
 import {
   GeneratedEntity,
@@ -367,16 +368,20 @@ describe.each(drivers)(
       await em.save(City, city);
       expect(await read()).toMatchObject({ countryCode: "KR", countryStatus: null });
 
-      await em.save(Twin, { cityZipKey: "1", statusKey: "live" });
-      const where = { cityZipKey: "1" };
+      await em.save(Twin, { cityZip: "1", status: "live" });
+      const where = { cityZip: "1" };
       const twin = await em.findOne(Twin, { where });
-      expect(twin).toMatchObject({ cityZipKey: "1", statusKey: "live" });
-      twin.statusKey = null;
+      expect(twin).toMatchObject({ cityZip: "1", status: "live" });
+      twin.status = null;
       await em.save(Twin, twin);
-      expect(await em.findOne(Twin, { where, relations: ["cityZip"] })).toMatchObject({
-        cityZipKey: "1",
-        statusKey: null,
-        cityZip: { id: city.id },
+      // The column takes the usual name of the relation, which is named after its class.
+      const manyToOne: any[] = Reflect.getMetadata(MANY_TO_ONE_TOKEN, Twin);
+      const { columnName: relation } = manyToOne.find((rel) => rel.getMappingEntity() === City);
+      expect(relation).not.toMatch(/^cityZip/);
+      expect(await em.findOne(Twin, { where, relations: [relation] })).toMatchObject({
+        cityZip: "1",
+        status: null,
+        [relation]: { id: city.id },
       });
     }
 
