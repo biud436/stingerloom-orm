@@ -1,6 +1,7 @@
 /**
- * What `stream()` / `streamBatch()` promise on every database: each row of the
- * read, exactly once.
+ * What `stream()` / `streamBatch()`, the raw pipeline and the pages of
+ * `findWithPage()`, `find({ skip, take })` and `paginate()` promise on every
+ * database: each row of the read, exactly once.
  *
  * A stream reads in LIMIT/OFFSET batches, one statement each. PostgreSQL
  * orders rows with equal sort values differently for a different LIMIT /
@@ -10,7 +11,10 @@
  * joined rows while the page counts root entities, and left roots out on
  * every database.
  *
- * Each case compares the stream with the same read done in one statement.
+ * Pages are such statements too, and lost rows the same way.
+ *
+ * Each case compares the stream or the pages with the same read done in one
+ * statement.
  */
 
 import "reflect-metadata";
@@ -19,6 +23,7 @@ import {
   DiscriminatorValue,
   Entity,
   Inheritance,
+  LockMode,
   ManyToOne,
   OneToMany,
   PrimaryColumn,
@@ -28,7 +33,9 @@ import {
   type EntityManager,
   type Relation,
 } from "../../../src";
+import { rawPipelinePlugin } from "../../../src/core/plugin/raw-pipeline";
 import type { DatabaseClientOptions } from "../../../src/core/DatabaseClientOptions";
+import sql from "../../../src/utils/sqlTag";
 import { generateTableName } from "./create-test-entity";
 import { createTestConnection, dropTestTable, type TestConnectionResult } from "./test-connection";
 
@@ -43,6 +50,8 @@ function declareEntities() {
     seat: generateTableName("stream_seat"),
     asset: generateTableName("stream_asset"),
     vehicle: generateTableName("stream_vehicle"),
+    animal: generateTableName("stream_animal"),
+    dog: generateTableName("stream_dog"),
   };
 
   @Entity({ name: tables.author })
@@ -84,7 +93,20 @@ function declareEntities() {
     @Column({ type: "int" }) wheels!: number;
   }
 
-  return { tables, Author, Book, Seat, Asset, Vehicle };
+  @Entity({ name: tables.animal })
+  @Inheritance({ strategy: "JOINED" })
+  class Animal {
+    @PrimaryGeneratedColumn() id!: number;
+    @Column({ type: "int" }) grp!: number;
+  }
+
+  @Entity({ name: tables.dog })
+  @DiscriminatorValue("dog")
+  class Dog extends Animal {
+    @Column({ type: "int" }) paws!: number;
+  }
+
+  return { tables, Author, Book, Seat, Asset, Vehicle, Animal, Dog };
 }
 
 export function defineStreamSuite(label: string, options: Partial<DatabaseClientOptions>): void {
@@ -96,11 +118,12 @@ export function defineStreamSuite(label: string, options: Partial<DatabaseClient
     beforeAll(async () => {
       conn = await createTestConnection({ ...options, synchronize: true, logging: false }, () => {
         model = declareEntities();
-        const { Author, Book, Seat, Asset, Vehicle } = model;
-        return { entities: [Author, Book, Seat, Asset, Vehicle] };
+        const { Author, Book, Seat, Asset, Vehicle, Animal, Dog } = model;
+        return { entities: [Author, Book, Seat, Asset, Vehicle, Animal, Dog] };
       });
       em = conn.em;
-      const { Author, Book, Seat, Asset, Vehicle } = model;
+      em.extend(rawPipelinePlugin());
+      const { Author, Book, Seat, Asset, Vehicle, Dog } = model;
       const range = (n: number) => Array.from({ length: n }, (_, i) => i);
       await em.insertMany(Author, range(AUTHORS).map((i) => ({ name: `a${i}`, grp: (i * 7) % 3, seen: 0 })));
       const authors = await em.find(Author, { orderBy: { id: "ASC" } });
@@ -114,12 +137,13 @@ export function defineStreamSuite(label: string, options: Partial<DatabaseClient
       await em.insertMany(Seat, range(300).map((i) => ({ hall: i % 5, num: i, price: i % 2 })));
       await em.insertMany(Asset, range(200).map((i) => ({ grp: i % 2 })));
       await em.insertMany(Vehicle, range(200).map((i) => ({ grp: i % 2, wheels: 4 })));
+      await em.saveMany(Dog, range(200).map((i) => ({ grp: i % 2, paws: i % 3 })));
     }, 60000);
 
     afterAll(async () => {
       if (!conn) return;
       const { tables } = model;
-      for (const table of [tables.book, tables.author, tables.seat, tables.vehicle, tables.asset]) {
+      for (const table of [tables.book, tables.author, tables.seat, tables.vehicle, tables.asset, tables.dog, tables.animal]) {
         await dropTestTable(table).catch(() => undefined);
       }
       await conn.cleanup();
@@ -225,6 +249,171 @@ export function defineStreamSuite(label: string, options: Partial<DatabaseClient
         const rows: any[] = await collect(projecting((a) => [a.id.count().as("cnt")]).stream(BATCH));
         expect(rows.map((row) => Number(row.cnt))).toEqual([AUTHORS]);
       }, 30000);
+    });
+
+    describe("pages", () => {
+      const SIZE = 20;
+
+      /** The rows of every page, from the first to the last that has any. */
+      async function pages(read: (page: number) => Promise<any[]>): Promise<any[]> {
+        const rows: any[] = [];
+        for (let page = 1; ; page++) {
+          const found = await read(page);
+          rows.push(...found);
+          if (found.length < SIZE) return rows;
+        }
+      }
+      const sortedIds = (rows: Array<{ id: number }>) => rows.map((row) => row.id).sort((a, b) => a - b);
+      const byGroup = { orderBy: { grp: "ASC" } };
+      const windowOf = (page: number) => ({ skip: (page - 1) * SIZE, take: SIZE });
+
+      it.each<[string, () => any, () => object]>([
+        ["ordered by a repeated value", () => model.Author, () => byGroup],
+        ["ordered by a repeated value, descending", () => model.Author, () => ({ orderBy: { grp: "DESC" } })],
+        ["selecting without the key", () => model.Author, () => ({ select: ["name", "grp"], ...byGroup })],
+        ["over a composite key", () => model.Seat, () => ({ orderBy: { price: "ASC" } })],
+        ["over a TABLE_PER_CLASS root whose tables share ids", () => model.Asset, () => byGroup],
+        ["over a JOINED root", () => model.Animal, () => byGroup],
+        ["over a JOINED subclass", () => model.Dog, () => byGroup],
+        ["joined to its parent", () => model.Book, () => ({ relations: ["author"], orderBy: { title: "ASC" } })],
+      ])("findWithPage() %s", async (_name, entity, option) => {
+        const paged = await pages(async (page) =>
+          (await em.findWithPage<any>(entity(), { ...option(), page, pageSize: SIZE } as any)).data,
+        );
+        expect(lines(paged)).toEqual(lines(await em.find<any>(entity(), option() as any)));
+      }, 60000);
+
+      it.each<[string, () => any, () => object]>([
+        ["distinct on columns without the key", () => model.Author, () => ({ select: ["name", "grp"], distinct: true, ...byGroup })],
+        ["distinct over a JOINED subclass", () => model.Dog, () => ({ select: ["grp"], distinct: true, ...byGroup })],
+        ["distinct over a TABLE_PER_CLASS root", () => model.Asset, () => ({ select: ["grp"], distinct: true, ...byGroup })],
+        ["grouped", () => model.Author, () => ({ select: ["grp", "name"], groupBy: ["grp", "name"], ...byGroup })],
+        ["distinct on some of its group keys", () => model.Author, () => ({ select: ["name"], distinct: true, groupBy: ["name", "grp"] })],
+      ])("find() %s", async (_name, entity, option) => {
+        const paged = await pages((page) => em.find<any>(entity(), { ...option(), ...windowOf(page) } as any));
+        const read = await em.find<any>(entity(), option() as any);
+        expect(read.length).toBeGreaterThan(SIZE);
+        expect(lines(paged)).toEqual(lines(read));
+      }, 60000);
+
+      it.each<[string, (page: number) => Promise<any[]>]>([
+        ["find() with skip and take", (page) => em.find(model.Author, { ...byGroup, ...windowOf(page) } as any)],
+        // The first page of a caller that only sets `skip` when there is one.
+        ["find() with take alone on the first page", (page) =>
+          em.find(model.Author, { ...byGroup, ...windowOf(page), ...(page === 1 ? { skip: undefined } : {}) } as any)],
+        ["find() with a limit tuple", (page) =>
+          em.find(model.Author, { ...byGroup, limit: [(page - 1) * SIZE, SIZE] } as any)],
+        ["findAndCount()", async (page) => (await em.findAndCount(model.Author, { ...byGroup, ...windowOf(page) } as any))[0]],
+        ["paginate()", async (page) =>
+          (await em.createQueryBuilder(model.Author, "a").orderBy({ grp: "ASC" }).paginate({ page, pageSize: SIZE })).data],
+        ["paginatePartial()", async (page) =>
+          (await em.createQueryBuilder(model.Author, "a").orderBy({ grp: "ASC" }).paginatePartial({ page, pageSize: SIZE })).data],
+      ])("%s", async (_name, read) => {
+        expect(sortedIds(await pages(read))).toEqual(sortedIds(await em.find(model.Author)));
+      }, 60000);
+
+      it.each<[string, () => any]>([
+        ["joined to its parent by hand", () =>
+          em.createQueryBuilder(model.Book, "b").leftJoin(model.Author, "a", (j) => j.on("b.author_id", "=", "a.id")).orderBy({ title: "ASC" })],
+        ["joined to its children by hand, one row per child", () =>
+          em.createQueryBuilder(model.Author, "a").leftJoin(model.Book, "b", (j) => j.on("b.author_id", "=", "a.id")).addSelect("b.title", "title").orderBy({ grp: "ASC" })],
+        ["joined to a table by name, ordered by its key too", () =>
+          em.createQueryBuilder(model.Author, "a").leftJoin(model.tables.book, "link", sql`link.author_id = a.id`)
+            .addSelect("link.title", "title").orderBy({ grp: "ASC" }).addOrderBy("link.id", "ASC")],
+        ["joined to its children through a table joined by name", () =>
+          em.createQueryBuilder(model.Author, "a").innerJoin(model.tables.book, "link", sql`link.author_id = a.id`)
+            .innerJoin(model.Book, "b", (j) => j.on("link.id", "=", "b.id")).addSelect("b.title", "title").orderBy({ grp: "ASC" })],
+        ["distinct on an alias without quotes", () =>
+          em.createQueryBuilder(model.Author, "a").selectRaw(["UPPER(name) AS upper_name"]).setDistinct()],
+        ["distinct on a Korean alias without quotes", () =>
+          em.createQueryBuilder(model.Author, "a").selectRaw(["UPPER(name) AS 이름"]).setDistinct()],
+        ["distinct on some of its group keys", () =>
+          em.createQueryBuilder(model.Author, "a").select(["name"]).setDistinct().groupBy(["name", "grp"])],
+        ["with a scalar subquery inside an expression", () =>
+          em.createQueryBuilder(model.Author, "a").orderBy({ grp: "ASC" }).addSelect("COALESCE((SELECT COUNT(*) FROM " + em.wrap(model.tables.book) + "), 0)", "n")],
+      ])("paginatePartial() %s", async (_name, build) => {
+        const paged = await pages(async (page) => (await build().paginatePartial({ page, pageSize: SIZE })).data);
+        const read = await build().getPartialMany();
+        expect(read.length).toBeGreaterThan(SIZE);
+        expect(lines(paged)).toEqual(lines(read));
+      }, 60000);
+
+      it("paginate() with the children selected, counting root entities", async () => {
+        const build = () => em.createQueryBuilder(model.Author, "a").orderBy({ grp: "ASC" }).leftJoinRelationAndSelect("books", "b");
+        const paged = await pages(async (page) => (await build().paginate({ page, pageSize: SIZE })).data);
+        expect(sortedIds(paged)).toEqual(sortedIds(await em.find(model.Author)));
+        expect(paged.flatMap((a) => a.books ?? [])).toHaveLength(await em.count(model.Book));
+      }, 60000);
+
+      it("completes the order of a page only", () => {
+        const orderOf = (text: string) => (/ORDER BY (.*?)(?: LIMIT| FOR |$)/s.exec(text)?.[1] ?? "").replace(/["`]/g, "").trim();
+        const find = (entity: any, option: object): string =>
+          orderOf((em as any).readExecutor.buildFindStatement(entity, option).sql);
+        expect(find(model.Author, { orderBy: { grp: "DESC" }, skip: 20, take: 20 })).toBe("grp DESC, id DESC");
+        expect(find(model.Author, { take: 20 })).toBe("id ASC");
+        expect(find(model.Author, { ...byGroup, limit: [0, 20] })).toBe("grp ASC, id ASC");
+        expect(find(model.Seat, { orderBy: { num: "ASC" }, skip: 20 })).toBe("num ASC, hall ASC");
+        expect(find(model.Author, { ...byGroup, limit: 20 })).toBe("grp ASC");
+        expect(find(model.Author, byGroup)).toBe("grp ASC");
+
+        const builder = em.createQueryBuilder(model.Author, "a").orderBy({ grp: "ASC" });
+        expect(orderOf(builder.limit(20).offset(20).getSql().text)).toBe("a.grp ASC");
+        expect(orderOf((builder as any).pageOf(2, 20).getSql().text)).toBe("a.grp ASC, a.id ASC");
+        // A key that matches one row at most stays out: MariaDB would sort the whole join.
+        const orderOfJoin = (on: (join: any) => any): string =>
+          orderOf((em.createQueryBuilder(model.Book, "b").leftJoin(model.Author, "a", on) as any).pageOf(1, 20).getSql().text);
+        expect(orderOfJoin((j) => j.on("b.author_id", "=", "a.id"))).toBe("b.id ASC");
+        expect(orderOfJoin((j) => j.on("a.id", "=", "b.author_id").onNotNull("a.name"))).toBe("b.id ASC");
+        expect(orderOfJoin((j) => j.on("b.author_id", ">=", "a.id"))).toBe("b.id ASC, a.id ASC");
+        expect(orderOfJoin((j) => j.on("a.grp", "=", "b.id"))).toBe("b.id ASC, a.id ASC");
+        expect(orderOfJoin((j) => j.onVal("a.id", "=", 1))).toBe("b.id ASC");
+        expect(orderOfJoin((j) => j.onVal("a.id", "=", sql`ANY(${"{1,2}"})`))).toBe("b.id ASC, a.id ASC");
+        // Through a table joined by name, whose rows only the joined key tells apart.
+        const through = em
+          .createQueryBuilder(model.Author, "a")
+          .innerJoin(model.tables.book, "link", sql`link.author_id = a.id`)
+          .innerJoin(model.Book, "b", (j) => j.on("link.id", "=", "b.id"));
+        expect(orderOf((through as any).pageOf(1, 20).getSql().text)).toBe("a.id ASC, b.id ASC");
+        if (options.type === "sqlite") return;
+        const lock = LockMode.PESSIMISTIC_WRITE;
+        expect(find(model.Author, { ...byGroup, take: 20, lock })).toBe("grp ASC");
+        expect(orderOf((builder.forUpdate() as any).pageOf(2, 20).getSql().text)).toBe("a.grp ASC");
+      });
+
+      it("without an order, while the rows of each page are updated", async () => {
+        const paged = await pages(async (page) => {
+          const rows = await em.find(model.Author, windowOf(page));
+          await em.updateMany(model.Author, { seen: 2 }, { where: { id: rows.map((a) => a.id) } as any });
+          return rows;
+        });
+        expect(new Set(paged.map((a) => a.id)).size).toBe(AUTHORS);
+      }, 60000);
+    });
+
+    describe("the raw pipeline in LIMIT/OFFSET batches", () => {
+      const pipe = (entity: any, option: object) => (em as any).pipe(entity, { ...option, batchSize: BATCH });
+
+      it.each<[string, () => any, () => object]>([
+        ["ordered by a repeated value", () => model.Author, () => ({ orderBy: { grp: "ASC" } })],
+        ["selecting without the key", () => model.Author, () => ({ select: ["name", "grp"], orderBy: { grp: "DESC" } })],
+        ["over a composite key", () => model.Seat, () => ({ orderBy: { price: "ASC" } })],
+        ["over a TABLE_PER_CLASS root whose tables share ids", () => model.Asset, () => ({ orderBy: { grp: "ASC" } })],
+        ["over a JOINED subclass", () => model.Dog, () => ({ orderBy: { grp: "ASC" } })],
+      ])("%s", async (_name, entity, option) => {
+        const piped = (await collect(pipe(entity(), option()).raw() as AsyncIterable<any[]>)).flat();
+        const read = await (em as any).pipe(entity(), { ...option(), batchSize: 5000 }).collect();
+        expect(piped.length).toBeGreaterThan(BATCH);
+        expect(lines(piped)).toEqual(lines(read));
+      }, 60000);
+
+      it("without an order, while the loop updates the rows it reads", async () => {
+        const ids: number[] = [];
+        for await (const batch of pipe(model.Author, {}).raw()) {
+          ids.push(...batch.map((a: any) => a.id));
+          await em.updateMany(model.Author, { seen: 3 }, { where: { id: batch.map((a: any) => a.id) } as any });
+        }
+        expect(new Set(ids).size).toBe(AUTHORS);
+      }, 60000);
     });
   });
 }

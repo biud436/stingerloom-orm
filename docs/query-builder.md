@@ -85,7 +85,7 @@ const users = await em.find(User, {
   select: ["id", "name", "email"],
   where: { isActive: true },
   orderBy: { createdAt: "DESC" },
-  take: 10,
+  limit: 10,
 });
 ```
 

@@ -62,6 +62,10 @@ result.hasPreviousPage; // page > 1
 않습니다. LIMIT/OFFSET은 복제본에 적용되기 때문입니다. 그래서 같은 인스턴스를 다시
 페이지로 나누거나 재사용해도 됩니다.
 
+`paginate()`는 `orderBy()` 뒤에 기본 키도 추가합니다. 그래서 정렬 값이 같은 행도 페이지
+사이에서 순서가 바뀌지 않습니다. 반면 `limit()`/`offset()`과 `getMany()`를 쓰면 `orderBy()`에
+지정한 정렬만 사용합니다([정렬 값이 같은 행](./pagination.md#정렬-값이-같은-행)).
+
 특정 컬럼만 뽑는 목록 화면에서는 `paginatePartial()`을 쓰세요. 동작은 `paginate()`와 같습니다.
 다만 `getPartialMany()`로 plain `Pick<T, K>` 객체를 반환합니다. 그래서 필수 컬럼을 빠뜨린
 부분 `select()`도 허용됩니다. `getMany()` 기반인 `paginate()`는 이런 `select()`를 거부합니다.

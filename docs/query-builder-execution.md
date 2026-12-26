@@ -67,6 +67,10 @@ fractional values are coerced (defaults: `page` 1, `pageSize` 20). Any
 page window, and the source builder is **not** mutated — a clone carries the
 LIMIT/OFFSET, so the same instance can be paged again or reused.
 
+`paginate()` also adds the primary key to `orderBy()`, so rows with equal values
+keep their places between pages. `limit()` / `offset()` with `getMany()` uses only
+the order you give `orderBy()` ([Rows With Equal Values](./pagination.md#rows-with-equal-values)).
+
 For projected list views, use `paginatePartial()` — it mirrors `paginate()` but
 returns plain `Pick<T, K>` objects via `getPartialMany()`, so a partial
 `select()` that omits required columns is allowed (whereas `paginate()`, built on

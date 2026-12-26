@@ -62,7 +62,21 @@ const AGGREGATE_CALL =
  * scalar subquery and a window function aggregate too, but keep the rows.
  */
 function isUngroupedAggregate(item: string): boolean {
-  return AGGREGATE_CALL.test(item) && !/^\s*\(\s*SELECT\b/i.test(item) && !/\bOVER\s*\(/i.test(item);
+  return AGGREGATE_CALL.test(withoutSubqueries(item)) && !/\bOVER\s*\(/i.test(item);
+}
+
+/** `item` with every parenthesized `SELECT` taken out. */
+function withoutSubqueries(item: string): string {
+  const start = item.search(/\(\s*SELECT\b/i);
+  if (start < 0) return item;
+  let depth = 0;
+  for (let i = start; i < item.length; i++) {
+    if (item[i] === "(") depth++;
+    else if (item[i] === ")" && --depth === 0) {
+      return item.slice(0, start) + withoutSubqueries(item.slice(i + 1));
+    }
+  }
+  return item.slice(0, start);
 }
 
 /**
@@ -601,7 +615,9 @@ export abstract class SelectQueryBuilderExecution<
    * `page` is 1-based and `pageSize` defaults to 20; both are normalized
    * the same way as `findWithPage()` (non-positive / fractional values are
    * coerced to a sane value). Any `limit`/`offset`/`skip`/`take` previously
-   * set on the builder is overridden by `page`/`pageSize`. The builder
+   * set on the builder is overridden by `page`/`pageSize`. The primary key
+   * completes the builder's order, so rows with equal orderBy() values are
+   * neither skipped nor repeated between two pages. The builder
    * itself is not mutated — a clone carries the LIMIT/OFFSET — so the same
    * instance can be paged again or reused for a different query.
    *
@@ -632,11 +648,7 @@ export abstract class SelectQueryBuilderExecution<
   ): Promise<PagePaginationResult<TResult>> {
     const page = normalizePage(options.page);
     const pageSize = normalizePageSize(options.pageSize, "pageSize");
-    const offset = (page - 1) * pageSize;
-
-    const paged = this.clone();
-    paged.offsetValue = offset;
-    paged.limitValue = pageSize;
+    const paged = this.pageOf(page, pageSize);
 
     // Run the count and the page sequentially (as getManyAndCount() does):
     // SQLite has a single connection and cannot hold two concurrent
@@ -674,15 +686,27 @@ export abstract class SelectQueryBuilderExecution<
   ): Promise<PagePaginationResult<TResult>> {
     const page = normalizePage(options.page);
     const pageSize = normalizePageSize(options.pageSize, "pageSize");
-    const offset = (page - 1) * pageSize;
-
-    const paged = this.clone();
-    paged.offsetValue = offset;
-    paged.limitValue = pageSize;
+    const paged = this.pageOf(page, pageSize);
 
     const total = await paged.getCount();
     const data = await paged.getPartialMany();
     return this.buildPage(data, total, page, pageSize);
+  }
+
+  /**
+   * @internal A clone that reads one page, in a total order: see
+   * {@link orderTiebreakers}. A locking read keeps the order it was given,
+   * since MySQL locks every row it sorts.
+   */
+  private pageOf(page: number, pageSize: number) {
+    const paged = this.clone();
+    paged.offsetValue = (page - 1) * pageSize;
+    paged.limitValue = pageSize;
+    if (!this.lockClause) {
+      const pagesRoots = this.hasToManyJoinedSelection() && this.resolveRootPkColumns().length > 0;
+      paged.orderByClauses = [...this.orderByClauses, ...this.orderTiebreakers(pagesRoots)];
+    }
+    return paged;
   }
 
   /** @internal Assemble the page-pagination metadata envelope. */
@@ -1037,7 +1061,7 @@ export abstract class SelectQueryBuilderExecution<
     // Root entities are paged in place of rows when a to-many selection
     // multiplies them (see fetchRootPage).
     const rootPkCols = this.hasToManyJoinedSelection() ? this.resolveRootPkColumns() : [];
-    const tiebreakers = this.batchTiebreakers(rootPkCols.length > 0);
+    const tiebreakers = this.orderTiebreakers(rootPkCols.length > 0);
 
     while (remaining > 0) {
       const size = Math.min(effectiveBatchSize, remaining);
@@ -1066,13 +1090,14 @@ export abstract class SelectQueryBuilderExecution<
 
   /**
    * The ORDER BY entries that complete the builder's order to a total one for
-   * {@link streamBatch}. They follow the last entry's direction, so an index
-   * on the ordered column still serves the statement read either way.
+   * {@link streamBatch} and {@link paginate}. They follow the last entry's
+   * direction, so an index on the ordered column still serves the statement
+   * read either way.
    */
-  private batchTiebreakers(pagesRoots: boolean): typeof this.orderByClauses {
+  private orderTiebreakers(pagesRoots: boolean): typeof this.orderByClauses {
     const direction = this.orderByClauses[this.orderByClauses.length - 1]?.direction ?? "ASC";
     const ordered = new Set(this.orderByClauses.map((entry) => entry.column));
-    return this.batchTiebreakerColumns(pagesRoots)
+    return this.tiebreakerColumns(pagesRoots)
       .filter((column) => !ordered.has(column))
       .map((column) => ({ column, direction }));
   }
@@ -1081,19 +1106,19 @@ export abstract class SelectQueryBuilderExecution<
    * What tells two result rows apart, in terms the statement may order by:
    *
    * - a page of root entities: the root's key;
+   * - DISTINCT: the selected columns, the only ones PostgreSQL accepts there,
+   *   also of a GROUP BY;
    * - GROUP BY: the group keys. One that carries a bound value is left out,
    *   since PostgreSQL does not match it with the GROUP BY it repeats;
-   * - DISTINCT: the selected columns, the only ones PostgreSQL accepts there;
    * - an aggregate over all rows: nothing, it is one row;
    * - any other query: the root's key, and the key of each joined entity that
-   *   can match several rows. A join on a table name has no known key.
+   *   can match several rows. With the key of one that cannot, MySQL and
+   *   MariaDB would sort the whole join instead of reading an index. A join on
+   *   a table name has no known key.
    */
-  private batchTiebreakerColumns(pagesRoots: boolean): Array<string | Sql> {
+  private tiebreakerColumns(pagesRoots: boolean): Array<string | Sql> {
     const rootKey = this.cursorKeyProperties().map((property) => this.col(property));
     if (pagesRoots) return rootKey;
-    if (this.groupByCols.length > 0) {
-      return this.groupByCols.filter((key) => key.values.length === 0);
-    }
     // The tables of a TABLE_PER_CLASS root number their rows independently.
     if (this.tpcFromSql && this.discriminatorColumnName) {
       rootKey.push(`${this.em.wrap(this.alias)}.${this.em.wrap(this.discriminatorColumnName)}`);
@@ -1103,8 +1128,11 @@ export abstract class SelectQueryBuilderExecution<
     const selected = this.selectListText(allColumns);
     if (this.distinct) {
       return selected.flatMap((item) =>
-        item === allColumns ? rootKey : [/\sAS\s+((["`])(?:(?!\2).)+\2)$/i.exec(item)?.[1] ?? item],
+        item === allColumns ? rootKey : [/\sAS\s+((["`])(?:(?!\2).)+\2|[^\s"'`(),]+)\s*$/i.exec(item)?.[1] ?? item],
       );
+    }
+    if (this.groupByCols.length > 0) {
+      return this.groupByCols.filter((key) => key.values.length === 0);
     }
     if (this.havingClauses.length > 0 || selected.some(isUngroupedAggregate)) return [];
 

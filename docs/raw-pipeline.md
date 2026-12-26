@@ -259,12 +259,12 @@ The pipeline supports two pagination strategies. The right choice depends on how
 
 ### LIMIT/OFFSET (Default)
 
-The default strategy appends `LIMIT N OFFSET M` to each batch query:
+The default strategy appends `LIMIT N OFFSET M` to each batch query. It adds the primary key to your `orderBy`, or orders by it when you give none, so rows with equal values keep their places between two batches:
 
 ```
-Batch 1:  SELECT * FROM "user" WHERE ... LIMIT 5000 OFFSET 0
-Batch 2:  SELECT * FROM "user" WHERE ... LIMIT 5000 OFFSET 5000
-Batch 3:  SELECT * FROM "user" WHERE ... LIMIT 5000 OFFSET 10000
+Batch 1:  SELECT * FROM "user" WHERE ... ORDER BY "id" ASC LIMIT 5000 OFFSET 0
+Batch 2:  SELECT * FROM "user" WHERE ... ORDER BY "id" ASC LIMIT 5000 OFFSET 5000
+Batch 3:  SELECT * FROM "user" WHERE ... ORDER BY "id" ASC LIMIT 5000 OFFSET 10000
 ...
 ```
 

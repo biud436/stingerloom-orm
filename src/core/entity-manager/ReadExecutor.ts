@@ -99,6 +99,17 @@ import { createDialectExpression } from "../../dialects/DialectExpression";
 import { singleTableRowShape, type RowShape } from "../SingleTableRows";
 
 /**
+ * Whether a read is one page of several: `skip` / `take`, or the
+ * `[offset, count]` form of `limit`. A single number as `limit` asks for some
+ * rows, not for a page. A locking read is no page either: MySQL locks every
+ * row it sorts, so an added key could lock rows the read does not return.
+ */
+function readsPage({ limit, skip, take, lock }: FindOption<any>): boolean {
+  if (lock) return false;
+  return Array.isArray(limit) || skip != null || (take != null && limit == null);
+}
+
+/**
  * Per-entity read-path column plan: the physical SELECT list (plain and
  * table-qualified wrapped forms), relation metadata, and driver-specific
  * derived lists that findInternal would otherwise rebuild on every query.
@@ -1139,7 +1150,9 @@ export class ReadExecutor {
     op: FindOperation<T>,
   ): Array<{ column: string; direction: "ASC" | "DESC" }> {
     const orderByMap: Array<{ column: string; direction: "ASC" | "DESC" }> = [];
-    const orderBy = op.findOption.orderBy;
+    const orderBy = readsPage(op.findOption)
+      ? this.totalOrderBy(op.entity, op.findOption)
+      : op.findOption.orderBy;
     for (const key in orderBy) {
       const value = orderBy[key];
       if (value) {
@@ -1763,8 +1776,8 @@ export class ReadExecutor {
   }
 
   /**
-   * The ORDER BY a read in LIMIT/OFFSET batches runs with: the caller's,
-   * completed to a total order.
+   * The ORDER BY a read in LIMIT/OFFSET batches or pages runs with: the
+   * caller's, completed to a total order.
    *
    * Every batch is a statement of its own. Rows that share the ordered value,
    * and every row when nothing is ordered, have no fixed place between two of
@@ -1774,19 +1787,23 @@ export class ReadExecutor {
    *
    * The primary key completes the order, with the discriminator for a
    * TABLE_PER_CLASS root, whose tables number their rows independently. A
-   * `groupBy` read is completed with its group keys and a `distinct` one with
-   * its selected columns, which are what sets their rows apart. The added keys
+   * `distinct` read is completed with its selected columns and a `groupBy` one
+   * with its group keys, which are what sets their rows apart. A
+   * TABLE_PER_CLASS root and a JOINED child read every column whatever
+   * `select` says, so the key orders them with `distinct` too. The added keys
    * follow the last direction, so an index on the ordered column still serves
    * the read.
    */
-  batchOrderBy<T>(entity: ClazzType<T>, findOption: FindOption<T>): FindOption<T>["orderBy"] {
+  totalOrderBy<T>(entity: ClazzType<T>, findOption: FindOption<T>): FindOption<T>["orderBy"] {
     const { orderBy, groupBy, distinct, select } = findOption;
 
     let keys: string[];
-    if (groupBy && groupBy.length > 0) {
-      keys = groupBy as string[];
-    } else if (distinct && select) {
+    const readsEveryColumn =
+      isTpcPolymorphicRoot(this.inheritanceResolver, entity) || isJoinedChild(this.inheritanceResolver, entity);
+    if (distinct && select && !readsEveryColumn) {
       keys = this.ctx.resolveSelectColumns<T>(select);
+    } else if (groupBy && groupBy.length > 0) {
+      keys = groupBy as string[];
     } else {
       keys = (this.resolver.resolveEntityMetadata(entity)?.columns ?? [])
         .filter((column: ColumnMetadata) => column.options?.primary)

@@ -56,7 +56,7 @@ const page2Alt = await em.find(Post, {
 ```sql
 SELECT "id", "title", "content", "createdAt"
 FROM "post"
-ORDER BY "createdAt" DESC
+ORDER BY "createdAt" DESC, "id" DESC
 LIMIT 10 OFFSET 10
 ```
 
@@ -81,7 +81,7 @@ ORM은 내부에서 쿼리 두 개를 실행합니다.
 -- Data query
 SELECT "id", "title", "content", "createdAt"
 FROM "post"
-ORDER BY "createdAt" DESC
+ORDER BY "createdAt" DESC, "id" DESC
 LIMIT 10 OFFSET 0
 
 -- Count query
@@ -135,6 +135,24 @@ const result = await em.findWithPage(Post, {
   pageSize: 10,
 });
 ```
+
+### 정렬 값이 같은 행
+
+페이지마다 별도의 쿼리를 실행하므로 페이지 사이에 행의 순서가 바뀌지 않아야 합니다. 그래서 `skip`이나 `take`를 지정한 `find()`와 `findAndCount()`, 그리고 `findWithPage()`와 `paginate()`는 지정한 `orderBy` 뒤에 기본 키를 추가합니다. 기본 키의 정렬 방향은 `orderBy`의 마지막 컬럼을 따릅니다. `orderBy`가 없으면 기본 키로 정렬합니다. 위 SQL의 `"id" DESC`가 추가한 기본 키입니다. 기본 키를 추가하지 않으면 `createdAt`이 같은 행의 순서가 페이지마다 달라질 수 있습니다. 그러면 어떤 행은 어느 페이지에도 나오지 않고 어떤 행은 두 페이지에 나옵니다.
+
+`groupBy`나 `distinct`를 쓴 조회에 어떤 컬럼을 추가하는지는 [배치 SQL](#배치-sql)에 있습니다.
+
+루트 행 하나가 조인한 엔티티의 여러 행과 일치할 수 있으면 `paginate()`는 그 엔티티의 기본 키도 추가합니다. 반면 `leftJoinRelationAndSelect()`로 그 행을 함께 조회하면 루트 행 단위로 페이지를 나눕니다. 이때는 루트의 기본 키만 추가합니다. 테이블 이름으로 조인하면 ORM은 그 테이블의 키를 알 수 없습니다. 이때는 그 테이블에서 행마다 값이 다른 컬럼을 `addOrderBy()`로 추가하세요.
+
+다음 조회는 지정한 순서를 그대로 사용합니다.
+
+| 조회 | 이유 |
+|------|------|
+| `limit`에 숫자 하나를 지정한 `find()` | 페이지가 아니라 행 몇 개를 요청하는 조회입니다. 조건에 맞는 행이면 어느 행이든 괜찮을 때는 `take` 대신 `limit`을 사용하세요. |
+| 잠금을 거는 조회: `lock`을 지정한 `find()`, `forUpdate()`를 호출한 쿼리 빌더의 `paginate()` | MySQL과 MariaDB는 정렬하는 행을 모두 잠급니다. 그래서 기본 키를 추가하면 반환하지 않는 행까지 잠글 수 있습니다. |
+| `limit()`/`offset()`이나 `take()`/`skip()`을 쓴 쿼리 빌더 | 쿼리 빌더는 `orderBy()`에 지정한 정렬만 사용합니다. `paginate()`를 쓰거나 `orderBy()`에 기본 키를 추가하세요. |
+
+`createdAt`의 인덱스는 이 쿼리에도 그대로 쓰입니다. MySQL과 MariaDB의 InnoDB 인덱스에는 기본 키가 이미 끝에 들어 있습니다. PostgreSQL 13 이상은 인덱스를 읽고 값이 같은 행끼리만 정렬합니다. 값이 같은 행이 아주 많으면 `@Index(["createdAt", "id"])`처럼 인덱스에도 기본 키를 추가하세요.
 
 ### 오프셋 페이지네이션을 쓰면 좋은 경우
 
@@ -284,11 +302,11 @@ ORDER BY "id" ASC LIMIT 500 OFFSET 1000
 SELECT ... FROM "post" ORDER BY "createdAt" DESC, "id" DESC LIMIT 500 OFFSET 0
 ```
 
-기본 키를 추가하지 않으면 `createdAt`이 같은 행의 순서가 배치마다 달라질 수 있습니다. 그러면 어떤 행은 빠지고 어떤 행은 두 번 나옵니다. `groupBy`를 쓰면 기본 키 대신 그룹 컬럼을 추가합니다. `distinct`와 `select`를 함께 쓰면 선택한 컬럼을 추가합니다. 기본 키가 없는 엔티티에는 아무것도 추가하지 않습니다. 이때는 행마다 값이 다른 컬럼을 `orderBy`에 지정하세요.
+기본 키를 추가하지 않으면 `createdAt`이 같은 행의 순서가 배치마다 달라질 수 있습니다. 그러면 어떤 행은 빠지고 어떤 행은 두 번 나옵니다. `groupBy`를 쓰면 기본 키 대신 그룹 컬럼을 추가합니다. `distinct`와 `select`를 함께 쓰면 선택한 컬럼을 추가합니다. 이런 조회에서 ManyToOne이나 OneToOne 관계도 로드하면 선택한 컬럼의 값이 모두 같은 행이 여러 개 나올 수 있습니다. JOINED 상속의 루트를 조회할 때도 마찬가지입니다. 이때는 관계의 조인 컬럼처럼 행을 구분할 수 있는 컬럼을 `select`에 추가하세요.
 
 스트림으로 조회한 행은 반복문 안에서 수정해도 됩니다. 다만 스트림의 `where`나 `orderBy`에 쓴 컬럼은 수정하면 안 됩니다. 행이 조건에서 벗어나면 뒤의 행이 앞으로 당겨집니다. 그러면 다음 배치는 조건에서 벗어난 행의 수만큼 행을 건너뜁니다. 반복문 안에서 행을 삭제해도 마찬가지입니다. 이런 작업이 필요하면 키를 먼저 모두 조회한 뒤 처리하세요. 처리한 행이 `where` 조건에서 벗어나는 작업이라면 `take`를 지정한 `find()`를 조회되는 행이 없을 때까지 반복해도 됩니다.
 
-쿼리 빌더에도 `stream()`과 `streamBatch()`가 있습니다. 순서를 정하는 방식도 같습니다. `leftJoinRelationAndSelect()`로 컬렉션을 함께 조회하면 배치 크기와 `limit()`은 조인된 행이 아니라 루트 행의 개수를 뜻합니다. 테이블 이름으로 조인하면 ORM은 그 테이블의 키를 알 수 없습니다. 루트 행 하나에 그 테이블의 행이 여러 개 조인될 수 있으면 그 테이블의 고유한 컬럼을 `orderBy()`에 추가하세요.
+쿼리 빌더에도 `stream()`과 `streamBatch()`가 있습니다. 순서를 정하는 방식도 같습니다. `leftJoinRelationAndSelect()`로 컬렉션을 함께 조회하면 배치 크기와 `limit()`은 조인된 행이 아니라 루트 행의 개수를 뜻합니다. 테이블 이름으로 조인하면 ORM은 그 테이블의 키를 알 수 없습니다. 루트 행 하나에 그 테이블의 행이 여러 개 조인될 수 있으면 그 테이블에서 행마다 값이 다른 컬럼을 `addOrderBy()`로 추가하세요.
 
 배치를 조회하면 AsyncGenerator가 엔티티를 하나씩 yield합니다. 그리고 다음 배치를 조회하기 전에 이전 배치는 가비지 컬렉션됩니다. 그래서 메모리 사용량은 총 사용자 수 200만이 아니라 배치 크기 500에 비례합니다.
 

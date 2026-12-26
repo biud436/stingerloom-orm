@@ -114,6 +114,13 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const builder = new JoinOnBuilder(internalState(this).columnResolver);
     onBuilder(builder);
     const condition = builder.build();
+    const key = metadata.columns
+      .filter((column: ColumnMetadata) => column.options?.primary)
+      .map((column: ColumnMetadata) => `${this.em.wrap(alias)}.${this.em.wrap(column.name)}`);
+    // Rows of a table joined by name have no known key, so a join from one
+    // keeps its own key in a page's order: nothing else tells its rows apart.
+    const isKnown = (other: string) => this.aliasRegistry.has(other);
+    if (type !== "RIGHT" && builder.fixes(key, isKnown)) internalState(this).toOneAliases.add(alias);
 
     this.joinClauses.push({
       type,
