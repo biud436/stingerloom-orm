@@ -441,8 +441,10 @@ export class MySqlCatalogReader implements CatalogReader {
     for (const row of rows) {
       const clause = text(field(row, "check_clause")) ?? "";
       if (mariaDb && JSON_CHECK.test(clause)) continue;
-      // MySQL prints the quotes of a string in the expression as \'.
-      const expression = stripOuterParens(mariaDb ? clause : clause.replace(/\\'/g, "'"));
+      // MySQL's view escapes the quotes and backslashes of the expression.
+      const sqlText = mariaDb ? clause : clause.replace(/\\(.)/gs, "$1");
+      // stripOuterParens() does not read \' as an escaped quote.
+      const expression = sqlText.includes("\\") ? sqlText : stripOuterParens(sqlText);
       const notEnforced = text(field(row, "enforced")) === "NO" ? " NOT ENFORCED" : "";
       checks.push({
         name: String(field(row, "name")),

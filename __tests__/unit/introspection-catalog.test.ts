@@ -415,10 +415,13 @@ describe("MySqlCatalogReader", () => {
       [
         { name: "a_b", check_clause: "(`a` < `b`)", enforced: "YES" },
         { name: "live", check_clause: "(`state` <> _utf8mb4\\'live\\')", enforced: "NO" },
+        // Declared as '^\\d$' and 'it\'s'.
+        { name: "text", check_clause: "(`a` in (_utf8mb4\\'^\\\\\\\\d$\\',_utf8mb4\\'it\\\\\\'s\\'))", enforced: "YES" },
       ],
       [
         { name: "a_b", definition: "CHECK (`a` < `b`)" },
         { name: "live", definition: "CHECK (`state` <> _utf8mb4'live') NOT ENFORCED" },
+        { name: "text", definition: "CHECK ((`a` in (_utf8mb4'^\\\\d$',_utf8mb4'it\\'s')))" },
       ],
     ],
     [

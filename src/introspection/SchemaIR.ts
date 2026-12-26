@@ -45,10 +45,12 @@ export interface TableIR {
   /**
    * Constraints that are neither a key nor a foreign key: `CHECK`, and
    * PostgreSQL's `EXCLUDE`. An entity cannot declare one, so they are reported.
+   * @internal
    */
   constraints?: ConstraintIR[];
 }
 
+/** @internal Package-internal — not a public API. */
 export interface ConstraintIR {
   /** Absent when it has none (SQLite). */
   name?: string;
@@ -75,7 +77,10 @@ export interface ColumnIR {
   generatedExpression?: string;
   /** `ON UPDATE` expression (MySQL / MariaDB `ON UPDATE CURRENT_TIMESTAMP`). */
   onUpdate?: string;
-  /** Set when the column's collation is not the one it would get by default. */
+  /**
+   * Set when the column's collation is not the one it would get by default.
+   * @internal
+   */
   collation?: string;
   /** The type as the catalog spells it, for messages (`character varying(80)`). */
   nativeType: string;
@@ -151,6 +156,7 @@ export interface ForeignKeyIR {
   /**
    * Clauses a relation has no option for (`MATCH FULL`, `DEFERRABLE`). The
    * relation is declared without them, and the difference is reported.
+   * @internal
    */
   undeclared?: string[];
 }
@@ -173,6 +179,7 @@ export interface IndexIR {
    * Clauses a unique index can go without and still be of use (`NULLS NOT
    * DISTINCT`, `DEFERRABLE`). The index is declared without them, and the
    * difference is reported.
+   * @internal
    */
   undeclared?: string[];
 }

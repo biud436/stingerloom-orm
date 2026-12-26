@@ -38,8 +38,9 @@ export function readSqliteTableSql(statement: string): SqliteTableClauses {
       if (word(i) === "CHECK" && word(i + 1) === "(") {
         const end = closing(i + 1);
         if (end < 0) return;
+        const expression = statement.slice(definition[i + 1].start, definition[end].end);
         const check: ConstraintIR = {
-          definition: `CHECK ${statement.slice(definition[i + 1].start, definition[end].end)}`,
+          definition: `CHECK ${expression.replace(TOKEN, (text) => (isComment(text) ? " " : text))}`,
         };
         if (word(i - 2) === "CONSTRAINT") check.name = nameOf(definition[i - 1]);
         result.checks.push(check);
@@ -69,7 +70,7 @@ function definitionsOf(statement: string): Token[][] {
   let depth = 0;
   for (const match of statement.matchAll(TOKEN)) {
     const [text] = match;
-    if (text.startsWith("--") || text.startsWith("/*")) continue;
+    if (isComment(text)) continue;
     if (text === ")") depth--;
     if (depth === 1 && text === ",") definitions.push([]);
     else if (depth > 0) {
@@ -83,6 +84,10 @@ function definitionsOf(statement: string): Token[][] {
     if (text === "(") depth++;
   }
   return definitions.filter((definition) => definition.length > 0);
+}
+
+function isComment(text: string): boolean {
+  return text.startsWith("--") || text.startsWith("/*");
 }
 
 function nameOf({ text }: Token): string {

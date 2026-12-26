@@ -249,6 +249,10 @@ const PG_ACTIONS: Record<string, ReferentialAction> = {
   d: "SET DEFAULT",
 };
 
+function deferrable(row: any): string {
+  return `DEFERRABLE${bool(field(row, "is_deferred")) ? " INITIALLY DEFERRED" : ""}`;
+}
+
 /** Reads a PostgreSQL schema through `pg_catalog`. */
 export class PostgresCatalogReader implements CatalogReader {
   readonly types = postgresTypes;
@@ -333,9 +337,11 @@ export class PostgresCatalogReader implements CatalogReader {
   }
 
   private async readPrimaryKey(table: string): Promise<string[]> {
+    // indkey also lists the columns of INCLUDE, after those of the key.
+    // to_jsonb() reads indnkeyatts, which only PostgreSQL 11+ has.
     const rows = normalizeRows(
       await this.query(
-        sql`SELECT a.attname AS column_name FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) ON true JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum WHERE n.nspname = ${this.schema} AND c.relname = ${table} AND i.indisprimary ORDER BY k.ord`,
+        sql`SELECT a.attname AS column_name FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) ON true JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum WHERE k.ord <= COALESCE((to_jsonb(i) ->> 'indnkeyatts')::int, i.indnatts) AND n.nspname = ${this.schema} AND c.relname = ${table} AND i.indisprimary ORDER BY k.ord`,
       ),
     );
     return rows.map((row) => String(field(row, "column_name")));
@@ -368,9 +374,7 @@ export class PostgresCatalogReader implements CatalogReader {
         if (referencedSchema !== this.schema) fk.referencedSchema = referencedSchema;
         const undeclared: string[] = [];
         if (bool(field(row, "match_full"))) undeclared.push("MATCH FULL");
-        if (bool(field(row, "is_deferrable"))) {
-          undeclared.push(`DEFERRABLE${bool(field(row, "is_deferred")) ? " INITIALLY DEFERRED" : ""}`);
-        }
+        if (bool(field(row, "is_deferrable"))) undeclared.push(deferrable(row));
         if (undeclared.length > 0) fk.undeclared = undeclared;
         byName.set(name, fk);
       }
@@ -402,7 +406,7 @@ export class PostgresCatalogReader implements CatalogReader {
     // only PostgreSQL 15+ has.
     const rows = normalizeRows(
       await this.query(
-        sql`SELECT ic.relname AS index_name, ix.indisunique AS is_unique, NOT ix.indimmediate AS is_deferrable, to_jsonb(ix) ->> 'indnullsnotdistinct' AS nulls_not_distinct, am.amname AS method, pg_get_expr(ix.indpred, ix.indrelid) AS predicate, pg_get_indexdef(ix.indexrelid) AS definition, a.attname AS column_name, quote_ident(a.attname) AS quoted_name, pg_get_indexdef(ix.indexrelid, k.ord::int, true) AS part_definition FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_class ic ON ic.oid = ix.indexrelid JOIN pg_am am ON am.oid = ic.relam JOIN LATERAL unnest(ix.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) ON true LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum AND k.attnum > 0 WHERE n.nspname = ${this.schema} AND t.relname = ${table} AND NOT ix.indisprimary AND NOT ix.indisexclusion ORDER BY ic.relname, k.ord`,
+        sql`SELECT ic.relname AS index_name, ix.indisunique AS is_unique, NOT ix.indimmediate AS is_deferrable, (SELECT uc.condeferred FROM pg_constraint uc WHERE uc.conindid = ix.indexrelid AND uc.contype = 'u') AS is_deferred, to_jsonb(ix) ->> 'indnullsnotdistinct' AS nulls_not_distinct, am.amname AS method, pg_get_expr(ix.indpred, ix.indrelid) AS predicate, pg_get_indexdef(ix.indexrelid) AS definition, a.attname AS column_name, quote_ident(a.attname) AS quoted_name, pg_get_indexdef(ix.indexrelid, k.ord::int, true) AS part_definition FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_class ic ON ic.oid = ix.indexrelid JOIN pg_am am ON am.oid = ic.relam JOIN LATERAL unnest(ix.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) ON true LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum AND k.attnum > 0 WHERE n.nspname = ${this.schema} AND t.relname = ${table} AND NOT ix.indisprimary AND NOT EXISTS (SELECT 1 FROM pg_constraint xc WHERE xc.conindid = ix.indexrelid AND xc.contype = 'x') ORDER BY ic.relname, k.ord`,
       ),
     );
 
@@ -426,7 +430,7 @@ export class PostgresCatalogReader implements CatalogReader {
         if (include) index.unsupported.push(`INCLUDE (${include[1]})`);
         const undeclared: string[] = [];
         if (bool(field(row, "nulls_not_distinct"))) undeclared.push("NULLS NOT DISTINCT");
-        if (bool(field(row, "is_deferrable"))) undeclared.push("DEFERRABLE");
+        if (bool(field(row, "is_deferrable"))) undeclared.push(deferrable(row));
         if (undeclared.length > 0) index.undeclared = undeclared;
         byName.set(name, index);
       }

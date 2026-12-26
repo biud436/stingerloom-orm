@@ -38,6 +38,12 @@ describe("readSqliteTableSql", () => {
     ]);
   });
 
+  it("leaves the comments out of an expression", () => {
+    expect(checks("CREATE TABLE t (a TEXT CHECK (a <> '--' -- not a dash\n AND /* nor empty */ a <> ''))")).toEqual([
+      { definition: "CHECK (a <> '--'  \n AND   a <> '')" },
+    ]);
+  });
+
   it("reads a column's collation, not one inside an index or an expression", () => {
     const { collations } = readSqliteTableSql(
       `CREATE TABLE t (Name TEXT COLLATE NOCASE, "a b" TEXT COLLATE "RTRIM", c TEXT CHECK (c = 'x' COLLATE NOCASE), UNIQUE (c COLLATE NOCASE))`,

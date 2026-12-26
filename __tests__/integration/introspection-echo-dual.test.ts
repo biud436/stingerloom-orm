@@ -151,16 +151,16 @@ function sourceDdl(type: TestDriverConfig["type"]): string[] {
          id SERIAL PRIMARY KEY,
          city_country_code VARCHAR(2) NOT NULL REFERENCES "${P}cities"(country_code)
        )`,
-      // Join columns named like their properties.
       // The primary key names its columns in another order than the table, and
       // an index holds them the other way around.
       `CREATE TABLE "${P}tag_links" (
-         tag_id INTEGER NOT NULL,
-         link_id INTEGER NOT NULL,
+         tag_id INTEGER NOT NULL REFERENCES "${P}countries"(id),
+         link_id INTEGER NOT NULL REFERENCES "${P}streets"(id),
          weight INTEGER,
          PRIMARY KEY (link_id, tag_id)
        )`,
       `CREATE INDEX "${P}idx_tag_links_reverse" ON "${P}tag_links" (tag_id, link_id)`,
+      // Join columns named like their properties.
       `CREATE TABLE "${P}twins" (
          id SERIAL PRIMARY KEY,
          status "${P}status" REFERENCES "${P}countries"(status),
@@ -260,14 +260,18 @@ function sourceDdl(type: TestDriverConfig["type"]): string[] {
        city_country_code VARCHAR(2) NOT NULL,
        CONSTRAINT \`${P}fk_streets_city\` FOREIGN KEY (city_country_code) REFERENCES \`${P}cities\` (country_code)
      ) ENGINE=InnoDB`,
-    // Join columns named like their properties.
+    // The primary key names its columns in another order than the table, and
+    // an index holds them the other way around.
     `CREATE TABLE \`${P}tag_links\` (
        tag_id INT NOT NULL,
        link_id INT NOT NULL,
        weight INT,
        PRIMARY KEY (link_id, tag_id),
-       KEY \`${P}idx_tag_links_reverse\` (tag_id, link_id)
+       KEY \`${P}idx_tag_links_reverse\` (tag_id, link_id),
+       CONSTRAINT \`${P}fk_links_tag\` FOREIGN KEY (tag_id) REFERENCES \`${P}countries\` (id),
+       CONSTRAINT \`${P}fk_links_link\` FOREIGN KEY (link_id) REFERENCES \`${P}streets\` (id)
      ) ENGINE=InnoDB`,
+    // Join columns named like their properties.
     `CREATE TABLE \`${P}twins\` (
        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
        status ENUM('draft','live') NULL,
@@ -473,7 +477,7 @@ describe.each(drivers)(
       try {
         const entities = await withConnection(async (query) => {
           await drop(query);
-          await query(`CREATE TABLE ${q("rule_owners")} (a INT NOT NULL, b INT NOT NULL, PRIMARY KEY (a, b))`);
+          await query(`CREATE TABLE ${q("rule_owners")} (a INT NOT NULL, b INT NOT NULL, c INT NOT NULL, PRIMARY KEY (a, b) ${pg ? "INCLUDE (c)" : ""})`);
           await query(
             `CREATE TABLE ${q("rules")} (
                id INT PRIMARY KEY,
@@ -482,18 +486,22 @@ describe.each(drivers)(
                state VARCHAR(10),
                code VARCHAR(10) ${pg ? 'COLLATE "C"' : "CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"},
                meta ${pg ? "JSONB" : "JSON"},
-               ${pg ? "slot INT, span int4range, one INT," : ""}
+               ${pg ? "slot INT, span int4range, one INT, late INT, live BOOLEAN," : ""}
                owner_a INT,
                owner_b INT,
                CONSTRAINT ${q("low_high")} CHECK (low < high),
                CONSTRAINT ${q("state_known")} CHECK (state <> 'live')
                ${pg ? `, CONSTRAINT ${q("one_null")} UNIQUE NULLS NOT DISTINCT (one)` : ""}
                ${pg ? `, CONSTRAINT ${q("slot_later")} UNIQUE (slot) DEFERRABLE` : ""}
+               ${pg ? `, CONSTRAINT ${q("late_later")} UNIQUE (late) DEFERRABLE INITIALLY DEFERRED` : ""}
                ${pg ? `, CONSTRAINT ${q("span_apart")} EXCLUDE USING gist (span WITH &&)` : ""}
                , CONSTRAINT ${q("fk_rule_owner")} FOREIGN KEY (owner_a, owner_b)
                  REFERENCES ${q("rule_owners")} (a, b) ${pg ? "MATCH FULL DEFERRABLE INITIALLY DEFERRED" : ""}
              )`,
           );
+          if (pg) {
+            await query(`CREATE UNIQUE INDEX ${q("one_live")} ON ${q("rules")} (one) NULLS NOT DISTINCT WHERE live`);
+          }
           return new IntrospectionGenerator(query, type, {
             includeTables: tables.map((table) => `${P}${table}`),
             codeBuilderOptions: { importPath: SRC_INDEX },
@@ -509,13 +517,19 @@ describe.each(drivers)(
         expect(notesOn("meta")).toEqual([]);
         if (pg) {
           expect(notesOn("one_null")).toEqual([expect.stringContaining("without NULLS NOT DISTINCT:")]);
+          expect(notesOn("one_live")).toEqual([expect.stringContaining("partial index WHERE live; NULLS NOT DISTINCT")]);
           expect(notesOn("slot_later")).toEqual([expect.stringContaining("without DEFERRABLE:")]);
+          expect(notesOn("late_later")).toEqual([expect.stringContaining("without DEFERRABLE INITIALLY DEFERRED:")]);
           expect(notesOn("span_apart")).toEqual([expect.stringContaining("EXCLUDE USING gist (span WITH &&)")]);
           expect(notesOn("a relation has no option")).toEqual([
             expect.stringContaining("MATCH FULL"),
             expect.stringContaining("DEFERRABLE INITIALLY DEFERRED"),
           ]);
         }
+        // The columns of INCLUDE are not part of the key.
+        const owner = entities.find((e) => e.tableName === `${P}rule_owners`)!;
+        expect(owner.code.match(/@PrimaryColumn/g)).toHaveLength(2);
+
         const [file] = await writeGenerated(join(tempDir, `${type}-rules`), new Map(entities.map((e) => [e.fileName, e.code])));
         expect(typeCheck([file])).toEqual([]);
         for (const note of rules.notes) expect(rules.code).toContain(note.replace(/^\w+: /, ""));

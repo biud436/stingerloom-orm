@@ -35,7 +35,6 @@ export {
 export {
   CanonicalType,
   ColumnIR,
-  ConstraintIR,
   DefaultValue,
   ForeignKeyIR,
   IndexIR,

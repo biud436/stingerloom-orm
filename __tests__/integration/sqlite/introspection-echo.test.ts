@@ -295,22 +295,25 @@ describe("[Integration] SQLite: introspection echo (table → entity → table)"
     (style) => {
       it("keeps the order of a primary key and an index with the reverse order", async () => {
         const source = await seed([
+          `CREATE TABLE tags (id INTEGER PRIMARY KEY)`,
+          `CREATE TABLE links (id INTEGER PRIMARY KEY)`,
           `CREATE TABLE tag_links (
-             tag_id INTEGER NOT NULL,
-             link_id INTEGER NOT NULL,
+             tag_id INTEGER NOT NULL REFERENCES tags(id),
+             link_id INTEGER NOT NULL REFERENCES links(id),
              weight INTEGER,
              PRIMARY KEY (link_id, tag_id)
            )`,
           `CREATE INDEX idx_tag_links_reverse ON tag_links(tag_id, link_id)`,
         ]);
 
-        const { dbFile, entities } = await echo(source, style);
+        const { dbFile, entities, code } = await echo(source, style);
 
         const { columns, indexes } = (await snapshot(dbFile)).tag_links;
         const key = columns.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk);
         expect(key.map((c) => c.name)).toEqual(["link_id", "tag_id"]);
         expect(indexes).toEqual([{ unique: false, columns: ["tag_id", "link_id"] }]);
         expect(entities.flatMap((e) => e.notes)).toEqual([]);
+        expect([...(await echo(dbFile, style)).code]).toEqual([...code]);
       });
 
       it("recreates an equivalent schema and then generates a fixed point", async () => {

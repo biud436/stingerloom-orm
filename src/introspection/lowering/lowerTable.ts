@@ -58,8 +58,9 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
 
   const className = ctx.naming.classNameOf(table.name);
   const notes: string[] = [];
-  const position = new Map(table.columns.map((c, i) => [c.name, i]));
   const columnByName = new Map(table.columns.map((c) => [c.name, c]));
+  const columns = keyInOrder(table, columnByName);
+  const position = new Map(columns.map((c, i) => [c.name, i]));
   const primaryKey = new Set(table.primaryKey);
 
   if (table.primaryKey.length === 0) {
@@ -106,7 +107,7 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
   // ── Property names ──────────────────────────────────────────────────────
   const namer = new PropertyNamer();
   const propertyOf = new Map<string, string>();
-  table.columns.forEach((col, i) => {
+  columns.forEach((col, i) => {
     if (relationOnly.has(col.name)) return;
     propertyOf.set(col.name, namer.claim(columnNameToPropertyName(col.name) || `column${i + 1}`));
   });
@@ -135,7 +136,7 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
     if (sameList(idx.columns, table.primaryKey) && idx.unsupported.length === 0) continue;
     if (idx.unsupported.length > 0) {
       notes.push(
-        `Index "${idx.name}" is not declared: ${idx.unsupported.join("; ")} ` +
+        `Index "${idx.name}" is not declared: ${[...idx.unsupported, ...(idx.undeclared ?? [])].join("; ")} ` +
           "cannot be expressed with the ORM's index options. Recreate it in a migration.",
       );
       continue;
@@ -171,7 +172,7 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
 
   // ── Fields ──────────────────────────────────────────────────────────────
   const fields: EntityModelField[] = [];
-  for (const col of keyInOrder(table, columnByName)) {
+  for (const col of columns) {
     if (relationOnly.has(col.name)) continue;
     fields.push(
       lowerColumn(col, table, ctx, {
@@ -233,7 +234,10 @@ function relationBlocker(
   taken: ReadonlySet<string>,
 ): string | null {
   const target = `${fk.referencedSchema ? `${fk.referencedSchema}.` : ""}${fk.referencedTable}`;
-  const spelled = `(${fk.columns.join(", ")}) → ${target}(${fk.referencedColumns.join(", ")})`;
+  const spelled = [
+    `(${fk.columns.join(", ")}) → ${target}(${fk.referencedColumns.join(", ")})`,
+    ...(fk.undeclared ?? []),
+  ].join(" ");
   if (fk.referencedSchema) {
     return (
       `Foreign key ${spelled} is not declared: it references a table in another ` +

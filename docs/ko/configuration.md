@@ -848,7 +848,7 @@ interface DatabaseClientOptions {
   entities: AnyEntity[];
   synchronize?: boolean | "safe" | "dry-run" | SynchronizeOptions;  // 모드, 또는 객체 { mode, continueOnError, failOnDestructiveChange, logDDL } (기본값: false)
   schema?: string;               // PostgreSQL 스키마 (기본값: "public")
-  charset?: string;              // MySQL 문자셋
+  charset?: string;              // MySQL 문자 집합
   datesStrings?: boolean;        // MySQL: raw 쿼리 결과의 날짜를 문자열로 반환
   timezone?: string;             // 세션 타임존: "Z", "+09:00", PostgreSQL은 IANA 타임존 이름도 가능("날짜와 타임존" 참고)
   queryTimeout?: number;         // 전역 쿼리 타임아웃 (ms)
