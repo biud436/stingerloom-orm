@@ -182,17 +182,20 @@ export class MySqlDataSource implements IDataSource {
    * comes after a deadlock would then commit on its own, before the caller
    * has seen the error.
    */
-  private inTurn<T>(sql: string | Sql, run: (connection: Connection) => Promise<T>): Promise<T> {
-    const turn = this.pending ? this.pending.then(() => this.send(sql, run)) : this.send(sql, run);
-    const settled = turn.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.pending = settled;
-    void settled.then(() => {
-      if (this.pending === settled) this.pending = undefined;
-    });
-    return turn;
+  private async inTurn<T>(sql: string | Sql, run: (connection: Connection) => Promise<T>): Promise<T> {
+    const before = this.pending;
+    let done!: () => void;
+    const turn = new Promise<void>((resolve) => (done = resolve));
+    this.pending = turn;
+    try {
+      if (before) await before;
+      // Awaited here, and by the caller alone: a second reaction on the
+      // promise would cut the caller out of the error's stack.
+      return await this.send(sql, run);
+    } finally {
+      if (this.pending === turn) this.pending = undefined;
+      done();
+    }
   }
 
   private async send<T>(sql: string | Sql, run: (connection: Connection) => Promise<T>): Promise<T> {
