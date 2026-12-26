@@ -612,7 +612,7 @@ export class SelectQueryBuilder<
     }
     if (this.selectColumns === "*") {
       // A JOINED child's columns are in two tables.
-      const own = this.tptSelectColumns?.map((column) => column.ref) ?? [`${this.em.wrap(this.alias)}.*`];
+      const own = this.tptSelectColumns ?? [`${this.em.wrap(this.alias)}.*`];
       this.selectColumns = [...own, fragment];
     } else {
       (this.selectColumns as string[]).push(fragment);
@@ -1949,7 +1949,7 @@ export class SelectQueryBuilder<
     cloned.discriminatorMap = this.discriminatorMap;
     cloned.tptParentInfo = this.tptParentInfo;
     cloned.tptRootColumn = this.tptRootColumn;
-    cloned.tptSelectColumns = this.tptSelectColumns;
+    cloned.tptSelectColumns = this.tptSelectColumns ? [...this.tptSelectColumns] : undefined;
     cloned.tptChildPrefixMap = this.tptChildPrefixMap;
     cloned.tptPolymorphicSelectColumns = this.tptPolymorphicSelectColumns
       ? [...this.tptPolymorphicSelectColumns] : undefined;
@@ -1959,6 +1959,7 @@ export class SelectQueryBuilder<
     clonedState.polymorphicRootColumns = state.polymorphicRootColumns;
     clonedState.tpcRowPruner = state.tpcRowPruner;
     clonedState.stiRowShape = state.stiRowShape;
+    clonedState.joinedChildColumns = state.joinedChildColumns;
     clonedState.explicitColumns = new Set(state.explicitColumns);
     clonedState.toOneAliases = new Set(state.toOneAliases);
     return cloned;

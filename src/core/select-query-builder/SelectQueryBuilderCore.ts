@@ -104,6 +104,16 @@ export interface SelectQueryBuilderInternals {
   /** The builder's `aggregateFromStored()`. */
   aggregateFromStored(fn: string, ref: string, value: number): number;
   /**
+   * A database column of `tableAlias`, qualified with the table that holds
+   * it. Never takes `dbCol` for the property of another column, as
+   * `qualifiedCol()` does.
+   */
+  databaseColumn(tableAlias: string, dbCol: string): string;
+  /** The builder's `groupByKeys()`. */
+  groupByKeys(): Sql[];
+  /** TPT child: the names of the columns `tptSelectColumns` reads. */
+  joinedChildColumns?: readonly string[];
+  /**
    * STI / TPC polymorphic root: every column the hierarchy's rows occupy plus
    * the discriminator — what the root `alias.*` expands to when a joined
    * selection needs the root's columns kept apart from its own.
@@ -297,8 +307,8 @@ export abstract class SelectQueryBuilderCore<T> {
     tableName: string;
     parentOnlyColumns: Set<string>;
   };
-  /** TPT child: the columns of both tables, each with the reference that reads it. */
-  protected tptSelectColumns?: ReadonlyArray<{ name: string; ref: string }>;
+  /** TPT child: explicit SELECT list (child cols + parent cols from different tables). */
+  protected tptSelectColumns?: string[];
 
   /** TPT polymorphic: discriminator value → child table name (for result prefix stripping). */
   protected tptChildPrefixMap?: Map<string, string>;
@@ -327,6 +337,11 @@ export abstract class SelectQueryBuilderCore<T> {
       toStoredOperand: (ref, value) => this.toStoredOperand(ref, value),
       toStoredOperands: (ref, values) => this.toStoredOperands(ref, values),
       aggregateFromStored: (fn, ref, value) => this.aggregateFromStored(fn, ref, value),
+      databaseColumn: (tableAlias, dbCol) =>
+        tableAlias === this.alias
+          ? this.mainColumn(dbCol)
+          : `${this.em.wrap(tableAlias)}.${this.em.wrap(dbCol)}`,
+      groupByKeys: () => this.groupByKeys(),
       explicitColumns: new Set(),
       toOneAliases: new Set(),
     });
@@ -372,28 +387,19 @@ export abstract class SelectQueryBuilderCore<T> {
   }
 
   /**
-   * A database column of `tableAlias`. Unlike {@link qualifiedCol}, never
-   * takes `dbCol` for the property of another column.
-   */
-  protected databaseColumn(tableAlias: string, dbCol: string): string {
-    if (tableAlias === this.alias) return this.mainColumn(dbCol);
-    return `${this.em.wrap(tableAlias)}.${this.em.wrap(dbCol)}`;
-  }
-
-  /**
    * The GROUP BY keys. A JOINED child grouped by its whole key is grouped by
    * the root's key too. The JOIN makes them equal, so the groups are the
    * same, but PostgreSQL takes the key of each table to decide only that
    * table's columns.
    */
-  protected groupByKeys(): Sql[] {
+  private groupByKeys(): Sql[] {
     const parent = this.tptParentInfo;
     if (!parent || this.groupByCols.length === 0) return this.groupByCols;
     const key = (emInternals(this.em).resolver?.resolveEntityMetadata(this.entity)?.columns ?? [])
       .filter((column) => column.options?.primary)
       .map((column) => column.name);
     const grouped = new Set(this.groupByCols.map((column) => column.sql));
-    if (!key.every((name) => grouped.has(this.databaseColumn(this.alias, name)))) return this.groupByCols;
+    if (!key.every((name) => grouped.has(this.mainColumn(name)))) return this.groupByCols;
     const parentKey = key.map((name) => sql`${raw(`${this.em.wrap(parent.alias)}.${this.em.wrap(name)}`)}`);
     return [...this.groupByCols, ...parentKey];
   }

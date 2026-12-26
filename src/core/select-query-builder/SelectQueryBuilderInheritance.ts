@@ -127,10 +127,9 @@ export abstract class SelectQueryBuilderInheritance<T> extends SelectQueryBuilde
       for (const computed of collectTableComputedColumns(this.entity)) childColumns.add(computed.name);
       for (const name of joinedChildJoinColumns(resolver, this.entity, root)) childColumns.add(name);
       for (const name of parentOnlyColumns) childColumns.delete(name);
-      this.tptSelectColumns = [...childColumns, ...parentOnlyColumns].map((name) => ({
-        name,
-        ref: this.databaseColumn(this.alias, name),
-      }));
+      const state = internalState(this);
+      state.joinedChildColumns = [...childColumns, ...parentOnlyColumns];
+      this.tptSelectColumns = state.joinedChildColumns.map((name) => state.databaseColumn(this.alias, name));
 
       // Add INNER JOIN
       this.joinClauses.push({

@@ -91,7 +91,7 @@ export abstract class SelectQueryBuilderRendering<T> extends SelectQueryBuilderI
     } else if (this.selectColumns === "*") {
       // TPT child: use explicit column list from both tables
       if (this.tptSelectColumns) {
-        const cols = this.tptSelectColumns.map((column) => column.ref);
+        const cols = [...this.tptSelectColumns];
         if (this.distinct) {
           qb.selectDistinct(cols);
         } else {
@@ -176,7 +176,7 @@ export abstract class SelectQueryBuilderRendering<T> extends SelectQueryBuilderI
 
     // GROUP BY
     if (this.groupByCols.length > 0) {
-      qb.groupBy(this.groupByKeys());
+      qb.groupBy(internalState(this).groupByKeys());
     }
 
     // HAVING

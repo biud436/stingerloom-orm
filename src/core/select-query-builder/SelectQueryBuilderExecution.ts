@@ -1159,7 +1159,7 @@ export abstract class SelectQueryBuilderExecution<
             (name) => this.em.wrap(name),
           ).map((item) => item.sql)
         : this.selectColumns === "*"
-          ? this.tptSelectColumns?.map((column) => column.ref) ?? [allColumns]
+          ? this.tptSelectColumns ?? [allColumns]
           : this.selectColumns;
     return [...columns, ...this.selectExpressions.map((item) => item.sql)];
   }
@@ -1314,7 +1314,7 @@ export abstract class SelectQueryBuilderExecution<
       inner.setDatabaseType(dbType);
       inner.select(["1"]);
       this.applyCountSource(inner);
-      inner.groupBy(this.groupByKeys());
+      inner.groupBy(internalState(this).groupByKeys());
       if (this.havingClauses.length > 0) {
         inner.having(this.havingClauses);
       }

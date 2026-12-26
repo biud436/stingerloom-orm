@@ -246,7 +246,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
    */
   private expandRootSelectColumns(): string[] {
     const star = [`${this.em.wrap(this.alias)}.*`];
-    const polymorphicRootColumns = internalState(this).polymorphicRootColumns;
+    const { polymorphicRootColumns, joinedChildColumns, databaseColumn } = internalState(this);
     if (polymorphicRootColumns) {
       this.rootSelectExpanded = true;
       return polymorphicRootColumns.map(
@@ -254,10 +254,10 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
           `${this.em.wrap(this.alias)}.${this.em.wrap(dbCol)} AS ${this.em.wrap(`${this.alias}_${dbCol}`)}`,
       );
     }
-    if (this.tptSelectColumns) {
+    if (joinedChildColumns) {
       this.rootSelectExpanded = true;
-      return this.tptSelectColumns.map(
-        ({ name, ref }) => `${ref} AS ${this.em.wrap(`${this.alias}_${name}`)}`,
+      return joinedChildColumns.map(
+        (name) => `${databaseColumn(this.alias, name)} AS ${this.em.wrap(`${this.alias}_${name}`)}`,
       );
     }
     if (
@@ -382,7 +382,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const condition = this.columnsEqual(
       this.relationColumnPairs(resolver, rel, RelatedEntity, [joinColumn, referencedColumn]).map(
         ([fk, ref]) => [
-          this.databaseColumn(sourceAlias, fk),
+          internalState(this).databaseColumn(sourceAlias, fk),
           `${this.em.wrap(alias)}.${this.em.wrap(ref)}`,
         ],
       ),
@@ -455,7 +455,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const condition = this.columnsEqual(
       this.relationColumnPairs(resolver, reverseRel ?? {}, sourceEntity, [fkColumn, pk]).map(
         ([fk, ref]) => [
-          this.databaseColumn(sourceAlias, ref),
+          internalState(this).databaseColumn(sourceAlias, ref),
           `${this.em.wrap(alias)}.${this.em.wrap(fk)}`,
         ],
       ),
@@ -508,7 +508,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
 
     const condition = this.columnsEqual(
       pairs.map(([sourceColumn, relatedColumn]) => [
-        this.databaseColumn(sourceAlias, sourceColumn),
+        internalState(this).databaseColumn(sourceAlias, sourceColumn),
         `${this.em.wrap(alias)}.${this.em.wrap(relatedColumn)}`,
       ]),
     );
@@ -730,7 +730,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const correlation = this.relationColumnPairs(resolver, rel, RelatedEntity, [joinColumn, referencedColumn]).map(
       ([fk, ref]): [string, string] => [
         `${this.em.wrap(innerAlias)}.${this.em.wrap(ref)}`,
-        this.databaseColumn(sourceAlias, fk),
+        internalState(this).databaseColumn(sourceAlias, fk),
       ],
     );
 
@@ -770,7 +770,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const correlation = this.relationColumnPairs(resolver, reverseRel ?? {}, sourceEntity, [fkColumn, pk]).map(
       ([fk, ref]): [string, string] => [
         `${this.em.wrap(innerAlias)}.${this.em.wrap(fk)}`,
-        this.databaseColumn(sourceAlias, ref),
+        internalState(this).databaseColumn(sourceAlias, ref),
       ],
     );
 
@@ -795,7 +795,7 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const correlation = this.oneToOneColumnPairs(resolver, rel, sourceAlias, RelatedEntity, relatedMeta).map(
       ([sourceColumn, relatedColumn]): [string, string] => [
         `${this.em.wrap(innerAlias)}.${this.em.wrap(relatedColumn)}`,
-        this.databaseColumn(sourceAlias, sourceColumn),
+        internalState(this).databaseColumn(sourceAlias, sourceColumn),
       ],
     );
 
