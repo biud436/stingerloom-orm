@@ -206,6 +206,11 @@ interface FkColumnBinding {
    */
   declaredAt?: number;
   /**
+   * Set for the tenant column, which the declared columns write: refuses a
+   * key of another tenant.
+   */
+  assertTenant?: (key: unknown) => void;
+  /**
    * The other relations whose key holds the same undeclared join column. The
    * statement names the column once, and its value comes from whichever
    * relation states one (see {@link WriteExecutor.fkBindingValue}).
@@ -1117,7 +1122,8 @@ export class WriteExecutor {
   /**
    * Resolves the FK value of each `@ManyToOne` and owning `@OneToOne` (see
    * {@link resolveFkValue}) and writes it into the staged INSERT, appending
-   * the join column when it isn't already staged.
+   * the join column when it isn't already staged. The tenant column keeps
+   * the tenant of the context.
    */
   private applyInsertFkColumns<T>(
     op: SaveOperation<T>,
@@ -1125,6 +1131,7 @@ export class WriteExecutor {
   ): void {
     const { entity, itemFields } = op;
     const { insertableColumns, columns, values } = plan;
+    const tenantColumnName = this.ctx.resolveTenantColumnName(entity);
 
     for (const rel of this.resolver.resolveForeignKeyRelations(entity)) {
       for (const { joinColumn, part } of fkParts(rel)) {
@@ -1137,6 +1144,10 @@ export class WriteExecutor {
         const keyColumn = op.pkColumns.find((col) => col.name === joinColumn);
         if (keyColumn && fkValue !== null) {
           op.relatedKey.set(keyColumn, carriedKeyValue(entity, keyColumn, fkValue));
+        }
+        if (joinColumn === tenantColumnName) {
+          this.ctx.assertRelatedTenant(entity, rel.propertyKey, fkValue);
+          continue;
         }
 
         // A column another relation's key also holds is appended once.
@@ -1650,6 +1661,10 @@ export class WriteExecutor {
         // primary key, which the WHERE pins. resolveFkValue has refused a
         // value that disagrees with them, so there is nothing to set.
         if (isCompositeJoin(rel) && pkColumnNames.has(joinColumn)) continue;
+        if (tenantColumnName && joinColumn === tenantColumnName) {
+          this.ctx.assertRelatedTenant(entity, rel.propertyKey, fkValue);
+          continue;
+        }
 
         // A column another relation's key also holds is set once.
         const assignment = { column: joinColumn, value: fkValue };
@@ -2490,13 +2505,18 @@ export class WriteExecutor {
     columns: Sql[],
   ): FkColumnBinding[] {
     const fkColumns: FkColumnBinding[] = [];
+    const tenantColumnName = this.ctx.resolveTenantColumnName(entity);
     for (const rel of this.resolver.resolveForeignKeyRelations(entity)) {
       for (const { joinColumn, part } of fkParts(rel)) {
         const declaredAt = insertableColumns.findIndex(
           (col) => col.name === joinColumn,
         );
         if (declaredAt >= 0) {
-          fkColumns.push({ joinColumn, relMeta: rel, part, declaredAt });
+          const assertTenant =
+            joinColumn === tenantColumnName
+              ? (key: unknown) => this.ctx.assertRelatedTenant(entity, rel.propertyKey, key)
+              : undefined;
+          fkColumns.push({ joinColumn, relMeta: rel, part, declaredAt, assertTenant });
           continue;
         }
         fkColumns.push({ joinColumn, relMeta: rel, part });
@@ -2755,6 +2775,10 @@ export class WriteExecutor {
       if (fk.declaredAt === undefined) {
         const fkValue = this.fkBindingValue(fk, itemFields);
         rowValues.push(fkValue === undefined ? null : bindParam(fkValue));
+        continue;
+      }
+      if (fk.assertTenant) {
+        fk.assertTenant(this.resolveFkValue(fk.relMeta, itemFields, fk.part));
         continue;
       }
       const column = insertableColumns[fk.declaredAt];
@@ -5821,6 +5845,7 @@ export class WriteExecutor {
           return column ? [{ rel, part, column }] : [];
         }),
       );
+    const tenantColumnName = this.ctx.resolveTenantColumnName(entity);
     const rows = items.map((item) => {
       const source = fieldsOf(item);
       const row: EntityFields = { ...source };
@@ -5832,6 +5857,10 @@ export class WriteExecutor {
       }
       for (const { rel, part, column } of declaredFks) {
         const key = this.ctx.propKey(column);
+        if (column.name === tenantColumnName) {
+          this.ctx.assertRelatedTenant(entity, rel.propertyKey, this.resolveFkValue(rel, row, part));
+          continue;
+        }
         if (row[key] !== undefined) continue;
         const fkValue = this.resolveFkValue(rel, row, part);
         if (fkValue === undefined) continue;

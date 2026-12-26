@@ -443,6 +443,25 @@ export class TenantScopeManager {
   }
 
   /**
+   * Rejects the key a relation gives the tenant column when it is another
+   * tenant's. The column belongs to the relation's foreign key as well, for
+   * example in a key over `(tenant_id, user_id)`, and a write takes its value
+   * from the context, never from the relation. Without a tenant context,
+   * {@link applyTenantColumnOnInsert} refuses the INSERT itself.
+   */
+  assertRelatedTenant<T>(entity: ClazzType<T>, relation: string, key: unknown): void {
+    const tenant = MetadataContext.getCurrentTenant();
+    if (tenant === "public" || key === undefined || key === null || String(key) === tenant) return;
+    const shown = typeof key === "object" ? "a SQL expression" : `'${String(key)}'`;
+    throw new OrmError(
+      OrmErrorCode.TENANT_MISMATCH,
+      `Tenant mismatch on a write of '${entity.name}': its relation '${relation}' names a row of tenant ${shown} ` +
+        `while MetadataContext tenant='${tenant}'. The foreign key of '${relation}' holds the tenant column, and a ` +
+        `write never moves a row between tenants. Use a related row of the same tenant, or run inside the matching context.`,
+    );
+  }
+
+  /**
    * The UpdateQueryBuilder counterpart of {@link assertTenantColumnOnUpdate}:
    * its SET values are rendered before they reach the executor, so the column
    * names are checked instead of the values. Rejects any attempt to write the

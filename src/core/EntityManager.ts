@@ -448,6 +448,7 @@ export class EntityManager implements BaseEntityManager {
       this.applyWriteTransform(col, v, site),
     applyTenantColumnOnInsert: (e, i) => this.applyTenantColumnOnInsert(e, i),
     assertTenantColumnOnUpdate: (e, i) => this.assertTenantColumnOnUpdate(e, i),
+    assertRelatedTenant: (e, relation, key) => this.tenantScope.assertRelatedTenant(e, relation, key),
     assertTenantColumnNotInSetColumns: (e, c) =>
       this.tenantScope.assertTenantColumnNotInSetColumns(e, c),
     resolveTenantColumnName: (e) => this.resolveTenantColumnName(e),

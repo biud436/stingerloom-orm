@@ -144,6 +144,8 @@ export interface EntityManagerInternals {
    * wherever `buildTenantWhereClause` emits no predicate.
    */
   assertTenantColumnOnUpdate<T>(entity: ClazzType<T>, item: Partial<T>): void;
+  /** Rejects a relation whose foreign key holds the tenant column and names another tenant's row. */
+  assertRelatedTenant<T>(entity: ClazzType<T>, relation: string, key: unknown): void;
   /** Rejects a rendered SET list that writes the tenant discriminator. */
   assertTenantColumnNotInSetColumns<T>(
     entity: ClazzType<T>,
