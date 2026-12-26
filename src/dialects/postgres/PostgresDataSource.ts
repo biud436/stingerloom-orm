@@ -91,12 +91,11 @@ export class PostgresDataSource implements IDataSource {
 
     if (this.queue) await this.queue;
     try {
-      await this.connector.rollback(this.connection);
-    } finally {
       // PostgresConnector.rollback() always releases the client (destructively
-      // on failure), so clear the reference even when the connector throws —
+      // on failure), so the reference is gone even when the connector throws —
       // otherwise a later close() would attempt a double release.
-      this.connection = undefined;
+      await this.connector.rollback(this.takeConnection());
+    } finally {
       this.endTransaction();
     }
   }
@@ -109,7 +108,9 @@ export class PostgresDataSource implements IDataSource {
     if (this.queue) await this.queue;
     this.commitAttempted = true;
     try {
-      await this.connector.commit(this.connection);
+      // PostgresConnector.commit() always releases the client (destructively
+      // on failure), as rollback() does.
+      await this.connector.commit(this.takeConnection());
     } catch (error) {
       throw isTransactionRolledBack(error) ? transactionRolledBack(this.failure) : error;
     } finally {
@@ -147,12 +148,14 @@ export class PostgresDataSource implements IDataSource {
 
     validateSavepointName(name);
     const escaped = `"${name.replace(/"/g, '""')}"`;
-    await this.inOrder((client) => {
-      if (this.searchPath !== undefined) {
-        this.savepointPaths.push({ name, searchPath: this.searchPath });
-      }
-      return this.connector.query(`SAVEPOINT ${escaped}`, client);
-    });
+    await this.watched(
+      this.inOrder((client) => {
+        if (this.searchPath !== undefined) {
+          this.savepointPaths.push({ name, searchPath: this.searchPath });
+        }
+        return this.connector.query(`SAVEPOINT ${escaped}`, client);
+      }),
+    );
   }
 
   async rollbackTo(name: string) {
@@ -162,26 +165,28 @@ export class PostgresDataSource implements IDataSource {
 
     validateSavepointName(name);
     const escaped = `"${name.replace(/"/g, '""')}"`;
-    await this.inOrder(async (client) => {
-      const done = this.connector.query(`ROLLBACK TO SAVEPOINT ${escaped}`, client);
-      if (this.searchPath !== undefined) {
-        // ROLLBACK TO also undoes the SET LOCALs issued since the savepoint.
-        let index = this.savepointPaths.length - 1;
-        while (index >= 0 && this.savepointPaths[index].name !== name) index--;
-        if (index >= 0) {
-          this.searchPath = this.savepointPaths[index].searchPath;
-          this.savepointPaths.length = index + 1;
-        } else {
-          this.searchPath = null;
+    await this.watched(
+      this.inOrder(async (client) => {
+        const done = this.connector.query(`ROLLBACK TO SAVEPOINT ${escaped}`, client);
+        if (this.searchPath !== undefined) {
+          // ROLLBACK TO also undoes the SET LOCALs issued since the savepoint.
+          let index = this.savepointPaths.length - 1;
+          while (index >= 0 && this.savepointPaths[index].name !== name) index--;
+          if (index >= 0) {
+            this.searchPath = this.savepointPaths[index].searchPath;
+            this.savepointPaths.length = index + 1;
+          } else {
+            this.searchPath = null;
+          }
         }
-      }
-      try {
-        return await done;
-      } catch (e) {
-        if (this.searchPath !== undefined) this.searchPath = null;
-        throw e;
-      }
-    });
+        try {
+          return await done;
+        } catch (e) {
+          if (this.searchPath !== undefined) this.searchPath = null;
+          throw e;
+        }
+      }),
+    );
   }
 
   /**
@@ -244,6 +249,17 @@ export class PostgresDataSource implements IDataSource {
       if (this.queue === settled) this.queue = undefined;
     });
     return turn;
+  }
+
+  /**
+   * The client, which the session no longer has: a statement issued while
+   * COMMIT or ROLLBACK is on its way would run after it, outside the
+   * transaction.
+   */
+  private takeConnection(): any {
+    const client = this.openConnection();
+    this.connection = undefined;
+    return client;
   }
 
   private openConnection(): any {

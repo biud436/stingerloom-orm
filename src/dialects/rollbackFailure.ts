@@ -146,7 +146,7 @@ export function transactionRolledBack(cause: unknown): OrmError {
   const detail = cause instanceof Error ? `: ${cause.message}` : "";
   return new OrmError(
     OrmErrorCode.TRANSACTION_ROLLED_BACK,
-    `The database rolled the transaction back after a statement in it failed, and that error was caught${detail}`,
+    `The database rolled the transaction back because a statement in it failed${detail}`,
     "Nothing the transaction wrote is stored, so it can run again. Let the error leave the transaction, " +
       "or run the statement that may fail in a transaction with NESTED propagation and catch the error outside it " +
       "(a savepoint does not survive a deadlock on MySQL and MariaDB)",

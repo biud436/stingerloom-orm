@@ -517,6 +517,26 @@ describe.each(drivers)(
       });
     });
 
+    // A row written while ROLLBACK was on its way was committed on its own.
+    it("a callback that fails while another part of it still writes stores nothing", async () => {
+      for (const delay of [0, 5, 10, 20]) {
+        const run = em.transaction(async (tem) => {
+          const writes = async () => {
+            for (let i = 0; i < 200; i++) await tem.insertMany(entity.EntityClass, [{ name: "late", age: i }]);
+          };
+          const stop = async () => {
+            await sleep(delay);
+            throw new Error("stop");
+          };
+          await Promise.all([writes(), stop()]);
+        });
+        await expect(run).rejects.toThrow("stop");
+      }
+      await sleep(200);
+      const rows: any[] = await em.find(entity.EntityClass, { orderBy: { id: "ASC" } as any });
+      expect(rows.map((row) => row.name)).toEqual(["a", "b"]);
+    }, 20000);
+
     it("a write that MariaDB refuses because the row changed since the snapshot ends the transaction", async () => {
       const [setting]: any[] =
         type === "postgres" ? [] : await em.query("SHOW VARIABLES LIKE 'innodb_snapshot_isolation'");

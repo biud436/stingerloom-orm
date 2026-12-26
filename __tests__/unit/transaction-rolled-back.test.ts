@@ -14,21 +14,31 @@ const ROLLED_BACK = { code: "ORM_TRANSACTION_ROLLED_BACK" };
 
 function connectorWith(errors: Record<string, Error>, commit?: () => void) {
   const sent: string[] = [];
+  let open = false;
   const connection = { release: jest.fn() };
   const connector: any = {
     getConnection: async () => connection,
-    startTransaction: async () => void sent.push("BEGIN"),
+    startTransaction: async () => {
+      sent.push("BEGIN");
+      open = true;
+    },
     query: async (statement: string) => {
       sent.push(statement);
       await new Promise((resolve) => setImmediate(resolve));
       if (errors[statement]) throw errors[statement];
-      return { results: [] };
+      // DDL commits, so the server reports no open transaction after it.
+      if (statement.startsWith("ALTER")) open = false;
+      return { results: { serverStatus: open ? 1 : 0 } };
     },
     commit: async () => {
       sent.push("COMMIT");
+      await new Promise((resolve) => setImmediate(resolve));
       commit?.();
     },
-    rollback: async () => void sent.push("ROLLBACK"),
+    rollback: async () => {
+      sent.push("ROLLBACK");
+      await new Promise((resolve) => setImmediate(resolve));
+    },
   };
   return { sent, connection, connector };
 }
@@ -70,6 +80,29 @@ describe("a MySQL session whose transaction the server rolled back", () => {
       expect((await all).map((result) => result.status)).toEqual(["fulfilled", "rejected", "fulfilled"]);
       expect(sent).toEqual(["BEGIN", "one", "two", "three", end.toUpperCase()]);
     }
+  });
+
+  it("still sends the SET that puts a session setting back", async () => {
+    const { session, sent } = await begin({ one: DEADLOCK });
+    await expect(session.query("one")).rejects.toBe(DEADLOCK);
+    await session.query("SET SESSION max_statement_time = DEFAULT");
+    await expect(session.query("two")).rejects.toMatchObject(ROLLED_BACK);
+    await expect(session.commit()).rejects.toMatchObject(ROLLED_BACK);
+    expect(sent).toEqual(["BEGIN", "one", "SET SESSION max_statement_time = DEFAULT", "ROLLBACK"]);
+  });
+
+  it("goes on after DDL, which has committed what came before it", async () => {
+    const afterDdl = await begin({ two: DEADLOCK });
+    for (const statement of ["INSERT 1", "ALTER 1"]) await afterDdl.session.query(statement);
+    await expect(afterDdl.session.query("two")).rejects.toBe(DEADLOCK);
+    await afterDdl.session.commit();
+    expect(afterDdl.sent).toEqual(["BEGIN", "INSERT 1", "ALTER 1", "two", "COMMIT"]);
+
+    const inDdl = await begin({ "ALTER 1": DEADLOCK });
+    await expect(inDdl.session.query("ALTER 1")).rejects.toBe(DEADLOCK);
+    await inDdl.session.query("ALTER 2");
+    await inDdl.session.commit();
+    expect(inDdl.sent).toEqual(["BEGIN", "ALTER 1", "ALTER 2", "COMMIT"]);
   });
 
   it("starts the next transaction with nothing left of it", async () => {
@@ -117,10 +150,43 @@ describe("a PostgreSQL session whose COMMIT ended in a ROLLBACK", () => {
     expect(await causeOf(["one", "two"], { one: violation, two: ABORTED })).toBe(violation);
   });
 
+  it("forgets the error that rollbackTo() undid", async () => {
+    const later = failure("deadlock detected", { code: "40P01" });
+    const { connector } = connectorWith({ one: duplicate, two: later }, () => {
+      throw transactionRolledBack(undefined);
+    });
+    const session = new PostgresDataSource(connector);
+    await session.createConnection();
+    await session.startTransaction();
+    await session.savepoint("sp");
+    await expect(session.query("one")).rejects.toBe(duplicate);
+    await session.rollbackTo("sp");
+    await expect(session.query("two")).rejects.toBe(later);
+    await expect(session.commit()).rejects.toMatchObject({ ...ROLLED_BACK, cause: later });
+  });
+
   it("passes over an error of the client and one that a ROLLBACK TO undid", async () => {
     const client = new TypeError("cannot serialize");
     const later = failure("division by zero", { code: "22012" });
     expect(await causeOf(["one", "two"], { one: client, two: duplicate })).toBe(duplicate);
     expect(await causeOf(["one", "ROLLBACK TO sp", "two"], { one: duplicate, two: later })).toBe(later);
+  });
+});
+
+describe.each([
+  ["MySQL", MySqlDataSource],
+  ["PostgreSQL", PostgresDataSource],
+] as const)("a %s session that is ending its transaction", (_label, DataSource) => {
+  it.each(["commit", "rollback"] as const)("refuses a statement issued while %s() is on its way", async (end) => {
+    const { connector, sent } = connectorWith({});
+    const session = new DataSource(connector);
+    await session.createConnection();
+    await session.startTransaction();
+    const ending = session[end]();
+    await new Promise((resolve) => process.nextTick(resolve));
+    await expect(session.query("late")).rejects.toMatchObject({ code: "ORM_NOT_CONNECTED" });
+    await ending;
+    await session.close();
+    expect(sent).toEqual(["BEGIN", end.toUpperCase()]);
   });
 });
