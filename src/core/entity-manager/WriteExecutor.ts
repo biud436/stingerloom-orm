@@ -1146,7 +1146,7 @@ export class WriteExecutor {
           op.relatedKey.set(keyColumn, carriedKeyValue(entity, keyColumn, fkValue));
         }
         if (joinColumn === tenantColumnName) {
-          this.ctx.assertRelatedTenant(entity, rel.propertyKey, fkValue);
+          this.ctx.assertSameTenant(entity, rel.propertyKey, fkValue);
           continue;
         }
 
@@ -1651,6 +1651,7 @@ export class WriteExecutor {
       }
     }
 
+    const ownTenantColumn = this.ctx.resolveTenantColumnName(entity);
     // The FK of each @ManyToOne / owning @OneToOne the item states. A
     // relation the item leaves out keeps its stored key; `null` clears it.
     for (const rel of this.resolver.resolveForeignKeyRelations(entity)) {
@@ -1661,9 +1662,14 @@ export class WriteExecutor {
         // primary key, which the WHERE pins. resolveFkValue has refused a
         // value that disagrees with them, so there is nothing to set.
         if (isCompositeJoin(rel) && pkColumnNames.has(joinColumn)) continue;
-        if (tenantColumnName && joinColumn === tenantColumnName) {
-          this.ctx.assertRelatedTenant(entity, rel.propertyKey, fkValue);
-          continue;
+        if (joinColumn === ownTenantColumn) {
+          if (tenantColumnName) {
+            this.ctx.assertSameTenant(entity, rel.propertyKey, fkValue);
+            continue;
+          }
+          // Outside the tenant scope a related row may move the row, but
+          // clearing the relation leaves its tenant alone.
+          if (fkValue === null && isCompositeJoin(rel)) continue;
         }
 
         // A column another relation's key also holds is set once.
@@ -2514,7 +2520,7 @@ export class WriteExecutor {
         if (declaredAt >= 0) {
           const assertTenant =
             joinColumn === tenantColumnName
-              ? (key: unknown) => this.ctx.assertRelatedTenant(entity, rel.propertyKey, key)
+              ? (key: unknown) => this.ctx.assertSameTenant(entity, rel.propertyKey, key)
               : undefined;
           fkColumns.push({ joinColumn, relMeta: rel, part, declaredAt, assertTenant });
           continue;
@@ -5022,9 +5028,13 @@ export class WriteExecutor {
         const dbCol = propertyToColumn.get(key) ?? key;
         // Same rule as save(): while a tenant predicate applies the
         // discriminator is ORM-owned, so a payload repeating the current
-        // tenant is dropped rather than rewritten (a foreign value already
-        // threw in validation).
-        if (tenantColumnName && dbCol === tenantColumnName) continue;
+        // tenant is dropped rather than rewritten. Validation refused a
+        // foreign value under the column's own names; a relation's key
+        // property can name the column too.
+        if (tenantColumnName && dbCol === tenantColumnName) {
+          this.ctx.assertSameTenant(entity, key, value);
+          continue;
+        }
         const bound = this.criteriaSetValue(
           metadata,
           entity.name,
@@ -5858,7 +5868,7 @@ export class WriteExecutor {
       for (const { rel, part, column } of declaredFks) {
         const key = this.ctx.propKey(column);
         if (column.name === tenantColumnName) {
-          this.ctx.assertRelatedTenant(entity, rel.propertyKey, this.resolveFkValue(rel, row, part));
+          this.ctx.assertSameTenant(entity, rel.propertyKey, this.resolveFkValue(rel, row, part));
           continue;
         }
         if (row[key] !== undefined) continue;

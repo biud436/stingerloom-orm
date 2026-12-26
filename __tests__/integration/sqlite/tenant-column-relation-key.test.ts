@@ -59,6 +59,40 @@ class Note {
   user?: User | null;
 }
 
+/** The two shapes again, with the tenant column declared as a plain `@Column`. */
+@Entity({ name: "trk_plain_docs" })
+class PlainDoc {
+  @PrimaryGeneratedColumn() id!: number;
+  @Column({ type: "varchar", length: 40 }) title!: string;
+  @Column({ type: "varchar", length: 64, name: "tenant_id" }) tenantId!: string;
+  @ManyToOne(() => Tenant, () => undefined as any)
+  @RelationColumn({ name: "tenant_id" })
+  tenant?: Tenant | null;
+}
+
+@Entity({ name: "trk_plain_notes" })
+class PlainNote {
+  @PrimaryGeneratedColumn() id!: number;
+  @Column({ type: "varchar", length: 40 }) title!: string;
+  @Column({ type: "varchar", length: 64, name: "tenant_id" }) tenantId!: string;
+  @ManyToOne(() => User, () => undefined as any)
+  @RelationColumn([
+    { name: "tenant_id", referencedColumn: "tenant_id" },
+    { name: "user_id", referencedColumn: "id", nullable: true },
+  ])
+  user?: User | null;
+}
+
+/** No property for the tenant column but the one the relation's key goes under. */
+@Entity({ name: "trk_bare_docs" })
+class BareDoc {
+  @PrimaryGeneratedColumn() id!: number;
+  @Column({ type: "varchar", length: 40 }) title!: string;
+  @ManyToOne(() => Tenant, () => undefined as any)
+  @RelationColumn({ name: "tenant_id" })
+  tenant?: Tenant | null;
+}
+
 describe("[Integration] SQLite: a relation that holds the tenant column", () => {
   let em: EntityManager;
   const as = <T>(tenant: string, work: () => T): T => MetadataContext.run(tenant, work) as T;
@@ -69,7 +103,7 @@ describe("[Integration] SQLite: a relation that holds the tenant column", () => 
       type: "sqlite",
       database: ":memory:",
       synchronize: true,
-      entities: [Tenant, Doc, User, Note],
+      entities: [Tenant, Doc, User, Note, PlainDoc, PlainNote, BareDoc],
       tenantStrategy: "tenant_column",
       logging: false,
     } as any);
@@ -88,6 +122,9 @@ describe("[Integration] SQLite: a relation that holds the tenant column", () => 
     ["a relation on the tenant column", Doc, "trk_docs", (tenant) => ({ tenant: { id: tenant } })],
     ["a bare key of that relation", Doc, "trk_docs", (tenant) => ({ tenant })],
     ["a key over the tenant column and another", Note, "trk_notes", (tenant) => ({ user: { tenant_id: tenant, id: 5 } })],
+    ["a relation on a plain @Column", PlainDoc, "trk_plain_docs", (tenant) => ({ tenant: { id: tenant } })],
+    ["a key over a plain @Column and another", PlainNote, "trk_plain_notes", (tenant) => ({ user: { tenant_id: tenant, id: 5 } })],
+    ["a relation on the column the ORM adds", BareDoc, "trk_bare_docs", (tenant) => ({ tenant: { id: tenant } })],
   ];
 
   const writes: Array<[string, (Target: any, row: any) => Promise<unknown>]> = [
@@ -112,7 +149,8 @@ describe("[Integration] SQLite: a relation that holds the tenant column", () => 
         code: OrmErrorCode.TENANT_MISMATCH,
       });
       // The stated tenant does not hide the related one.
-      await expect(as("a", () => write(Target, { title: "x", tenantId: "a", ...related("b") }))).rejects.toMatchObject({
+      const stated = Target === BareDoc ? { tenant_id: "a" } : { tenantId: "a" };
+      await expect(as("a", () => write(Target, { title: "x", ...stated, ...related("b") }))).rejects.toMatchObject({
         code: OrmErrorCode.TENANT_MISMATCH,
       });
       expect(await stored(table)).toEqual([]);
@@ -123,7 +161,7 @@ describe("[Integration] SQLite: a relation that holds the tenant column", () => 
       const rows = await stored(table);
       expect(rows.length).toBeGreaterThan(0);
       for (const row of rows) expect(row).toMatchObject({ title: "x", tenant_id: "a" });
-      if (Target === Note) for (const row of rows) expect(row.user_id).toBe(5);
+      if (Target === Note || Target === PlainNote) for (const row of rows) expect(row.user_id).toBe(5);
     });
 
     it.each(writes)("%s without a tenant reports the missing context", async (_write, write) => {
@@ -155,6 +193,54 @@ describe("[Integration] SQLite: a relation that holds the tenant column", () => 
     });
   });
 
+  it.each<[string, any, string]>([
+    ["@TenantColumn", Doc, "trk_docs"],
+    ["a plain @Column", PlainDoc, "trk_plain_docs"],
+  ])("fills in and checks a tenant column declared with %s", async (_name, Target, table) => {
+    await as("a", () => em.save(Target, { title: "1" } as any));
+    await as("a", () => em.insertMany(Target, [{ title: "2" } as any]));
+    const wrong = { title: "3", tenantId: "b" } as any;
+    for (const write of [() => em.save(Target, wrong), () => em.insertMany(Target, [wrong]), () => em.save(Target, { id: 1, ...wrong })]) {
+      await expect(as("a", write) as Promise<unknown>).rejects.toMatchObject({ code: OrmErrorCode.TENANT_MISMATCH });
+    }
+    expect((await stored(table)).map((row) => row.tenant_id)).toEqual(["a", "a"]);
+  });
+
+  it("updateMany() refuses another tenant under the property of the relation's key", async () => {
+    await as("a", () => em.save(BareDoc, { title: "x" } as any));
+    const update = (tenantId: string) =>
+      as("a", () => em.updateMany(BareDoc, { title: "y", tenantId } as any, { where: { title: "x" } } as any)) as Promise<any>;
+    await expect(update("b")).rejects.toMatchObject({ code: OrmErrorCode.TENANT_MISMATCH });
+    expect(await update("a")).toMatchObject({ affected: 1 });
+    expect(await stored("trk_bare_docs")).toMatchObject([{ title: "y", tenant_id: "a" }]);
+  });
+
+  it.each<[string, any, string]>([
+    ["@TenantColumn", Note, "trk_notes"],
+    ["a plain @Column", PlainNote, "trk_plain_notes"],
+  ])("a write buffer leaves a row with an empty relation alone, %s", async (_name, Target, table) => {
+    await as("a", () => em.save(Target, { title: "x" } as any));
+    await as("a", async () => {
+      const buffer = (em as any).buffer();
+      const managed = await buffer.findOne(Target, { where: { title: "x" }, relations: ["user"] });
+      expect(managed.user).toBeNull();
+      expect(buffer.dirty()).toEqual([]);
+      const updates = jest.fn();
+      em.on("afterUpdate", updates);
+      await buffer.flush();
+      await buffer.flush();
+      expect(updates).not.toHaveBeenCalled();
+      expect(managed.tenantId).toBe("a");
+    });
+    expect(await stored(table)).toMatchObject([{ tenant_id: "a", user_id: null }]);
+  });
+
+  it("clearing a relation outside the tenant scope keeps the tenant", async () => {
+    const note: any = await as("a", () => em.save(Note, { title: "x", user: { tenant_id: "a", id: 5 } } as any));
+    await as("public", () => em.save(Note, { id: note.id, user: null } as any));
+    expect(await stored("trk_notes")).toMatchObject([{ tenant_id: "a", user_id: null }]);
+  });
+
   it("clearing a relation keeps the tenant and clears the rest of its key", async () => {
     const user = { tenant_id: "a", id: 5 };
     const note: any = await as("a", () => em.save(Note, { title: "x", user } as any));
@@ -175,5 +261,54 @@ describe("[Integration] SQLite: a relation that holds the tenant column", () => 
     const rows = await stored("trk_notes");
     expect(rows).toHaveLength(5);
     for (const row of rows) expect(row).toMatchObject({ tenant_id: "a", user_id: null });
+  });
+});
+
+describe("[Integration] SQLite: an integer tenant column", () => {
+  @NonTenantEntity()
+  @Entity({ name: "tri_orgs" })
+  class Org {
+    @PrimaryColumn({ type: "int" }) id!: number;
+  }
+
+  @Entity({ name: "tri_tagged" })
+  class Tagged {
+    @PrimaryGeneratedColumn() id!: number;
+    @Column({ type: "varchar", length: 40 }) title!: string;
+    @TenantColumn({ type: "int" } as any) tenant_id!: number;
+  }
+
+  @Entity({ name: "tri_plain" })
+  class Plain {
+    @PrimaryGeneratedColumn() id!: number;
+    @Column({ type: "varchar", length: 40 }) title!: string;
+    @Column({ type: "int", name: "tenant_id" }) orgId!: number;
+    @ManyToOne(() => Org, () => undefined as any)
+    @RelationColumn({ name: "tenant_id" })
+    org?: Org | null;
+  }
+
+  it("takes a number for the tenant the context names", async () => {
+    const em: any = new EntityManager();
+    await em.register({
+      type: "sqlite",
+      database: ":memory:",
+      synchronize: true,
+      entities: [Org, Tagged, Plain],
+      tenantStrategy: "tenant_column",
+      tenantColumnType: "int",
+      logging: false,
+    });
+    await em.insertMany(Org, [{ id: 1 }, { id: 2 }]);
+    await MetadataContext.run("1", async () => {
+      const tagged = await em.save(Tagged, { title: "x" });
+      expect((await em.save(Tagged, { ...tagged, title: "y" })).tenant_id).toBe(1);
+      const plain = await em.save(Plain, { title: "x", orgId: 1 });
+      expect(plain.orgId).toBe(1);
+      expect((await em.save(Plain, { ...plain, title: "y", org: { id: 1 } })).title).toBe("y");
+      await expect(em.save(Plain, { title: "z", orgId: 2 })).rejects.toMatchObject({ code: OrmErrorCode.TENANT_MISMATCH });
+      await expect(em.save(Plain, { title: "z", org: { id: 2 } })).rejects.toMatchObject({ code: OrmErrorCode.TENANT_MISMATCH });
+    });
+    await em.propagateShutdown({ closeConnections: true });
   });
 });
