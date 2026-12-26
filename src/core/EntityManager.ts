@@ -1304,7 +1304,7 @@ export class EntityManager implements BaseEntityManager {
     }
 
     const effectiveBatchSize = Math.max(batchSize, 1);
-    const orderBy = this.readExecutor.batchOrderBy(entity, options);
+    const orderBy = this.readExecutor.totalOrderBy(entity, options);
 
     while (remaining > 0) {
       const size = Math.min(effectiveBatchSize, remaining);

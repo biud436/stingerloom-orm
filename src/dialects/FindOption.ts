@@ -527,12 +527,17 @@ export type FindOption<T> = {
    * Specifies the limit for the number of entities to retrieve.
    * Can be a tuple representing the offset and limit, or a single number representing the limit.
    *
-   * For standard pagination, prefer using `skip` and `take` instead.
+   * For standard pagination, prefer using `skip` and `take` instead. A single
+   * number adds nothing to `orderBy`; the tuple orders like `skip` and `take`.
    */
   limit?: [number, number] | number;
 
   /**
    * Number of entities to skip (offset). Used with `take` for pagination.
+   *
+   * The primary key is added to the end of `orderBy`, so rows with equal
+   * values are neither skipped nor repeated between two pages. A read with a
+   * `lock` keeps the order it was given.
    *
    * @example
    * ```ts
@@ -543,7 +548,8 @@ export type FindOption<T> = {
   skip?: number;
 
   /**
-   * Maximum number of entities to retrieve. Used with `skip` for pagination.
+   * Maximum number of entities to retrieve. Used with `skip` for pagination,
+   * and ordered like it.
    *
    * @example
    * ```ts

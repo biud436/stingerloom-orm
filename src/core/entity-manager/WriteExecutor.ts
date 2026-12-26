@@ -891,7 +891,7 @@ export class WriteExecutor {
     const spansTables = isTpcPolymorphicRoot(this.inheritanceResolver, entity);
     const found = await this.ctx.findInternal(
       entity,
-      spansTables ? { ...option, take: undefined } : option,
+      { ...option, take: undefined, limit: spansTables ? undefined : option.take },
       session,
     );
     const rows = (Array.isArray(found) ? found : found ? [found] : []) as T[];

@@ -253,6 +253,8 @@ export class RawPipeline<T> {
   private readonly info: EntityInfo;
   /** The `orderBy` keys, in order, with DB column names. */
   private readonly order: OrderKey[];
+  /** The discriminator of a TABLE_PER_CLASS root, whose tables number their keys independently. */
+  private readonly subKeyColumn: string | undefined;
   /** Everything a keyset traversal pages by except the cursor; null for LIMIT/OFFSET. */
   private readonly keyset: Omit<KeysetPlan, "cursor"> | null;
   private readonly dialect: "mysql" | "postgres" | "sqlite" | undefined;
@@ -279,6 +281,9 @@ export class RawPipeline<T> {
       this.columnScope(),
     );
     this.order = this.resolveOrder();
+    this.subKeyColumn = isTpcPolymorphicRoot(inheritance, entity)
+      ? (inheritance.getDiscriminatorColumn(entity)?.name ?? "dtype")
+      : undefined;
     this.keyset = options.keyset ? this.planKeyset() : null;
 
     // Detect dialect once at construction time
@@ -357,9 +362,7 @@ export class RawPipeline<T> {
       orderColumn: column,
       pkColumns,
       isPkOrder: column === pkColumns[0],
-      subKeyColumn: isTpcPolymorphicRoot(inheritance, this.entity)
-        ? (inheritance.getDiscriminatorColumn(this.entity)?.name ?? "dtype")
-        : undefined,
+      subKeyColumn: this.subKeyColumn,
       direction,
       pageSize: this.batchSize,
     };
@@ -684,10 +687,19 @@ export class RawPipeline<T> {
     return columns.map((column) => this.ctx.wrap(column)).join(", ");
   }
 
+  /**
+   * The ORDER BY of LIMIT/OFFSET batches: the caller's, completed with the
+   * primary key. Each batch is a statement of its own, and rows with equal
+   * values would change places between two of them.
+   */
   private resolveOrderBy(): string | null {
-    if (this.order.length === 0) return null;
-    return this.order
-      .map((key) => `${this.ctx.wrap(key.column)} ${key.direction}`)
-      .join(", ");
+    const direction = this.order[this.order.length - 1]?.direction ?? "ASC";
+    const ordered = new Set(this.order.map((key) => key.column));
+    const keys = [...this.info.primaryKeys];
+    if (keys.length > 0 && this.subKeyColumn) keys.push(this.subKeyColumn);
+    const added = keys.filter((column) => !ordered.has(column)).map((column) => ({ column, direction }));
+    const order = [...this.order, ...added];
+    if (order.length === 0) return null;
+    return order.map((key) => `${this.ctx.wrap(key.column)} ${key.direction}`).join(", ");
   }
 }
