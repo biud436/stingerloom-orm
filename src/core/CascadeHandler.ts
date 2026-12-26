@@ -86,13 +86,36 @@ export interface UnwrittenRelationPayload {
 const cascadeChain = new AsyncLocalStorage<ReadonlySet<object>>();
 
 /**
- * The items of the bulk INSERTs whose cascades the current call runs in,
- * each with the row it was stored as. A row that refers to one of them takes
+ * The items the `saveMany()` calls around the current one have stored so
+ * far, each with the row it was stored as. A row that refers to one of them takes
  * the key from there and does not save it again, which would leave the
  * version and the result the caller gets behind the row. A child of a
  * collection is still updated, since it takes the key of its parent.
  */
-const storedBatch = new AsyncLocalStorage<ReadonlyMap<object, unknown>>();
+const storedBatch = new AsyncLocalStorage<StoredRows>();
+
+/** The rows a `saveMany()` stored so far, by the object each was given as, with those of the calls around it. */
+class StoredRows {
+  private readonly rows = new Map<object, unknown>();
+
+  constructor(private readonly outer?: StoredRows) {}
+
+  add(items: readonly unknown[], rows: readonly unknown[]): void {
+    items.forEach((item, i) => this.rows.set(item as object, rows[i]));
+  }
+
+  has(item: object): boolean {
+    return this.rows.has(item) || this.outer?.has(item) === true;
+  }
+
+  get(item: object): unknown {
+    return this.rows.has(item) ? this.rows.get(item) : this.outer?.get(item);
+  }
+
+  clear(): void {
+    this.rows.clear();
+  }
+}
 
 /** Whether a relation's cascade saves the related row ("insert" | "update"). */
 function savesThrough(cascade: Parameters<typeof hasCascade>[0]): boolean {
@@ -317,10 +340,22 @@ export class CascadeHandler {
     run: () => Promise<R>,
   ): Promise<R> {
     if (!this.savesDependentRows(entity)) return run();
-    const stored = new Map(storedBatch.getStore());
-    items.forEach((item, i) => stored.set(item as object, rows[i]));
+    return this.collectingStored((add) => {
+      add(items, rows);
+      return run();
+    });
+  }
+
+  /**
+   * Runs `run`, which reports the rows it stores as it goes. A cascade that
+   * reaches one of them later on leaves it alone.
+   */
+  async collectingStored<R>(
+    run: (add: (items: readonly unknown[], rows: readonly unknown[]) => void) => Promise<R>,
+  ): Promise<R> {
+    const stored = new StoredRows(storedBatch.getStore());
     try {
-      return await storedBatch.run(stored, run);
+      return await storedBatch.run(stored, () => run((items, rows) => stored.add(items, rows)));
     } finally {
       // Work a hook started without awaiting it keeps the context.
       stored.clear();

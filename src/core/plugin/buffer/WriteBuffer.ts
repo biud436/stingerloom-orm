@@ -1159,14 +1159,14 @@ export class WriteBuffer {
       if (colSnap.relationType === "oneToMany") {
         const childInfo = this.idMap.getColumnInfo(colSnap.relatedEntity);
         if (this.options.cascade.persist && hasCascade(colSnap.cascade, "insert")) {
-          const key = colSnap.mappedBy
-            ? this.cascade.previewChildKey(
+          const keyOf = colSnap.mappedBy
+            ? this.cascade.previewChildKeys(
                 entry.instance, entry.entity, colSnap.relatedEntity, colSnap.mappedBy,
               )
             : undefined;
           for (const child of diff.added) {
             if (visited.has(child)) continue;
-            this.cascade.previewSave(colSnap.relatedEntity, child, key ?? {}, run);
+            this.cascade.previewSave(colSnap.relatedEntity, child, keyOf?.(child) ?? {}, run);
           }
         }
 
@@ -1199,9 +1199,9 @@ export class WriteBuffer {
           .savedCounterparts(entry.entity)
           .find((r) => r.property === colSnap.propertyKey);
         if (!rel) continue;
-        const key = this.cascade.previewCounterpartKey(entry.instance, rel);
         for (const related of diff.added) {
           if (visited.has(related) || queued.has(related)) continue;
+          const key = this.cascade.previewCounterpartKey(entry.instance, rel, related);
           this.cascade.previewSave(rel.relatedEntity, related, key, run);
         }
       } else if (colSnap.relationType === "manyToMany") {

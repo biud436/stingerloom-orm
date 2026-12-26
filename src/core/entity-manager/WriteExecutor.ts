@@ -1755,6 +1755,19 @@ export class WriteExecutor {
       }
     }
 
+    const assertChildRow = async (): Promise<void> => {
+      const probe = await session.query(
+        sql`SELECT 1 AS "probe" FROM ${raw(this.ctx.wrapTable(metadata.name))} WHERE ${join(buildPkWhere(), " AND ")} LIMIT 1`,
+      );
+      if (resultRows(probe).length > 0) return;
+      throw new EntityNotFoundError(
+        entity.name,
+        parentAffected === null
+          ? "save() attempted an UPDATE but no row matched the primary key."
+          : `save() attempted an UPDATE but the row with this primary key is not a ${entity.name}.`,
+      );
+    };
+
     if (childUpdateMap.length > 0) {
       // The child table has no @Version column — the optimistic-lock
       // guard baked into pkWhereClauses references the root table only,
@@ -1785,23 +1798,9 @@ export class WriteExecutor {
         childUpdateSql,
       )) as DriverExecResult;
 
-      // Only when no parent statement ran is the child UPDATE the sole
-      // existence signal (identity is anchored on the root row, which
-      // shares its PK with the child row).
-      if (parentAffected === null) {
-        const childAffected = this.affectedCount(childResult);
-        if (childAffected === 0) {
-          const childProbe = await session.query(
-            sql`SELECT 1 AS "probe" FROM ${raw(this.ctx.wrapTable(metadata.name))} WHERE ${join(buildPkWhere(), " AND ")} LIMIT 1`,
-          );
-          if (resultRows(childProbe).length === 0) {
-            throw new EntityNotFoundError(
-              entity.name,
-              "save() attempted an UPDATE but no row matched the primary key.",
-            );
-          }
-        }
-      }
+      // The key can be there in the root table alone, as the row of the root
+      // or of another subclass.
+      if (this.affectedCount(childResult) === 0) await assertChildRow();
     }
 
     await this.completeUpdate(op, databaseEntity);
@@ -1811,6 +1810,7 @@ export class WriteExecutor {
       { where: buildPkFindWhere() },
       session,
     );
+    if (!tptResult && childUpdateMap.length === 0) await assertChildRow();
     return { result: tptResult as T };
   }
 
@@ -1956,8 +1956,15 @@ export class WriteExecutor {
     entity: ClazzType<T>,
     items: Partial<T>[],
   ): Promise<InstanceType<ClazzType<T>>[]> {
-    const saved = await this.writeRuns(entity, items, (run, session) =>
-      this.saveRun(run.rowClass, run.rows, session),
+    const runs = rowRunsOf(entity, items);
+    if (runs.length === 0) return [];
+    if (runs.length === 1) return this.saveRun(runs[0].rowClass, items);
+    const saved = await this.cascadeHandler.collectingStored((add) =>
+      this.writeRuns(runs, async (run, session) => {
+        const rows = await this.saveRun(run.rowClass, run.rows, session);
+        add(run.rows, rows);
+        return rows;
+      }),
     );
     return saved.flat();
   }
@@ -1968,14 +1975,12 @@ export class WriteExecutor {
    * opens the transaction itself.
    */
   private async writeRuns<T, R>(
-    entity: ClazzType<T>,
-    items: Partial<T>[],
+    runs: RowRun<T, Partial<T>>[],
     write: (
       run: RowRun<T, Partial<T>>,
       session?: TransactionSessionManager,
     ) => Promise<R>,
   ): Promise<R[]> {
-    const runs = rowRunsOf(entity, items);
     if (runs.length <= 1) return Promise.all(runs.map((run) => write(run)));
     return this.ctx.executeInTransaction(async (session) => {
       const results: R[] = [];
@@ -3284,15 +3289,15 @@ export class WriteExecutor {
     );
   }
 
-  /** {@link assertNotJoinedChild} for the class of each row, before any of them is written. */
-  private assertNoJoinedChildRow<T>(
+  /** {@link rowRunsOf}, refused before any row is written when one is a JOINED child. */
+  private singleTableRuns<T>(
     entity: ClazzType<T>,
     items: Partial<T>[],
     method: string,
-  ): void {
-    for (const { rowClass } of rowRunsOf(entity, items)) {
-      this.assertNotJoinedChild(rowClass, method);
-    }
+  ): RowRun<T, Partial<T>>[] {
+    const runs = rowRunsOf(entity, items);
+    for (const { rowClass } of runs) this.assertNotJoinedChild(rowClass, method);
+    return runs;
   }
 
   /** The column list and one VALUES row per item, FK columns and the discriminator appended. */
@@ -4130,8 +4135,8 @@ export class WriteExecutor {
     entity: ClazzType<T>,
     items: Partial<T>[],
   ): Promise<{ affected: number }> {
-    this.assertNoJoinedChildRow(entity, items, "insertMany");
-    const counts = await this.writeRuns(entity, items, (run, session) =>
+    const runs = this.singleTableRuns(entity, items, "insertMany");
+    const counts = await this.writeRuns(runs, (run, session) =>
       this.insertRun(run.rowClass, run.rows, session),
     );
     return { affected: totalOf(counts) };
@@ -4180,8 +4185,8 @@ export class WriteExecutor {
     entity: ClazzType<T>,
     items: Partial<T>[],
   ): Promise<InstanceType<ClazzType<T>>[]> {
-    this.assertNoJoinedChildRow(entity, items, "insertManyAndReturn");
-    const inserted = await this.writeRuns(entity, items, (run, session) =>
+    const runs = this.singleTableRuns(entity, items, "insertManyAndReturn");
+    const inserted = await this.writeRuns(runs, (run, session) =>
       this.insertRunAndReturn(run.rowClass, run.rows, session),
     );
     return inserted.flat();
@@ -6237,8 +6242,8 @@ export class WriteExecutor {
     items: Partial<T>[],
     conflictColumns?: string[],
   ): Promise<{ affected: number }> {
-    this.assertNoJoinedChildRow(entity, items, "batchUpsert");
-    const counts = await this.writeRuns(entity, items, (run, session) =>
+    const runs = this.singleTableRuns(entity, items, "batchUpsert");
+    const counts = await this.writeRuns(runs, (run, session) =>
       this.upsertRun(run.rowClass, run.rows, conflictColumns, session),
     );
     return { affected: totalOf(counts) };

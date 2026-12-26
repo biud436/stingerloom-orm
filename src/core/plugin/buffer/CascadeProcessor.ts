@@ -308,7 +308,7 @@ export class CascadeProcessor {
 
   /** The name {@link ReparentedChildren.pks} lists the key of `child`, a row of `entity`, under. */
   keySpaceOf(entity: ClazzType<any>, child: EntityInstance): string {
-    return this.idMap.resolveIdentityKeyClass(entity, child).name;
+    return this.idMap.resolveIdentityKeyClass(rowClassOf(entity, child)).name;
   }
 
   /** The foreign key fields of `ChildEntity` that hold the key of `relation`. */
@@ -1118,11 +1118,23 @@ export class CascadeProcessor {
     }
   }
 
+  /** {@link previewChildKey} for each child of a `@OneToMany` to `RelatedEntity`, by its own class. */
+  previewChildKeys(
+    instance: EntityInstance,
+    entityClass: ClazzType<any>,
+    RelatedEntity: ClazzType<any>,
+    mappedBy: string,
+  ): (child: EntityInstance) => ColumnValueMap {
+    return byRowClass(RelatedEntity, (rowClass) =>
+      this.previewChildKey(instance, entityClass, rowClass, mappedBy),
+    );
+  }
+
   /**
    * The key `preview()` states for the children of a `@OneToMany` of
    * `instance`, by child property; empty while the parent has none.
    */
-  previewChildKey(
+  private previewChildKey(
     instance: EntityInstance,
     entityClass: ClazzType<any>,
     ChildEntity: ClazzType<any>,
@@ -1187,10 +1199,14 @@ export class CascadeProcessor {
     this.collectCascadePreviewInserts(entityClass, row, run);
   }
 
-  /** The key `preview()` states for the counterpart of `instance` through `rel`. */
-  previewCounterpartKey(instance: EntityInstance, rel: CounterpartRelation): ColumnValueMap {
+  /** The key `preview()` states for `related`, the counterpart of `instance` through `rel`. */
+  previewCounterpartKey(
+    instance: EntityInstance,
+    rel: CounterpartRelation,
+    related: EntityInstance,
+  ): ColumnValueMap {
     const key: ColumnValueMap = {};
-    for (const field of this.keyFieldsOf(rel.relatedEntity, rel.relation)) {
+    for (const field of this.keyFieldsOf(rowClassOf(rel.relatedEntity, related), rel.relation)) {
       const value = this.idMap.referencedKeyOf(instance, field);
       if (value !== undefined && value !== null) key[field.property] = value;
     }
@@ -1230,13 +1246,13 @@ export class CascadeProcessor {
       const children = readLoadedRelationValue(instance, rel.propertyKey);
       if (!Array.isArray(children) || children.length === 0) continue;
 
-      const ChildEntity = rel.getRelatedEntity();
-      const key = this.previewChildKey(instance, entityClass, ChildEntity, rel.mappedBy);
+      const RelatedEntity = rel.getRelatedEntity();
+      const keyOf = this.previewChildKeys(instance, entityClass, RelatedEntity, rel.mappedBy);
 
       for (const child of children) {
         // A queued child is listed where the persist step inserts it.
         if (run.visited.has(child) || run.queued.has(child)) continue;
-        this.previewSave(ChildEntity, child, key, run);
+        this.previewSave(RelatedEntity, child, keyOf(child), run);
       }
     }
 
@@ -1245,7 +1261,7 @@ export class CascadeProcessor {
       const related = readLoadedRelationValue(instance, rel.property);
       if (!related || Array.isArray(related)) continue;
       if (run.visited.has(related) || run.queued.has(related)) continue;
-      const key = this.previewCounterpartKey(instance, rel);
+      const key = this.previewCounterpartKey(instance, rel, related);
       this.previewSave(rel.relatedEntity, related, key, run);
     }
 

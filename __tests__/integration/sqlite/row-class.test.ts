@@ -5,7 +5,7 @@ import { defineRowClassSuite } from "../helpers/row-class-suite";
 
 let dir: string;
 beforeAll(() => {
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "stg-child-join-table-"));
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), "stg-row-class-"));
 });
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 

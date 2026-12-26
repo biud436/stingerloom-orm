@@ -511,7 +511,7 @@ A single DELETE from the child's own table. No cascade to a parent table (there 
 
 ## 12. Root Operations Across the Hierarchy
 
-The root table of a TPC hierarchy holds only rows saved through the root class itself. Every operation that targets the root class therefore spans the **whole hierarchy**: reads run over the same `UNION ALL` that `find()` uses, and writes run once per concrete table with the affected counts summed.
+The root table of a TPC hierarchy holds only rows of the root class itself. Every operation that targets the root class therefore spans the **whole hierarchy**: reads run over the same `UNION ALL` that `find()` uses, and writes run once per concrete table with the affected counts summed.
 
 ```typescript
 await em.count(Payment);                                    // rows of every subtype

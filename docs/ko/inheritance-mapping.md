@@ -623,7 +623,7 @@ TPT 전략에서 루트 엔티티에 정의한 외래 키 컬럼은 루트 테�
 
 ## 루트로 서브클래스 저장하기
 
-쓰기 메서드는 객체의 실제 클래스를 확인합니다. 루트 엔티티를 지정해도 서브클래스 객체는 그 서브클래스로 저장합니다. 구분 값과 고유 컬럼을 모두 저장하고 서브클래스의 라이프사이클 훅과 검증도 실행합니다.
+쓰기 메서드는 객체의 실제 클래스를 확인합니다. 루트 엔티티를 지정해도 서브클래스 객체는 그 서브클래스로 저장합니다. 구분 값과 서브클래스의 컬럼을 모두 저장합니다. 서브클래스의 생명주기 훅과 검증도 실행합니다.
 
 ```typescript
 const card = new CreditCardPayment();
@@ -641,9 +641,11 @@ await em.save(Store, { name: "Electronics Store", payments: [card] });
 `save()`, `saveMany()`, `insertMany()`, `insertManyAndReturn()`, `upsert()`, `insertIgnore()`, `batchUpsert()`가 모두 이렇게 동작합니다. 캐스케이드와 쓰기 버퍼도 같습니다.
 
 - **일반 객체**: 클래스 정보가 없으므로 지정한 클래스로 저장합니다. `em.save(Payment, { amount: 50 })`은 `Payment` 행을 저장합니다.
-- **여러 클래스가 섞인 목록**: 목록의 순서대로 저장합니다. 이어진 같은 클래스의 행끼리 묶어서 처리합니다. 그래서 같은 클래스의 행을 모아 두면 실행하는 문장이 줄어듭니다.
-- **일괄 쓰기 메서드**: 테이블 하나에만 씁니다. 그래서 JOINED(TPT) 서브클래스의 객체가 들어 있는 목록은 거부합니다. 이때는 `save()`나 `saveMany()`를 사용하세요.
-- **이벤트 구독자**: 객체의 실제 클래스를 기준으로 호출합니다. `listenTo()`가 `Payment`를 반환하는 구독자는 `CreditCardPayment`를 저장할 때 호출하지 않습니다.
+- **여러 클래스가 섞인 목록**: 목록의 순서대로 저장합니다. 같은 클래스의 행이 이어지면 한 묶음으로 처리합니다. 그래서 같은 클래스의 행을 모아 두면 실행하는 SQL 문이 줄어듭니다.
+- **JOINED(TPT) 서브클래스**: `insertMany()`, `insertManyAndReturn()`, `upsert()`, `insertIgnore()`, `batchUpsert()`는 테이블 하나에만 씁니다. 그래서 이 서브클래스의 객체를 거부합니다. 이때는 `save()`나 `saveMany()`를 사용하세요.
+- **`createInsertBuilder(Payment)`**: 예외입니다. `values()`에 어떤 객체를 넘겨도 지정한 클래스로 INSERT 문을 만듭니다.
+- **이벤트**: 객체의 실제 클래스를 기준으로 발생합니다. `listenTo()`가 `Payment`를 반환하는 구독자는 `CreditCardPayment`를 저장할 때 호출하지 않습니다.
+- **다른 클래스의 키**: STI와 TPT에서 `Payment`나 `BankTransferPayment` 행의 키를 가진 `CreditCardPayment`를 저장하면 `save()`가 에러를 던집니다. 기존 행은 바뀌지 않습니다.
 - **TPC 루트**: 루트 테이블에는 루트 클래스의 행만 있습니다. 그래서 루트를 참조하는 외래 키와 조인 테이블은 서브클래스의 행을 거부합니다. 자세한 내용은 [루트에서 관계 다루기](./inheritance-tpc.md#루트에서-관계-다루기)를 참고하세요.
 
 ## 쓰기 버퍼와 함께 사용하기
