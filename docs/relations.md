@@ -245,7 +245,7 @@ author!: User;
 | `nullable` | `boolean` | `true` | Whether the FK column allows NULL |
 | `referencedColumn` | `string` | target PK | The column to reference in the target entity (`@ManyToOne` only) |
 
-**Coexisting with @Column:** If you also need direct FK access (e.g., `post.authorId = 5`), declare both `@Column` and `@RelationColumn` with the same name. The DDL will not create a duplicate column.
+**Coexisting with @Column:** If you also need direct FK access (e.g., `post.authorId = 5`), declare both `@Column` and `@RelationColumn` with the same name. The DDL will not create a duplicate column. Reads put the foreign key into the property of that `@Column`, whatever its name, and not into `{propertyName}Id` as well.
 
 ```typescript
 @Column({ type: "int", name: "author_id" })
@@ -301,7 +301,7 @@ qb.where(m.wsId.eq(42));
 
 Without `fkProperty`, `qAlias(Member).wsId.eq(42)` would render as `m.wsId` in SQL and the database would reject the unknown column. The convention path (`workspaceId`) is unaffected and continues to work alongside the explicit override.
 
-`fkProperty` is also available on `@OneToOne`. When both the convention name (`{relProp}Id`) and an explicit `fkProperty` are present, both map to the same join column. To use the convention name for a column that is not the foreign key, set `fkProperty` or declare the join column as a `@Column`. With neither, that property is treated as the foreign key.
+`fkProperty` is also available on `@OneToOne`. When both the convention name (`{relProp}Id`) and an explicit `fkProperty` are present, both map to the same join column. To use the convention name for a column that is not the foreign key, set `fkProperty` or declare the join column as a `@Column`. With neither, the property still holds its own column, and reads put the foreign key under the name of the join column. In the example above, without `fkProperty` and with `workspaceId` mapped to another column, that is `workspace_id`. When the property of another column already has that name, the key goes under `{relProp}_{joinColumn}`.
 
 ### Referencing Non-PK Columns (references)
 
@@ -323,7 +323,7 @@ owner!: Owner;
 
 The join column then holds the value of that column everywhere, not only in the constraint: `save()` writes `owner.uuid` when given an `Owner` instance (a bare value is taken as the `uuid` itself), `relations: ["owner"]` and lazy loading find the owner by `uuid`, and the inverse `@OneToMany` (`owner.cats`, `withCount`, cascades) matches cats by it. The referenced column should be unique -- the databases require that for the constraint, and a to-one relation resolves to a single row. A cascading save of the `@OneToMany` side needs the parent's referenced value in the object being saved.
 
-Without a `type`, the join column takes the type and length of the referenced column. With `type: "varchar"`, it still takes the length from there. An `enum` or `array` column is the exception: declare its join column with `@Column` as well, with the same type options. For an `enum` on PostgreSQL, set the same `enumName` on both. Name the join column's property differently from the column, such as `ownerLevel` for `owner_level`; otherwise the ORM does not read the column into it.
+Without a `type`, the join column takes the type and length of the referenced column. With `type: "varchar"`, it still takes the length from there. An `enum` or `array` column is the exception: declare its join column with `@Column` as well, with the same type options. For an `enum` on PostgreSQL, set the same `enumName` on both.
 
 `referencedColumn` applies to `@ManyToOne`. A `@OneToOne` always references the target's primary key, so `register()` rejects a `@OneToOne` whose `referencedColumn` names any other column with a `SCHEMA_ERROR`; earlier versions ignored the option on every path. For a one-to-one link through another column, declare a `@ManyToOne` with `referencedColumn` and add a `@UniqueIndex` over its join column.
 
