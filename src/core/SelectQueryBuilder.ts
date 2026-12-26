@@ -353,6 +353,7 @@ export class SelectQueryBuilder<
       }
     }
     internalState(this).explicitColumns = new Set();
+    this.rootSelectExpanded = false;
     if (columns === "*") {
       this.selectColumns = "*";
       this.selectedPropertyKeys = null;
@@ -1962,6 +1963,7 @@ export class SelectQueryBuilder<
     clonedState.joinedChildColumns = state.joinedChildColumns;
     clonedState.explicitColumns = new Set(state.explicitColumns);
     clonedState.toOneAliases = new Set(state.toOneAliases);
+    clonedState.unionAliases = new Set(state.unionAliases);
     return cloned;
   }
 

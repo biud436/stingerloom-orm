@@ -11,7 +11,7 @@ import { isAggregateExpression, type AggregateExpression } from "../expressions/
 import { isAliasedExpression, type AliasedExpression } from "../expressions/AliasedExpression";
 import type { ColumnResolver } from "../expressions/ConditionLike";
 import type { DialectExpression } from "../../dialects/DialectExpression";
-import { emInternals, internalState } from "./SelectQueryBuilderCore";
+import { emInternals, internalState, subtypePredicate } from "./SelectQueryBuilderCore";
 import { SelectQueryBuilderInheritance } from "./SelectQueryBuilderInheritance";
 
 /**
@@ -116,8 +116,9 @@ export abstract class SelectQueryBuilderRendering<T> extends SelectQueryBuilderI
         }
       }
     } else {
-      // TPT polymorphic: append child columns to user-specified columns
-      const cols = this.tptPolymorphicSelectColumns?.length
+      // TPT polymorphic: append child columns to user-specified columns. The
+      // list an *AndSelect join expanded the root into has them already.
+      const cols = this.tptPolymorphicSelectColumns?.length && !this.rootSelectExpanded
         ? [...(this.selectColumns as string[]), ...this.tptPolymorphicSelectColumns]
         : this.selectColumns as string[];
       if (this.distinct) {
@@ -265,17 +266,8 @@ export abstract class SelectQueryBuilderRendering<T> extends SelectQueryBuilderI
     if (j.relationJoin) {
       this.appendSoftDeletePredicate(joinPredicates, j.joinedEntity, j.alias);
     }
-    const subtype = emInternals(this.em)._ctx
-      ?.getInheritanceResolver?.()
-      ?.getSingleTableChildDiscriminator(j.joinedEntity);
-    if (subtype) {
-      joinPredicates.push(
-        Conditions.equals(
-          `${this.em.wrap(j.alias)}.${this.em.wrap(subtype.columnName)}`,
-          subtype.value,
-        ),
-      );
-    }
+    const subtype = subtypePredicate(this.em, j.joinedEntity, j.alias);
+    if (subtype) joinPredicates.push(subtype);
     this.appendTenantPredicate(joinPredicates, j.joinedEntity, j.alias);
     if (joinPredicates.length === 0) return j.condition;
     return sql`${j.condition} AND ${join(joinPredicates, " AND ")}`;

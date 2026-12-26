@@ -5,6 +5,7 @@ import type { RelationMetadataResolver } from "./RelationMetadataResolver";
 import { joinedSubclassRow, type RowClassifier } from "./ResultTransformer";
 import { singleTableRowShape } from "./SingleTableRows";
 import { joinedSubclassPrefixes } from "./JoinedChildSource";
+import { tpcDiscriminatorColumn, tpcSiblingPruner } from "./TpcUnionSource";
 
 /**
  * How a row of `entity` is built when `entity` is the root of a
@@ -16,7 +17,7 @@ import { joinedSubclassPrefixes } from "./JoinedChildSource";
  * A JOINED row carries each subclass's own columns as
  * `<childTable>_<column>` (see buildJoinedRootSelect). A TABLE_PER_CLASS
  * root is not covered: a key that points at it names a row of the root's
- * own table.
+ * own table. {@link unionRowClassifier} is the one for its UNION ALL.
  */
 export function polymorphicRowClassifier(
   ctx: { inheritanceResolver: InheritanceResolver; resolver: RelationMetadataResolver },
@@ -51,4 +52,22 @@ export function polymorphicRowClassifier(
       row: joinedSubclassRow(row, discriminatorColumn, prefix, allPrefixes),
     };
   };
+}
+
+/**
+ * How a row of the UNION ALL of the TABLE_PER_CLASS root `root` is built: as
+ * the class of the table it comes from, without the columns only the other
+ * tables hold.
+ */
+export function unionRowClassifier(
+  ctx: { inheritanceResolver: InheritanceResolver; resolver: RelationMetadataResolver },
+  root: ClazzType<any>,
+): RowClassifier {
+  const discriminatorMap = ctx.inheritanceResolver.buildDiscriminatorMap(root);
+  const discriminatorColumn = tpcDiscriminatorColumn(ctx.inheritanceResolver, root);
+  const prune = tpcSiblingPruner(ctx, root, discriminatorColumn);
+  return (row) => ({
+    entityClass: discriminatorMap.get(String(row[discriminatorColumn])) ?? root,
+    row: prune ? prune(row) : row,
+  });
 }

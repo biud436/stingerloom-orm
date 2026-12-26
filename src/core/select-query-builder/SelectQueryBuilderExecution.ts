@@ -32,7 +32,8 @@ import {
 } from "../entity-manager/CursorKeyset";
 import { coerceRows, type RawResultOptions } from "../RawValueCoercion";
 import { COLUMN_TOKEN } from "../../decorators/Column";
-import { polymorphicRowClassifier } from "../PolymorphicRows";
+import { polymorphicRowClassifier, unionRowClassifier } from "../PolymorphicRows";
+import { tpcDiscriminatorColumn } from "../TpcUnionSource";
 import { Logger } from "../../utils/Logger";
 import { aggregateToNumber } from "../BigintColumnTransformer";
 import { ExplainResult } from "../ExplainResult";
@@ -191,18 +192,18 @@ export abstract class SelectQueryBuilderExecution<
 
     let entities: TResult[];
 
-    // Polymorphic deserialization: instantiate correct subclass per row
-    if (
+    if (this.joinedSelections.length > 0) {
+      // #370: *AndSelect joins — split alias-prefixed columns per join,
+      // hydrate them into the relation property, and dedupe/group roots.
+      entities = this.applyValidation(this.transformJoinedEntityRows(rows));
+    } else if (
+      // Polymorphic deserialization: instantiate correct subclass per row
       this.isPolymorphicQuery &&
       this.discriminatorMap?.size &&
       this.inheritanceStrategy === "JOINED" &&
       this.tptChildPrefixMap
     ) {
       entities = this.applyValidation(this.deserializeTPTPolymorphic(rows));
-    } else if (this.joinedSelections.length > 0) {
-      // #370: *AndSelect joins — split alias-prefixed columns per join,
-      // hydrate them into the relation property, and dedupe/group roots.
-      entities = this.applyValidation(this.transformJoinedEntityRows(rows));
     } else if (this.isPolymorphicQuery && this.discriminatorMap?.size) {
       entities = this.applyValidation(this.deserializePolymorphic(rows));
     } else {
@@ -247,9 +248,10 @@ export abstract class SelectQueryBuilderExecution<
    * duplicating the root entity; LEFT JOIN misses become `null` (to-one)
    * or are skipped (to-many).
    *
-   * An STI / TPC polymorphic root instantiates each root row as the subclass
-   * its discriminator names, and dedupes by PK and discriminator together —
-   * the concrete tables of a TPC hierarchy number their PKs independently.
+   * A polymorphic root instantiates each root row as the subclass its
+   * discriminator names. An STI / TPC one dedupes by PK and discriminator
+   * together — the concrete tables of a TPC hierarchy number their PKs
+   * independently.
    */
   protected transformJoinedEntityRows(rows: any[]): TResult[] {
     const transformer = ResultTransformerFactory.create();
@@ -263,8 +265,14 @@ export abstract class SelectQueryBuilderExecution<
     };
     const rootPkCols = rootMeta ? pkNamesOf(this.entity) : [];
     const joinedPkCols = new Map<string, string[]>();
+    const hierarchy = joinedSourceContext(this.em);
+    const { unionAliases } = internalState(this);
     for (const sel of this.joinedSelections) {
-      joinedPkCols.set(sel.alias, pkNamesOf(sel.entity));
+      const key = pkNamesOf(sel.entity);
+      if (hierarchy && key.length > 0 && unionAliases.has(sel.alias)) {
+        key.push(tpcDiscriminatorColumn(hierarchy.inheritanceResolver, sel.entity));
+      }
+      joinedPkCols.set(sel.alias, key);
     }
 
     // Longest-prefix-first matching keeps overlapping aliases unambiguous
@@ -280,13 +288,15 @@ export abstract class SelectQueryBuilderExecution<
       transformer.toEntity(entity, { results: [row], fields: [] } as any);
     // A join of a hierarchy's root builds each row as the subclass its
     // discriminator names, holding that class's columns, as find() does.
-    const hierarchy = joinedSourceContext(this.em);
     const classifiers = new Map(
       this.joinedSelections.map((sel) => [
         sel.alias,
-        hierarchy ? polymorphicRowClassifier(hierarchy, sel.entity) : undefined,
+        hierarchy &&
+          (unionAliases.has(sel.alias) ? unionRowClassifier : polymorphicRowClassifier)(hierarchy, sel.entity),
       ]),
     );
+    const joinedRootClassifier =
+      hierarchy && this.tptPolymorphicSelectColumns ? polymorphicRowClassifier(hierarchy, this.entity) : undefined;
     const toJoinedEntity = (sel: { alias: string; entity: ClazzType<any> }, row: any) => {
       const classify = classifiers.get(sel.alias);
       if (!classify) return toEntity(sel.entity, row);
@@ -354,6 +364,7 @@ export abstract class SelectQueryBuilderExecution<
         if (rootPkKey !== null) rootPkKey = `${rootPkKey}${String(discValue)}`;
         if (tpcRowPruner) rootRow = tpcRowPruner([rootRow])[0];
       }
+      if (joinedRootClassifier) ({ entityClass: rootClass, row: rootRow } = joinedRootClassifier(rootRow));
       if (rowShape) rootRow = rowShape(rootClass, rootRow);
       const rootKey = rootPkKey ?? `row:${syntheticRootSeq++}`;
       let rootInst = rootsByKey.get(rootKey);
@@ -445,13 +456,13 @@ export abstract class SelectQueryBuilderExecution<
     const shapeRows = this.shapeRows.bind(this);
 
     const deserialize = (rows: any[]): TResult[] => {
-      if (isPoly && discMap?.size && strategy === "JOINED" && tptMap) {
-        return applyVal(deserializeTPT(rows));
-      }
       if (hasJoinedSelections) {
         // Mirror getMany(): *AndSelect joins hydrate alias-prefixed columns
         // into relation properties and dedupe/group roots.
         return applyVal(transformJoined(rows));
+      }
+      if (isPoly && discMap?.size && strategy === "JOINED" && tptMap) {
+        return applyVal(deserializeTPT(rows));
       }
       if (isPoly && discMap?.size) {
         return applyVal(deserializePoly(rows));
@@ -1137,13 +1148,16 @@ export abstract class SelectQueryBuilderExecution<
     if (this.havingClauses.length > 0 || selected.some(isUngroupedAggregate)) return [];
 
     const resolver = emInternals(this.em).resolver;
-    const { toOneAliases } = internalState(this);
+    const { toOneAliases, unionAliases } = internalState(this);
+    const inheritance = emInternals(this.em)._ctx?.getInheritanceResolver?.();
     const joinedKeys = this.joinClauses.flatMap((clause) => {
       if (toOneAliases.has(clause.alias) || !clause.joinedEntity) return [];
       const columns = (resolver?.resolveEntityMetadata(clause.joinedEntity)?.columns ?? []) as ColumnMetadata[];
-      return columns
-        .filter((column) => column.options?.primary)
-        .map((column) => `${this.em.wrap(clause.alias)}.${this.em.wrap(column.name)}`);
+      const key = columns.filter((column) => column.options?.primary).map((column) => column.name);
+      if (inheritance && key.length > 0 && unionAliases.has(clause.alias)) {
+        key.push(tpcDiscriminatorColumn(inheritance, clause.joinedEntity));
+      }
+      return key.map((name) => `${this.em.wrap(clause.alias)}.${this.em.wrap(name)}`);
     });
     return [...rootKey, ...joinedKeys];
   }
