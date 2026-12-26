@@ -7,6 +7,7 @@ import { DeserializerRegistry } from "../deserializer/DeserializerRegistry";
 import { EntityManagerInternals } from "../EntityManagerInternals";
 import { EntityMetadataNotFoundError } from "../../errors/EntityMetadataNotFoundError";
 import { InvalidQueryError } from "../../errors/InvalidQueryError";
+import { statedRelation } from "../LazyLoader";
 
 type Instance<T> = InstanceType<ClazzType<T>>;
 
@@ -32,13 +33,14 @@ function isMergeableObject(value: unknown): value is Record<string, unknown> {
  *
  * `undefined` source values are skipped (they never null out an existing
  * field); an explicit `null` is assigned. When both sides of a key are
- * mergeable objects the merge recurses; otherwise the source value replaces.
+ * mergeable objects the merge recurses; otherwise the source value replaces,
+ * as it does for a lazy relation of `target` that is not loaded.
  */
 function deepAssign(target: any, source: any): void {
   for (const key of Object.keys(source)) {
     const sourceValue = source[key];
     if (sourceValue === undefined) continue;
-    const targetValue = target[key];
+    const targetValue = statedRelation(target, key);
     if (isMergeableObject(sourceValue) && isMergeableObject(targetValue)) {
       deepAssign(targetValue, sourceValue);
     } else {

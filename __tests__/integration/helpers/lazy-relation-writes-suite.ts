@@ -13,6 +13,7 @@ import {
   Entity,
   ManyToOne,
   OneToMany,
+  PrimaryColumn,
   PrimaryGeneratedColumn,
   RelationColumn,
   bufferPlugin,
@@ -49,7 +50,28 @@ function define() {
     owner!: any;
   }
 
-  return { Owner, Cat, Hen };
+  @Entity({ name: "lrw_room" })
+  class Room {
+    @PrimaryColumn({ type: "int", name: "owner_id" }) ownerId!: number;
+    @PrimaryColumn({ type: "int" }) no!: number;
+  }
+
+  /** A lazy relation on a column that another relation's key holds too. */
+  @Entity({ name: "lrw_stay" })
+  class Stay {
+    @PrimaryGeneratedColumn() id!: number;
+    @ManyToOne(() => Owner, () => undefined as any, { lazy: true })
+    @RelationColumn({ name: "owner_id", nullable: true })
+    owner!: any;
+    @ManyToOne(() => Room, () => undefined as any)
+    @RelationColumn([
+      { name: "owner_id", referencedColumn: "owner_id", nullable: true },
+      { name: "room_no", referencedColumn: "no", nullable: true },
+    ])
+    room!: any;
+  }
+
+  return { Owner, Cat, Hen, Room, Stay };
 }
 
 export function defineLazyRelationWritesSuite(label: string, options: () => Record<string, any>): void {
@@ -72,12 +94,12 @@ export function defineLazyRelationWritesSuite(label: string, options: () => Reco
     }, 60000);
 
     afterAll(async () => {
-      for (const table of ["lrw_cat", "lrw_hen", "lrw_owner"]) await em?.query(`DROP TABLE IF EXISTS ${table}`);
+      for (const table of ["lrw_cat", "lrw_hen", "lrw_stay", "lrw_room", "lrw_owner"]) await em?.query(`DROP TABLE IF EXISTS ${table}`);
       await conn?.cleanup();
     }, 60000);
 
     beforeEach(async () => {
-      for (const Target of [e.Cat, e.Hen, e.Owner]) await em.clear(Target);
+      for (const Target of [e.Cat, e.Hen, e.Stay, e.Room, e.Owner]) await em.clear(Target);
       owners = [await em.save(e.Owner, { name: "ann" }), await em.save(e.Owner, { name: "bob" })];
       await em.save(e.Cat, { name: "tom", ownerRef: owners[0].id });
       await em.save(e.Hen, { name: "pia", owner: { id: owners[0].id } });
@@ -156,6 +178,44 @@ export function defineLazyRelationWritesSuite(label: string, options: () => Reco
       again.owner = { name: "new" };
       await em.save(e.Cat, again);
       expect(await ownerNames()).toEqual(["eve", "bob", "new"]);
+    });
+
+    it("preload() and merge() take a related object given for it", async () => {
+      const cat = await em.findOne(e.Cat, { where: { name: "tom" } });
+      const reads = await readsOfOwners(async () => {
+        await em.save(e.Cat, await em.preload(e.Cat, { id: cat.id, owner: { id: owners[1].id } }));
+      });
+      expect(await keyOf("lrw_cat", "owner_ref")).toBe(owners[1].id);
+      // The cascade reads the owner it saves; preload() itself loads none.
+      expect(reads.length).toBeLessThanOrEqual(1);
+
+      const again = await em.findOne(e.Cat, { where: { name: "tom" } });
+      await em.save(e.Cat, em.merge(again, { owner: { id: owners[0].id } }));
+      expect(await keyOf("lrw_cat", "owner_ref")).toBe(owners[0].id);
+      expect(await ownerNames()).toEqual(["ann", "bob"]);
+    });
+
+    it("save() writes the changed key of a row that a flush gave its owner", async () => {
+      const buffer = em.buffer();
+      const owner = Object.assign(new e.Owner(), { name: "new", cats: [Object.assign(new e.Cat(), { name: "kit" })] });
+      buffer.persist(owner);
+      await buffer.flush();
+      const kit = owner.cats[0];
+      expect(Number(kit.ownerRef)).toBe(Number((owner as any).id));
+      kit.ownerRef = owners[1].id;
+      await em.save(e.Cat, kit);
+      expect(Number((await em.findOne(e.Cat, { where: { name: "kit" } })).ownerRef)).toBe(owners[1].id);
+    });
+
+    it("does not load it to compare a column it shares with another relation", async () => {
+      const ownerId = owners[0].id;
+      await em.insertMany(e.Room, [{ ownerId, no: 1 }, { ownerId, no: 2 }]);
+      await em.save(e.Stay, { room: { ownerId, no: 1 } });
+      const stay = (await em.find(e.Stay, {}))[0];
+      stay.room = { ownerId, no: 2 };
+      expect(await readsOfOwners(() => em.save(e.Stay, stay))).toEqual([]);
+      expect(await keyOf("lrw_stay", "room_no")).toBe(2);
+      expect(await keyOf("lrw_stay", "owner_id")).toBe(ownerId);
     });
 
     it("saves a row whose load has only started", async () => {
