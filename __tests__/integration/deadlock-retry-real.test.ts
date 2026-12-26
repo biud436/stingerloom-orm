@@ -362,6 +362,199 @@ describe.each(drivers)(
         },
         30000,
       );
+
+      describe("that the callback catches", () => {
+        const caught = async (tem: EntityManager) => {
+          await tem.save(entity.EntityClass, { name: "outer", age: 0 });
+          const error = await updateBoth().then(() => null, (e) => e);
+          if (attempts === 1) expect(isServerDeadlock(type, error)).toBe(true);
+        };
+        class CatchingService {
+          @Transactional()
+          async run() {
+            await caught(em);
+          }
+        }
+
+        it.each<[string, () => Promise<unknown>]>([
+          ["em.transaction()", () => em.transaction(caught)],
+          ["a @Transactional method", () => new CatchingService().run()],
+          [
+            "a NESTED call whose error is another one",
+            () =>
+              em.transaction(async (tem) => {
+                const inner = tem.transaction(
+                  async () => {
+                    await caught(tem);
+                    throw new Error("business rule");
+                  },
+                  { propagation: "NESTED" },
+                );
+                await expect(inner).rejects.toThrow("business rule");
+                // PostgreSQL undid the deadlock with the savepoint.
+                if (type === "postgres") await caughtDuplicate(tem);
+              }),
+          ],
+        ])(
+          "%s fails, and nothing it wrote is stored",
+          async (_name, run) => {
+            const error = await run().then(() => null, (e) => e);
+            await partner;
+
+            expect(error).toMatchObject({ code: "ORM_TRANSACTION_ROLLED_BACK" });
+            expect(error.cause).toBeInstanceOf(Error);
+            expect(await names()).toEqual(["partner", "partner"]);
+          },
+          30000,
+        );
+
+        it(
+          "retryOnDeadlock runs the transaction again",
+          async () => {
+            await em.transaction(caught, { retryOnDeadlock: true });
+            await partner;
+
+            expect(attempts).toBe(2);
+            expect(await names()).toEqual(["victim", "victim", "outer"]);
+          },
+          30000,
+        );
+
+        it(
+          "a statement after it does not run",
+          async () => {
+            let later: any;
+            const run = em.transaction(async (tem) => {
+              await caught(tem);
+              later = await tem.save(entity.EntityClass, { name: "later", age: 0 }).then(() => null, (e) => e);
+            });
+            await expect(run).rejects.toMatchObject({ code: "ORM_TRANSACTION_ROLLED_BACK" });
+            await partner;
+
+            const refused = type === "postgres" ? "25P02" : "ORM_TRANSACTION_ROLLED_BACK";
+            expect(later).toMatchObject({ code: refused });
+            expect(await names()).toEqual(["partner", "partner"]);
+          },
+          30000,
+        );
+      });
+
+      // MySQL and MariaDB ran these after the rollback, each in a
+      // transaction of its own, and ROLLBACK did not undo them.
+      it(
+        "statements issued together with the one that deadlocks are not stored",
+        async () => {
+          const run = em.transaction(async (tem) => {
+            const later = () => tem.insertMany(entity.EntityClass, [{ name: "later", age: 0 }]);
+            await tem.save(entity.EntityClass, { id: rowA, name: "victim", age: 1 });
+            let holds!: () => void;
+            const holding = new Promise<void>((r) => (holds = r));
+            partner = em.transaction(
+              async (other) => {
+                await other.insertMany(
+                  entity.EntityClass,
+                  Array.from({ length: 50 }, () => ({ name: "weight", age: 0 })),
+                );
+                await other.save(entity.EntityClass, { id: rowB, name: "partner", age: 0 });
+                holds();
+                await sleep(300);
+                await other.save(entity.EntityClass, { id: rowA, name: "partner", age: 0 });
+              },
+              { propagation: "REQUIRES_NEW" },
+            );
+            await holding;
+            const blocked = tem.find(entity.EntityClass, {
+              where: { id: rowB } as any,
+              lock: LockMode.PESSIMISTIC_WRITE,
+            });
+            await Promise.all([blocked, later(), later()]);
+          });
+          const error = await run.then(() => null, (e) => e);
+          await partner;
+
+          expect(isServerDeadlock(type, error)).toBe(true);
+          expect(await names()).toEqual(["partner", "partner"]);
+        },
+        30000,
+      );
+    });
+
+    /** Writes a row, then catches the error of one whose key is taken. */
+    async function caughtDuplicate(tem: EntityManager): Promise<void> {
+      await tem.insertMany(entity.EntityClass, [{ name: "kept", age: 0 }]);
+      const duplicate = tem.insertMany(entity.EntityClass, [{ id: rowA, name: "duplicate", age: 0 }]);
+      await expect(duplicate).rejects.toMatchObject({ code: "ORM_UNIQUE_VIOLATION" });
+    }
+
+    describe("a constraint violation the callback catches", () => {
+      const names = async () =>
+        (await em.find(entity.EntityClass, { orderBy: { id: "ASC" } as any })).map((row: any) => row.name);
+
+      it("fails the transaction on PostgreSQL, which undoes all of it; the others undo the statement", async () => {
+        const run = em.transaction(caughtDuplicate).then(() => null, (e) => e);
+        if (type === "postgres") {
+          expect(await run).toMatchObject({
+            code: "ORM_TRANSACTION_ROLLED_BACK",
+            cause: { code: "ORM_UNIQUE_VIOLATION" },
+          });
+          expect(await names()).toEqual(["a", "b"]);
+        } else {
+          expect(await run).toBeNull();
+          expect(await names()).toEqual(["a", "b", "kept"]);
+        }
+      });
+
+      it("a NESTED call undoes the statement alone, and the transaction commits", async () => {
+        await em.transaction(async (tem) => {
+          await tem.insertMany(entity.EntityClass, [{ name: "outer", age: 0 }]);
+          const nested = tem.transaction(
+            () => tem.insertMany(entity.EntityClass, [{ id: rowA, name: "duplicate", age: 0 }]),
+            { propagation: "NESTED" },
+          );
+          await expect(nested).rejects.toMatchObject({ code: "ORM_UNIQUE_VIOLATION" });
+        });
+        expect(await names()).toEqual(["a", "b", "outer"]);
+      });
+    });
+
+    // A row written while ROLLBACK was on its way was committed on its own.
+    it("a callback that fails while another part of it still writes stores nothing", async () => {
+      for (const delay of [0, 5, 10, 20]) {
+        const run = em.transaction(async (tem) => {
+          const writes = async () => {
+            for (let i = 0; i < 200; i++) await tem.insertMany(entity.EntityClass, [{ name: "late", age: i }]);
+          };
+          const stop = async () => {
+            await sleep(delay);
+            throw new Error("stop");
+          };
+          await Promise.all([writes(), stop()]);
+        });
+        await expect(run).rejects.toThrow("stop");
+      }
+      await sleep(200);
+      const rows: any[] = await em.find(entity.EntityClass, { orderBy: { id: "ASC" } as any });
+      expect(rows.map((row) => row.name)).toEqual(["a", "b"]);
+    }, 20000);
+
+    it("a write that MariaDB refuses because the row changed since the snapshot ends the transaction", async () => {
+      const [setting]: any[] =
+        type === "postgres" ? [] : await em.query("SHOW VARIABLES LIKE 'innodb_snapshot_isolation'");
+      if (setting?.Value !== "ON") return;
+      const run = em.transaction(
+        async (tem) => {
+          await tem.insertMany(entity.EntityClass, [{ name: "mine", age: 0 }]);
+          await tem.find(entity.EntityClass);
+          await em.transaction((other) => other.save(entity.EntityClass, { id: rowA, name: "changed", age: 1 }), {
+            propagation: "REQUIRES_NEW",
+          });
+          await tem.save(entity.EntityClass, { id: rowA, name: "mine", age: 2 }).catch(() => {});
+        },
+        { isolationLevel: "REPEATABLE READ" },
+      );
+      await expect(run).rejects.toMatchObject({ code: "ORM_TRANSACTION_ROLLED_BACK", cause: { errno: 1020 } });
+      const rows: any[] = await em.find(entity.EntityClass, { orderBy: { id: "ASC" } as any });
+      expect(rows.map((row) => row.name)).toEqual(["changed", "b"]);
     });
   },
 );

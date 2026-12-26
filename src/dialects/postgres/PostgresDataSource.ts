@@ -9,6 +9,15 @@ import { MetadataContext } from "../../metadata/MetadataContext";
 import { validateSavepointName } from "../../utils/validateSavepointName";
 import type { DriverQueryOptions } from "../../types/DriverQueryOptions";
 import { pgQueryWithOptions } from "./pgQueryWithOptions";
+import { isTransactionRolledBack, TRANSACTION_ENDED, transactionRolledBack } from "../rollbackFailure";
+import { isFailedTransactionError } from "../../core/entity-manager/internal-utils";
+
+/** Whether the server refused a statement with `error`, or the ORM error made from it: it has a SQLSTATE. */
+function isServerError(error: unknown): boolean {
+  const { code, cause } = (error ?? {}) as { code?: unknown; cause?: unknown };
+  if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return true;
+  return cause !== undefined && isServerError(cause);
+}
 
 export class PostgresDataSource implements IDataSource {
   private connection?: any;
@@ -28,12 +37,20 @@ export class PostgresDataSource implements IDataSource {
    * client, so a ROLLBACK after it has nothing left to do.
    */
   private commitAttempted = false;
+  /**
+   * The error that failed the open transaction, until a ROLLBACK TO brings
+   * it back: PostgreSQL then accepts no other statement.
+   */
+  private failure?: unknown;
+  /** Whether COMMIT or ROLLBACK has taken the client. */
+  private ended = false;
 
   constructor(private readonly connector: IConnector) {}
 
   async createConnection() {
     this.connection = await this.connector.getConnection();
     this.commitAttempted = false;
+    this.ended = false;
 
     if (!this.connection) {
       throw new PostgresConnectionError();
@@ -60,6 +77,7 @@ export class PostgresDataSource implements IDataSource {
     }
 
     await this.connector.startTransaction(this.connection, level);
+    this.failure = undefined;
     // The connector pointed search_path at the tenant active at BEGIN.
     this.searchPath =
       this.connector instanceof PostgresConnector
@@ -76,12 +94,11 @@ export class PostgresDataSource implements IDataSource {
 
     if (this.queue) await this.queue;
     try {
-      await this.connector.rollback(this.connection);
-    } finally {
       // PostgresConnector.rollback() always releases the client (destructively
-      // on failure), so clear the reference even when the connector throws —
+      // on failure), so the reference is gone even when the connector throws —
       // otherwise a later close() would attempt a double release.
-      this.connection = undefined;
+      await this.connector.rollback(this.takeConnection());
+    } finally {
       this.endTransaction();
     }
   }
@@ -94,77 +111,70 @@ export class PostgresDataSource implements IDataSource {
     if (this.queue) await this.queue;
     this.commitAttempted = true;
     try {
-      await this.connector.commit(this.connection);
-    } finally {
       // PostgresConnector.commit() always releases the client (destructively
-      // on failure), so clear the reference even when the connector throws.
-      this.connection = undefined;
+      // on failure), as rollback() does.
+      await this.connector.commit(this.takeConnection());
+    } catch (error) {
+      throw isTransactionRolledBack(error) ? transactionRolledBack(this.failure) : error;
+    } finally {
       this.endTransaction();
     }
   }
 
   async query(sql: string | Sql) {
-    if (!this.connection) {
-      throw new PostgresConnectionError();
-    }
-
-    return await this.inTenantSchema((client) =>
-      this.connector.query(sql as any, client),
+    this.openConnection();
+    return await this.watched(
+      this.inTenantSchema((client) => this.connector.query(sql as any, client)),
     );
   }
 
   async queryWithOptions(sql: Sql, options: DriverQueryOptions) {
-    if (!this.connection) {
-      throw new PostgresConnectionError();
-    }
-
-    return this.inTenantSchema((client) =>
-      pgQueryWithOptions(client, sql, options),
+    this.openConnection();
+    return this.watched(
+      this.inTenantSchema((client) => pgQueryWithOptions(client, sql, options)),
     );
   }
 
   async savepoint(name: string) {
-    if (!this.connection) {
-      throw new PostgresConnectionError();
-    }
-
+    this.openConnection();
     validateSavepointName(name);
     const escaped = `"${name.replace(/"/g, '""')}"`;
-    await this.inOrder((client) => {
-      if (this.searchPath !== undefined) {
-        this.savepointPaths.push({ name, searchPath: this.searchPath });
-      }
-      return this.connector.query(`SAVEPOINT ${escaped}`, client);
-    });
+    await this.watched(
+      this.inOrder((client) => {
+        if (this.searchPath !== undefined) {
+          this.savepointPaths.push({ name, searchPath: this.searchPath });
+        }
+        return this.connector.query(`SAVEPOINT ${escaped}`, client);
+      }),
+    );
   }
 
   async rollbackTo(name: string) {
-    if (!this.connection) {
-      throw new PostgresConnectionError();
-    }
-
+    this.openConnection();
     validateSavepointName(name);
     const escaped = `"${name.replace(/"/g, '""')}"`;
-    await this.inOrder(async (client) => {
-      const done = this.connector.query(`ROLLBACK TO SAVEPOINT ${escaped}`, client);
-      if (this.searchPath !== undefined) {
-        // ROLLBACK TO also undoes the SET LOCALs issued since the savepoint.
-        let index = this.savepointPaths.length - 1;
-        while (index >= 0 && this.savepointPaths[index].name !== name) index--;
-        if (index >= 0) {
-          this.searchPath = this.savepointPaths[index].searchPath;
-          this.savepointPaths.length = index + 1;
-        } else {
-          this.searchPath = null;
+    await this.watched(
+      this.inOrder(async (client) => {
+        const done = this.connector.query(`ROLLBACK TO SAVEPOINT ${escaped}`, client);
+        if (this.searchPath !== undefined) {
+          // ROLLBACK TO also undoes the SET LOCALs issued since the savepoint.
+          let index = this.savepointPaths.length - 1;
+          while (index >= 0 && this.savepointPaths[index].name !== name) index--;
+          if (index >= 0) {
+            this.searchPath = this.savepointPaths[index].searchPath;
+            this.savepointPaths.length = index + 1;
+          } else {
+            this.searchPath = null;
+          }
         }
-      }
-      try {
-        return await done;
-      } catch (e) {
-        if (this.searchPath !== undefined) this.searchPath = null;
-        throw e;
-      }
-    });
+        try {
+          return await done;
+        } catch (e) {
+          if (this.searchPath !== undefined) this.searchPath = null;
+          throw e;
+        }
+      }),
+    );
   }
 
   /**
@@ -194,6 +204,22 @@ export class PostgresDataSource implements IDataSource {
     });
   }
 
+  /**
+   * Keeps the error of a statement the server refused in {@link failure}.
+   * The statements after it fail with `25P02` until one succeeds, which only
+   * a ROLLBACK TO can do.
+   */
+  private async watched<T>(statement: Promise<T>): Promise<T> {
+    try {
+      const result = await statement;
+      this.failure = undefined;
+      return result;
+    } catch (error) {
+      if (isServerError(error) && !isFailedTransactionError(error)) this.failure ??= error;
+      throw error;
+    }
+  }
+
   /** Runs `work` after the statements already queued, if any. */
   private inOrder<T>(work: (client: any) => Promise<T>): Promise<T> {
     if (!this.queue) return work(this.connection);
@@ -213,9 +239,21 @@ export class PostgresDataSource implements IDataSource {
     return turn;
   }
 
+  /**
+   * The client, which the session no longer has: a statement issued while
+   * COMMIT or ROLLBACK is on its way would run after it, outside the
+   * transaction.
+   */
+  private takeConnection(): any {
+    const client = this.openConnection();
+    this.connection = undefined;
+    this.ended = true;
+    return client;
+  }
+
   private openConnection(): any {
     if (!this.connection) {
-      throw new PostgresConnectionError();
+      throw this.ended ? new PostgresConnectionError(...TRANSACTION_ENDED) : new PostgresConnectionError();
     }
     return this.connection;
   }

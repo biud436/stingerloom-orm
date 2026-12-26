@@ -1232,7 +1232,7 @@ try {
 }
 ```
 
-`cause` holds the driver error behind `ORM_CONNECTION_FAILED`, `ORM_SCHEMA_SYNC_FAILED`, `ORM_QUERY_TIMEOUT`, `ORM_UNIQUE_VIOLATION`, `ORM_FK_VIOLATION` and `ORM_TRANSACTION_OUTCOME_UNKNOWN`, and the error that failed the transaction behind `ORM_TRANSACTION_ROLLBACK_FAILED` and a transaction's `ORM_CONNECTION_LOST`, so its own fields stay readable: `(e.cause as { code?: string }).code` is `"ECONNREFUSED"`, a PostgreSQL SQLSTATE such as `"28P01"`, or a MySQL code such as `"ER_BAD_DB_ERROR"` ([which failures fail `register()`](./configuration.md#what-counts-as-a-failed-attempt)).
+`cause` holds the driver error behind `ORM_CONNECTION_FAILED`, `ORM_SCHEMA_SYNC_FAILED`, `ORM_QUERY_TIMEOUT`, `ORM_UNIQUE_VIOLATION`, `ORM_FK_VIOLATION` and `ORM_TRANSACTION_OUTCOME_UNKNOWN`, and the error that failed the transaction behind `ORM_TRANSACTION_ROLLBACK_FAILED`, `ORM_TRANSACTION_ROLLED_BACK` and a transaction's `ORM_CONNECTION_LOST`, so its own fields stay readable: `(e.cause as { code?: string }).code` is `"ECONNREFUSED"`, a PostgreSQL SQLSTATE such as `"28P01"`, or a MySQL code such as `"ER_BAD_DB_ERROR"` ([which failures fail `register()`](./configuration.md#what-counts-as-a-failed-attempt)).
 
 | Error | Code | Thrown when |
 |-------|------|-------------|
@@ -1259,6 +1259,8 @@ try {
 `ORM_CONNECTION_LOST` reaches you two ways. A transaction whose connection the server closes throws it: the ROLLBACK cannot run, but the server has ended the transaction and nothing it wrote was committed, so running it again is the remedy. A pooled connection the server closes while no statement is running on it has no caller to reject, so that `OrmError` goes to the [`onConnectionError`](./configuration.md#connections-lost-after-startup) option, or to a warning in the log when the option is not set; the driver error is its `cause`.
 
 `ORM_TRANSACTION_OUTCOME_UNKNOWN` means the connection was lost after COMMIT was sent and before its reply arrived. The server may have committed the transaction or may not, and the client has no way to tell, so running the transaction again could apply its changes twice. Check whether its changes are in the database first, or make it safe to repeat (an upsert, a unique key the second run would hit). The driver error is `cause`. A COMMIT the driver never sent, because the connection was already gone, did not commit: it fails with `ORM_CONNECTION_LOST`, like a transaction that lost its connection earlier.
+
+`ORM_TRANSACTION_ROLLED_BACK` means that your code caught an error inside the transaction after which the database could not commit it. Nothing it wrote is stored, so it can run again. `cause` is the error of the statement that failed ([Errors Caught Inside a Transaction](./transactions.md#errors-caught-inside-a-transaction)).
 
 ### Constraint violations
 
@@ -1320,6 +1322,7 @@ enum OrmErrorCode {
   TRANSACTION_FAILED = "ORM_TRANSACTION_FAILED", // deprecated: never reported
   TRANSACTION_ROLLBACK_FAILED = "ORM_TRANSACTION_ROLLBACK_FAILED",
   TRANSACTION_OUTCOME_UNKNOWN = "ORM_TRANSACTION_OUTCOME_UNKNOWN",
+  TRANSACTION_ROLLED_BACK = "ORM_TRANSACTION_ROLLED_BACK",
   INVALID_SAVEPOINT_NAME = "ORM_INVALID_SAVEPOINT_NAME",
   // Locking
   ADVISORY_LOCK_FAILED = "ORM_ADVISORY_LOCK_FAILED",

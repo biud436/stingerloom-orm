@@ -17,7 +17,7 @@ import { OrmErrorCode } from "../../errors/OrmErrorCode";
 import { DbVersion, detectDbVersion } from "../DbVersion";
 import { isValidPgIdentifier } from "./pgIdentifier";
 import { toConstraintViolation } from "../constraintViolation";
-import { commitFailure } from "../rollbackFailure";
+import { commitFailure, transactionRolledBack } from "../rollbackFailure";
 import {
   postgresTimezoneStatement,
   requireConnectionTimezone,
@@ -484,8 +484,9 @@ export class PostgresConnector extends IConnector {
       throw new ConnectionNotFound();
     }
 
+    let ended: { command?: string } | undefined;
     try {
-      await client.query("COMMIT");
+      ended = await client.query("COMMIT");
       client.release();
     } catch (commitError) {
       try {
@@ -499,5 +500,8 @@ export class PostgresConnector extends IConnector {
       // leaves the outcome unknown unless COMMIT was never sent.
       throw toConstraintViolation(commitFailure(commitError));
     }
+    // PostgreSQL answers the COMMIT of a transaction in which a statement
+    // failed with a ROLLBACK, and with no error.
+    if (ended?.command === "ROLLBACK") throw transactionRolledBack(undefined);
   }
 }

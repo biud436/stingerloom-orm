@@ -118,6 +118,17 @@ About sixty places in the expression helpers, the write buffer and other public 
 
 In both new cases the error that failed the transaction is `cause`. A `@Transactional` method whose ROLLBACK fails reports the same codes instead of throwing the ROLLBACK's error. See [Errors](./api-reference.md#errors) and [troubleshooting](./troubleshooting.md#a-transaction-failed-with-orm-transaction-outcome-unknown).
 
+### An error caught inside a transaction
+
+A transaction that the database had already given up used to look like a success when the callback caught the error. It now fails with `ORM_TRANSACTION_ROLLED_BACK`.
+
+| What the callback caught | 3.x | 4.0 |
+| --- | --- | --- |
+| Any error of a statement, on PostgreSQL | `em.transaction()` resolved, and nothing was stored | COMMIT fails |
+| A deadlock, on MySQL and MariaDB | The statements after it were each committed on their own | The next statement or COMMIT fails |
+
+Look for a `try`/`catch` around a statement inside `em.transaction()` or a `@Transactional` method. To keep the transaction, run that statement with `NESTED` propagation ([Errors Caught Inside a Transaction](./transactions.md#errors-caught-inside-a-transaction)).
+
 ## Schema changes the first synchronize applies
 
 ### `double` is a floating-point column

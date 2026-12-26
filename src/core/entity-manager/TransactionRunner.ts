@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { TransactionSessionManager } from "../../dialects/TransactionSessionManager";
 import { runInTransactionFlow } from "../../dialects/TransactionFlow";
-import { rollbackFailure, rollbackToSavepoint } from "../../dialects/rollbackFailure";
+import { endedInDeadlock, rollbackFailure, rollbackToSavepoint } from "../../dialects/rollbackFailure";
 import { ReplicationNodeConfig } from "../../dialects/ReplicationRouter";
 import {
   ambientSessionFor,
@@ -12,7 +12,6 @@ import {
 import { MetadataContext } from "../../metadata/MetadataContext";
 import { OrmErrorCode } from "../../errors/OrmErrorCode";
 import {
-  isDeadlockError,
   isFailedTransactionError,
   isStatementTimeoutError,
 } from "./internal-utils";
@@ -336,7 +335,7 @@ export class TransactionRunner {
         );
       } catch (e: unknown) {
         lastError = e;
-        if (attempt < maxRetries && isDeadlockError(e)) {
+        if (attempt < maxRetries && endedInDeadlock(e)) {
           this.ctx.getLogger().warn(
             `Deadlock detected (attempt ${attempt + 1}/${maxRetries + 1}), retrying in ${retryDelayMs}ms...`,
           );
