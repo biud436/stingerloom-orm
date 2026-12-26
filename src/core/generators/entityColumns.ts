@@ -180,6 +180,8 @@ function collectDeclaredTableColumns<T>(
     for (const { relation } of [...manyToOnes, ...oneToOnes]) {
       for (const ref of relationJoinColumns(relation)) inherited.add(ref.name);
     }
+    const discriminator = inheritance.getDiscriminatorColumn(owner);
+    if (discriminator) inherited.add(discriminator.name);
     return columns.filter((c) => c.options.primary || !inherited.has(c.name));
   }
 

@@ -4,7 +4,6 @@ import { ClazzType } from "../utils";
 import type { ColumnMetadata } from "../scanner/ColumnScanner";
 import { InheritanceResolver } from "./InheritanceResolver";
 import { RelationMetadataResolver } from "./RelationMetadataResolver";
-import { columnsOf } from "./relationKeys";
 import { relationJoinColumns } from "../decorators/RelationColumn";
 import { collectTableComputedColumns, declaredComputedColumns } from "./generators/entityColumns";
 

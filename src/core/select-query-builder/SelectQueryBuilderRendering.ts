@@ -91,7 +91,7 @@ export abstract class SelectQueryBuilderRendering<T> extends SelectQueryBuilderI
     } else if (this.selectColumns === "*") {
       // TPT child: use explicit column list from both tables
       if (this.tptSelectColumns) {
-        const cols = [...this.tptSelectColumns];
+        const cols = this.tptSelectColumns.map((column) => column.ref);
         if (this.distinct) {
           qb.selectDistinct(cols);
         } else {

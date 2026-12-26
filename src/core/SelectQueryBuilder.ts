@@ -1947,7 +1947,7 @@ export class SelectQueryBuilder<
     cloned.discriminatorMap = this.discriminatorMap;
     cloned.tptParentInfo = this.tptParentInfo;
     cloned.tptRootColumn = this.tptRootColumn;
-    cloned.tptSelectColumns = this.tptSelectColumns ? [...this.tptSelectColumns] : undefined;
+    cloned.tptSelectColumns = this.tptSelectColumns;
     cloned.tptChildPrefixMap = this.tptChildPrefixMap;
     cloned.tptPolymorphicSelectColumns = this.tptPolymorphicSelectColumns
       ? [...this.tptPolymorphicSelectColumns] : undefined;

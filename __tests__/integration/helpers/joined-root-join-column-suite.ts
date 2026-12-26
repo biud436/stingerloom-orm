@@ -18,6 +18,7 @@ import {
   Inheritance,
   ManyToOne,
   OneToMany,
+  OneToOne,
   PrimaryColumn,
   PrimaryGeneratedColumn,
   RelationColumn,
@@ -27,7 +28,7 @@ import {
 } from "../../../src";
 import { createTestConnection } from "./test-connection";
 
-const TABLES = ["jr_dog", "jr_cat", "jr_bird", "jr_animal", "jr_zone", "jr_owner"];
+const TABLES = ["jr_fox", "jr_dog", "jr_cat", "jr_bird", "jr_animal", "jr_zone", "jr_owner"];
 
 function define() {
   @Entity({ name: "jr_owner" })
@@ -35,6 +36,7 @@ function define() {
     @PrimaryGeneratedColumn() id!: number;
     @Column({ type: "varchar", length: 20, nullable: true }) name!: string | null;
     @OneToMany(() => Animal, { mappedBy: "owner", cascade: true } as any) animals!: any;
+    @OneToMany(() => Dog, { mappedBy: "owner" } as any) dogs!: any;
   }
 
   @Entity({ name: "jr_zone" })
@@ -84,6 +86,25 @@ function define() {
     @Column({ type: "int", nullable: true }) lives!: number | null;
   }
 
+  /**
+   * Relations of its own on the root's join column, one of them for half of
+   * a key over two columns, and a property for the discriminator.
+   */
+  @Entity({ name: "jr_fox" })
+  @DiscriminatorValue("fox")
+  class Fox extends Animal {
+    @Column({ type: "varchar", length: 20, name: "kind" }) type!: string;
+    @ManyToOne(() => Owner, () => undefined as any)
+    @RelationColumn({ name: "owner_id", nullable: false })
+    keeper!: any;
+    @OneToOne(() => Zone)
+    @RelationColumn([
+      { name: "zone_region", referencedColumn: "region", nullable: true },
+      { name: "den_no", referencedColumn: "no", nullable: true },
+    ])
+    den!: any;
+  }
+
   /** Declares none of the root's columns. */
   @Entity({ name: "jr_bird" })
   @DiscriminatorValue("bird")
@@ -91,7 +112,7 @@ function define() {
     @Column({ type: "int", nullable: true }) wings!: number | null;
   }
 
-  return { Owner, Zone, Animal, Dog, Cat, Bird };
+  return { Owner, Zone, Animal, Dog, Cat, Fox, Bird };
 }
 
 export function defineJoinedRootJoinColumnSuite(label: string, options: () => Record<string, any>): void {
@@ -155,6 +176,7 @@ export function defineJoinedRootJoinColumnSuite(label: string, options: () => Re
         jr_animal: ["id", "kind", "name", "owner_id", "zone_no", "zone_region"],
         jr_dog: ["id", "trainer_id", "tricks"],
         jr_cat: ["id", "lives"],
+        jr_fox: ["den_no", "id"],
         jr_bird: ["id", "wings"],
       };
       const generator = new SchemaGenerator({ dialect: options().type });
@@ -165,9 +187,12 @@ export function defineJoinedRootJoinColumnSuite(label: string, options: () => Re
       // A generated migration creates the same tables.
       const ddl = (Target: any) => generator.generateCreateTableDDL(Target);
       expect(ddl(e.Animal)).toContain("owner_id");
-      for (const Target of [e.Dog, e.Cat, e.Bird]) expect(ddl(Target)).not.toMatch(/owner_id|zone_region/);
-      const indexed = [e.Animal, e.Dog, e.Cat, e.Bird].map((Target) => generator.generateCreateIndexDDL(Target).length);
-      expect(indexed).toEqual([1, 0, 0, 0]);
+      for (const Target of [e.Dog, e.Cat, e.Fox, e.Bird]) expect(ddl(Target)).not.toMatch(/owner_id|zone_region|kind/);
+      const indexed = [e.Animal, e.Dog, e.Cat, e.Fox, e.Bird].map((Target) => generator.generateIndexDefs(Target).length);
+      expect(indexed).toEqual([1, 0, 0, 0, 0]);
+      const runner = { query: (statement: string) => em.query(statement) };
+      const diff = await new SchemaDiff().diff(Object.values(e), runner as any, options().type);
+      expect([diff.addColumns, diff.dropColumns, diff.alterColumns]).toEqual([[], [], []]);
     });
 
     it.each([["Dog", "ownerId"], ["Cat", "ownerRef"]] as const)("save() of a %s stores %s where reads take it from", async (entity, key) => {
@@ -259,6 +284,52 @@ export function defineJoinedRootJoinColumnSuite(label: string, options: () => Re
       }
     });
 
+    it("the query builder joins and filters by an inherited relation", async () => {
+      await em.save(e.Dog, { name: "a", ownerId: ann.id, tricks: 1, trainer: { id: bob.id } });
+      await em.save(e.Dog, { name: "b", tricks: 2 });
+      await em.save(e.Cat, { name: "c", ownerRef: bob.id });
+      await em.save(e.Bird, { name: "d", owner: { id: ann.id } });
+      const query = (Target: any) => em.createQueryBuilder(Target, "t").orderBy({ id: "ASC" });
+      const first = { name: "a", ownerId: ann.id, tricks: 1 };
+
+      // An alias that makes "owner_id" of the joined key and the join column.
+      for (const alias of ["o", "owner"]) {
+        const joined = await query(e.Dog).leftJoinRelationAndSelect("owner", alias).getMany();
+        expect(joined).toMatchObject([{ ...first, owner: { id: ann.id, name: "ann" } }, { name: "b", ownerId: null, owner: null }]);
+      }
+      expect(await query(e.Dog).leftJoinRelationAndSelect("trainer", "o").getMany()).toMatchObject([
+        { ...first, trainer: { name: "bob" } }, { name: "b", trainer: null },
+      ]);
+      expect(await query(e.Dog).innerJoinRelation("owner", "o").where("o.name", "ann").getMany()).toMatchObject([first]);
+      expect(await query(e.Dog).whereHas("owner").getMany()).toMatchObject([first]);
+      expect(await query(e.Dog).whereNotHas("owner").getMany()).toMatchObject([{ name: "b" }]);
+      expect(await query(e.Dog).whereHas("owner").getCount()).toBe(1);
+      expect((await query(e.Dog).withCount("owner", "n").getRawMany()).map((row: any) => Number(row.n))).toEqual([1, 0]);
+      expect(await query(e.Bird).leftJoinRelationAndSelect("owner", "o").getMany()).toMatchObject([
+        { name: "d", owner: { name: "ann" } },
+      ]);
+
+      // From the related row, with a condition on a column of either table.
+      const names = async (built: any) => (await built.getMany()).map((owner: any) => owner.name);
+      expect(await names(query(e.Owner).whereHas("dogs"))).toEqual(["ann"]);
+      expect(await names(query(e.Owner).whereHas("dogs", (dog: any) => dog.where("name", "a").where("tricks", 1)))).toEqual(["ann"]);
+      expect(await names(query(e.Owner).whereHas("dogs", (dog: any) => dog.where("name", "b")))).toEqual([]);
+      expect((await query(e.Owner).withCount("dogs", "n").getRawMany()).map((row: any) => Number(row.n))).toEqual([1, 0]);
+      expect((await query(e.Owner).withCount("animals", "n").getRawMany()).map((row: any) => Number(row.n))).toEqual([2, 1]);
+    });
+
+    it("a relation the subclass declares on the root's column reads and writes that column", async () => {
+      await em.save(e.Fox, { keeper: { id: ann.id }, den: { region: 2, no: 1 } });
+      const [row] = await em.query("SELECT owner_id, zone_region, zone_no FROM jr_animal");
+      expect([row.owner_id, row.zone_region, row.zone_no].map(number)).toEqual([ann.id, 2, null]);
+      const [den] = await em.query("SELECT den_no FROM jr_fox");
+      expect(number(den.den_no)).toBe(1);
+      const expected = [{ type: "fox", keeper: { name: "ann" }, den: { region: 2, no: 1 } }];
+      expect(await em.find(e.Fox, { relations: ["keeper", "den"] })).toMatchObject(expected);
+      const built = em.createQueryBuilder(e.Fox, "f").leftJoinRelationAndSelect("keeper", "k").leftJoinRelationAndSelect("den", "n");
+      expect(await built.getMany()).toMatchObject(expected);
+    });
+
     it("a key over two columns stays whole when the subclass declares one of them", async () => {
       const cat = await em.save(e.Cat, { zone: { region: 1, no: 1 }, lives: 9 });
       const stored = async () => {
@@ -280,14 +351,16 @@ export function defineJoinedRootJoinColumnSuite(label: string, options: () => Re
      */
     const COPY =
       "UPDATE jr_animal SET owner_id = (SELECT jr_dog.owner_id FROM jr_dog WHERE jr_dog.id = jr_animal.id) " +
-      "WHERE owner_id IS NULL AND id IN (SELECT id FROM jr_dog WHERE owner_id IS NOT NULL)";
+      "WHERE owner_id IS NULL AND id IN (SELECT id FROM jr_dog WHERE owner_id IN (SELECT id FROM jr_owner))";
 
     it("the upgrade statements move the keys of an earlier version", async () => {
-      const saved = await em.saveMany(e.Dog, [{ tricks: 1 }, { ownerId: ann.id, tricks: 2 }, { tricks: 3 }]);
+      const saved = await em.saveMany(e.Dog, [{ tricks: 1 }, { ownerId: ann.id, tricks: 2 }, { tricks: 3 }, { tricks: 4 }]);
       await em.query("ALTER TABLE jr_dog ADD COLUMN owner_id INTEGER NULL");
       await em.query("CREATE INDEX INDEX_jr_dog_owner_id ON jr_dog (owner_id)");
       await em.query(`UPDATE jr_dog SET owner_id = ${bob.id} WHERE id = ${saved[0].id}`);
-      expect((await em.find(e.Dog, { orderBy: { id: "ASC" } })).map((dog: any) => dog.ownerId)).toEqual([null, ann.id, null]);
+      // The key of an owner that was deleted since.
+      await em.query(`UPDATE jr_dog SET owner_id = 99999 WHERE id = ${saved[3].id}`);
+      expect((await em.find(e.Dog, { orderBy: { id: "ASC" } })).map((dog: any) => dog.ownerId)).toEqual([null, ann.id, null, null]);
 
       if (options().type !== "sqlite") {
         // synchronize leaves the old column where it is, with its keys.
@@ -296,7 +369,7 @@ export function defineJoinedRootJoinColumnSuite(label: string, options: () => Re
         expect(await columnsOf("jr_dog")).toContain("owner_id");
       }
       await em.query(COPY);
-      expect(await owners()).toEqual([bob.id, ann.id, null]);
+      expect(await owners()).toEqual([bob.id, ann.id, null, null]);
 
       // A generated migration drops it, so the keys have to be copied before.
       const runner = { query: (statement: string) => em.query(statement) };
@@ -307,7 +380,7 @@ export function defineJoinedRootJoinColumnSuite(label: string, options: () => Re
       const after = await new SchemaDiff().diff(Object.values(e), runner as any, options().type);
       expect([after.dropColumns, after.addColumns, after.alterColumns]).toEqual([[], [], []]);
       expect(await em.find(e.Dog, { orderBy: { id: "ASC" } })).toMatchObject([
-        { ownerId: bob.id, tricks: 1 }, { ownerId: ann.id, tricks: 2 }, { ownerId: null, tricks: 3 },
+        { ownerId: bob.id, tricks: 1 }, { ownerId: ann.id, tricks: 2 }, { ownerId: null, tricks: 3 }, { ownerId: null, tricks: 4 },
       ]);
     }, 60000);
   });

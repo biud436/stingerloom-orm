@@ -297,8 +297,8 @@ export abstract class SelectQueryBuilderCore<T> {
     tableName: string;
     parentOnlyColumns: Set<string>;
   };
-  /** TPT child: explicit SELECT list (child cols + parent cols from different tables). */
-  protected tptSelectColumns?: string[];
+  /** TPT child: the columns of both tables, each with the reference that reads it. */
+  protected tptSelectColumns?: ReadonlyArray<{ name: string; ref: string }>;
 
   /** TPT polymorphic: discriminator value → child table name (for result prefix stripping). */
   protected tptChildPrefixMap?: Map<string, string>;
@@ -358,13 +358,26 @@ export abstract class SelectQueryBuilderCore<T> {
 
   /** Qualify a column with the main alias: `"u"."name"` */
   protected col(column: string): string {
-    const dbCol = this.propertyToColumnMap?.get(column) ?? column;
+    return this.mainColumn(this.propertyToColumnMap?.get(column) ?? column);
+  }
+
+  /** `dbCol` of the main alias, qualified with the table that holds it. */
+  private mainColumn(dbCol: string): string {
     // TPT child: route parent-only columns to parent table alias
     if (this.tptParentInfo?.parentOnlyColumns.has(dbCol)) {
       return `${this.em.wrap(this.tptParentInfo.alias)}.${this.em.wrap(dbCol)}`;
     }
     if (this.tptRootColumn) return this.tptRootColumn(dbCol);
     return `${this.em.wrap(this.alias)}.${this.em.wrap(dbCol)}`;
+  }
+
+  /**
+   * A database column of `tableAlias`. Unlike {@link qualifiedCol}, never
+   * takes `dbCol` for the property of another column.
+   */
+  protected databaseColumn(tableAlias: string, dbCol: string): string {
+    if (tableAlias === this.alias) return this.mainColumn(dbCol);
+    return `${this.em.wrap(tableAlias)}.${this.em.wrap(dbCol)}`;
   }
 
   /** Qualify a column for a different alias, resolving property names via alias registry. */

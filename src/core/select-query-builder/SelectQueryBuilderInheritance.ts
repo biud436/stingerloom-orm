@@ -116,38 +116,21 @@ export abstract class SelectQueryBuilderInheritance<T> extends SelectQueryBuilde
       if (!rootMeta) return;
 
       const rootTableName = rootMeta.name;
-      const tableName = metadata.name;
       const parentAlias = "__inh";
-
-      // Identify which columns belong to parent vs child
-      const pkColNames = new Set(
-        metadata.columns
-          .filter((c: any) => c.options?.primary)
-          .map((c: any) => c.name),
-      );
       const parentOnlyColumns = joinedRootColumns(resolver, root);
 
       this.tptParentInfo = { alias: parentAlias, tableName: rootTableName, parentOnlyColumns };
 
-      // Build explicit SELECT column list: child own columns + parent columns
-      const selectCols: string[] = [];
-      for (const col of metadata.columns) {
-        if (!parentOnlyColumns.has(col.name)) {
-          selectCols.push(`${this.em.wrap(this.alias)}.${this.em.wrap(col.name)}`);
-        }
-      }
-      for (const computed of collectTableComputedColumns(this.entity)) {
-        selectCols.push(`${this.em.wrap(this.alias)}.${this.em.wrap(computed.name)}`);
-      }
-      // The join columns that no @Column declares, as find() reads them.
-      const declared = new Set(metadata.columns.map((c: any) => c.name));
-      for (const name of joinedChildJoinColumns(resolver, this.entity, root)) {
-        if (!declared.has(name)) selectCols.push(`${this.em.wrap(this.alias)}.${this.em.wrap(name)}`);
-      }
-      for (const name of parentOnlyColumns) {
-        selectCols.push(`${this.em.wrap(parentAlias)}.${this.em.wrap(name)}`);
-      }
-      this.tptSelectColumns = selectCols;
+      // Child's own columns first, with the join columns that no @Column
+      // declares, then the parent's: the columns find() reads.
+      const childColumns = new Set<string>(metadata.columns.map((c: any) => c.name));
+      for (const computed of collectTableComputedColumns(this.entity)) childColumns.add(computed.name);
+      for (const name of joinedChildJoinColumns(resolver, this.entity, root)) childColumns.add(name);
+      for (const name of parentOnlyColumns) childColumns.delete(name);
+      this.tptSelectColumns = [...childColumns, ...parentOnlyColumns].map((name) => ({
+        name,
+        ref: this.databaseColumn(this.alias, name),
+      }));
 
       // Add INNER JOIN
       this.joinClauses.push({

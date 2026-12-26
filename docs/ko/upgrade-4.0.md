@@ -183,18 +183,18 @@ price!: number;
 
 ### `JOINED` 루트와 서브클래스에 모두 있는 조인 컬럼
 
-루트가 선언한 관계의 조인 컬럼을 서브클래스만 `@Column`으로 선언한 경우입니다. 예를 들어 `Animal`에 관계 `owner`가 있고 `Dog`에 `@Column({ name: "owner_id" }) ownerId`가 있는 계층입니다. 이전 버전은 두 테이블에 모두 `owner_id`를 만들었습니다. `save()`는 `ownerId`를 `Dog`의 테이블에 저장했지만 `find()`는 `Animal`의 테이블에서 값을 읽었습니다. 이제 `owner_id`는 `Animal`의 테이블에만 있습니다. 모든 조회와 쓰기가 이 컬럼을 사용합니다.
+루트가 선언한 관계의 조인 컬럼을 서브클래스에서만 `@Column`으로 선언했다면 이 항목을 확인하세요. 예를 들어 `Animal`에 관계 `owner`가 있고 `Dog`에 `@Column({ name: "owner_id" }) ownerId`가 있는 계층입니다. 이전 버전은 두 테이블에 모두 `owner_id`를 생성했습니다. `save()`는 `ownerId`를 `Dog`의 테이블에 저장했지만 `find()`는 `Animal`의 테이블에서 값을 조회했습니다. 이제 `owner_id`는 `Animal`의 테이블에만 있습니다. 모든 조회와 쓰기가 이 컬럼을 사용합니다.
 
-먼저 서브클래스 테이블에만 있는 키를 루트 테이블로 복사하세요. 아래 SQL 문은 세 데이터베이스에서 모두 실행됩니다.
+새 버전으로 행을 저장하기 전에 서브클래스 테이블에만 있는 외래 키 값을 루트 테이블로 복사하세요. 아래 SQL 문은 세 데이터베이스에서 모두 실행됩니다. `dog.owner_id`에는 외래 키 제약 조건이 없었습니다. 그래서 이미 삭제된 `owner` 행을 가리키는 값은 복사하지 않습니다.
 
 ```sql
 UPDATE animal
 SET owner_id = (SELECT dog.owner_id FROM dog WHERE dog.id = animal.id)
 WHERE owner_id IS NULL
-  AND id IN (SELECT id FROM dog WHERE owner_id IS NOT NULL);
+  AND id IN (SELECT id FROM dog WHERE owner_id IN (SELECT id FROM owner));
 ```
 
-두 테이블에 모두 키가 있지만 값이 다른 행도 있을 수 있습니다. 아래 SQL 문으로 이런 행을 찾아 어느 값이 맞는지 확인하세요.
+두 테이블에 모두 외래 키 값이 있지만 서로 다른 행도 있을 수 있습니다. 아래 SQL 문으로 이런 행을 찾아 어느 값이 맞는지 확인하세요.
 
 ```sql
 SELECT animal.id, animal.owner_id, dog.owner_id AS dog_owner_id
@@ -202,9 +202,13 @@ FROM animal JOIN dog ON dog.id = animal.id
 WHERE animal.owner_id <> dog.owner_id;
 ```
 
-그다음 `Dog`의 테이블에서 `owner_id`를 삭제하세요. `synchronize`는 어떤 모드에서도 이 컬럼을 삭제하지 않습니다. 컬럼이 `NOT NULL`이면 삭제할 때까지 `Dog`를 저장할 수 없습니다. `migrate:generate`는 마이그레이션에 `DROP COLUMN`을 씁니다. 그래서 이 마이그레이션을 실행하기 전에 키를 복사해야 합니다.
+`dog.owner_id`가 NULL인 행은 이 결과에 나오지 않습니다. `save()`로 `ownerId`를 비운 행일 수도 있고 `owner`로만 저장한 행일 수도 있습니다. 테이블에 있는 값만으로는 두 경우를 구분할 수 없습니다. 이런 행은 `animal.owner_id`의 값을 그대로 유지합니다.
 
-`ownerId`에 지정한 `@Index()`는 이제 `Animal`의 테이블에 생성됩니다. `Dog`에 선언한 `@UniqueIndex`와 `@Index([...])`에는 `ownerId`를 더 이상 쓸 수 없습니다. 이런 인덱스는 `Animal`에 선언하세요.
+그다음 `Dog`의 테이블에서 `owner_id`를 삭제하세요. SQLite에서는 이 컬럼을 사용하는 인덱스를 먼저 삭제해야 합니다. `synchronize`는 어떤 모드에서도 이 컬럼을 삭제하지 않고 로그도 남기지 않습니다. 이 컬럼이 `NOT NULL`이면 컬럼을 삭제하기 전까지 새 `Dog`를 저장할 때 에러가 발생합니다. `migrate:generate`는 마이그레이션에 `DROP COLUMN`을 씁니다. 그래서 이 마이그레이션을 실행하기 전에 외래 키 값을 복사해야 합니다.
+
+- `ownerId`의 `type`, `nullable`, `default`는 더 이상 컬럼에 적용되지 않습니다. 컬럼의 타입과 NULL 허용 여부는 `owner`의 `@RelationColumn`에 지정하세요.
+- `ownerId`에 지정한 `@Index()`는 이제 `Animal`의 테이블에 생성됩니다.
+- `Dog`에 선언한 `@UniqueIndex`와 `@Index([...])`에는 `ownerId`를 더 이상 쓸 수 없습니다. `Animal`의 컬럼만 사용하는 인덱스는 `Animal`에 선언하세요. 두 테이블의 컬럼을 함께 묶는 인덱스는 생성할 수 없습니다. 이전 컬럼을 삭제하기 전까지는 기존 인덱스가 남아 있습니다. 하지만 새로 저장하는 행에는 적용되지 않습니다.
 
 ## 새로 에러를 던지는 경우
 

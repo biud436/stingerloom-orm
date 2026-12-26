@@ -1159,7 +1159,7 @@ export abstract class SelectQueryBuilderExecution<
             (name) => this.em.wrap(name),
           ).map((item) => item.sql)
         : this.selectColumns === "*"
-          ? this.tptSelectColumns ?? [allColumns]
+          ? this.tptSelectColumns?.map((column) => column.ref) ?? [allColumns]
           : this.selectColumns;
     return [...columns, ...this.selectExpressions.map((item) => item.sql)];
   }

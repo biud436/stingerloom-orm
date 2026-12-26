@@ -57,7 +57,6 @@ import {
   relationKeyOf,
   carriedKeyValue,
   convertsOnReadOnly,
-  declaredKeyProperty,
   storedKeyValue,
 } from "../relationKeys";
 import { rowClassOf, rowRunsOf, type RowRun } from "../rowClass";
