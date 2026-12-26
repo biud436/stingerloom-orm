@@ -880,7 +880,7 @@ await em.register({
 });
 ```
 
-`eagerProvisionTenants`는 `register()`가 반환되기 전에 목록에 있는 테넌트마다 resolver를 실행하고 `synchronize`까지 마칩니다. 시작 시 헬스 체크와 함께 쓰세요.
+`eagerProvisionTenants`는 `register()`가 반환되기 전에 목록에 있는 테넌트마다 resolver를 실행하고 `synchronize`까지 마칩니다. 테넌트 하나라도 실패하면 `register()`는 모든 테넌트와 기본 데이터베이스의 연결을 닫고 그 테넌트의 에러를 던집니다. 시작 시 헬스 체크와 함께 쓰세요.
 
 ### Public 컨텍스트 동작
 

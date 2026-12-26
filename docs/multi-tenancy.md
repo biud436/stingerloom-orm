@@ -876,7 +876,7 @@ await em.register({
 });
 ```
 
-`eagerProvisionTenants` runs the resolver and `synchronize` for every listed tenant before `register()` returns. Pair it with a startup health check.
+`eagerProvisionTenants` runs the resolver and `synchronize` for every listed tenant before `register()` returns. If one of them fails, `register()` closes the connections of all tenants and the default database, and throws that tenant's error. Pair it with a startup health check.
 
 ### Public-context behavior
 
