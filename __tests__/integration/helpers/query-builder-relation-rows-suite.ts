@@ -240,6 +240,16 @@ export function defineQueryBuilderRelationRowsSuite(label: string, optionsOf: ()
         expect(rows).toHaveLength(1);
         expect(rows[0]).toBeInstanceOf(T.Car);
         expect(rows[0]).toMatchObject({ id: 2, wheelNo: 3, doorNo: 2 });
+        // The select() replaced the joined columns too. A null here would say the
+        // row has no shop, and saving the row back would clear its key.
+        expect(rows[0].shop).toBeUndefined();
+        const [shop] = await em
+          .createQueryBuilder(T.Shop, "s")
+          .leftJoinRelationAndSelect("cars", "c")
+          .select("*")
+          .where("s.floorNo", 2)
+          .getMany();
+        expect(shop.cars).toBeUndefined();
       });
 
       // PostgreSQL knows no key of a UNION ALL, so it refuses the other columns there.

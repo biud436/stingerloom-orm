@@ -384,6 +384,9 @@ export abstract class SelectQueryBuilderExecution<
         if (!parentInst || !sel.property) continue;
 
         const subRow = parts.get(sel.alias);
+        // A select() after the join dropped its columns: the relation was not
+        // read, which is not the same as a LEFT JOIN that matched nothing.
+        if (!subRow) continue;
         if (sel.kind === "one-to-many") {
           if (!Array.isArray(parentInst[sel.property])) {
             parentInst[sel.property] = [];
