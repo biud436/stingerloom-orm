@@ -335,7 +335,7 @@ WHERE "_tpc"."store_id" = $1;
 
 각 인스턴스에는 자기 테이블에 있는 컬럼만 남습니다. `CreditCardPayment`에는 `bankCode`가 없습니다. `BankTransferPayment`만 선언한 관계의 키도 붙지 않습니다. `findOne()`, `findWithCursor()`, `count()`를 비롯한 집계, QueryBuilder의 `loadRelation()`과 `leftJoinRelationAndSelect()`도 같은 규칙을 따릅니다.
 
-반대 방향도 계층 전체를 읽습니다. `Store`의 `@OneToMany(() => Payment, { mappedBy: "store" })`는 같은 UNION에서 로드합니다. 그래서 `em.find(Store, { relations: ["payments"] })`는 매장마다 신용카드 결제와 계좌이체 결제를 각자의 서브클래스로 반환합니다. 루트를 대상으로 하는 역방향 `@OneToOne`도 같은 방식으로 동작합니다.
+반대 방향도 계층 전체를 읽습니다. `Store`의 `@OneToMany(() => Payment, { mappedBy: "store" })`는 같은 UNION에서 로드합니다. 그래서 `em.find(Store, { relations: ["payments"] })`는 매장마다 신용카드 결제와 계좌이체 결제를 각자의 서브클래스로 반환합니다. 루트를 대상으로 하는 역방향 `@OneToOne`도 같은 방식으로 동작합니다. 쿼리 빌더에서도 두 관계의 조인과 `whereHas()`, `whereNotHas()`, `withCount()`는 같은 UNION을 읽습니다.
 
 테이블 구조 때문에 생기는 제약이 두 가지 있습니다.
 
@@ -572,6 +572,7 @@ await em.delete(Payment, { amount: 0 });                    // 구체 테이블�
 | `findAndCount` / `findWithPage` | 행과 총 개수 모두 계층 전체 기준 |
 | `findWithCursor` | 계층 전체를 페이지네이션합니다. 키셋이 `(정렬 컬럼, id, 구분 값)`이므로 같은 `id`를 가진 두 서브타입도 건너뛰거나 중복되지 않습니다 |
 | `createQueryBuilder(Root, alias)` | `UNION ALL`을 FROM 소스로 사용, `getCount()` 포함 |
+| `leftJoin(Root, alias, on)` 등 엔티티 조인 | 같은 `UNION ALL`과 조인 |
 | `updateMany` / `update` / `increment` / `decrement` | 같은 `SET ... WHERE`를 구체 테이블마다 실행, `affected`는 합산 |
 | `softDelete` / `restore` | 모든 구체 테이블에서 `@DeletedAt` 값을 기록하거나 비움 |
 | `delete` / `deleteMany` | 구체 테이블마다 `DELETE` 한 번, `affected`는 합산 |

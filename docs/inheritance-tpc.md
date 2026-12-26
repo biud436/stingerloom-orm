@@ -312,7 +312,7 @@ WHERE "_tpc"."store_id" = $1;
 
 Each instance keeps only the columns its own table holds -- a `CreditCardPayment` has no `bankCode`, and no key of a relation only `BankTransferPayment` declares. The same holds for `findOne()`, `findWithCursor()`, `count()` and the other aggregates, and for the QueryBuilder's `loadRelation()` / `leftJoinRelationAndSelect()`.
 
-The other direction reads the whole hierarchy too: `Store`'s `@OneToMany(() => Payment, { mappedBy: "store" })` loads from the same UNION, so `em.find(Store, { relations: ["payments"] })` returns each store's credit card and bank transfer payments, each as its subclass. An inverse `@OneToOne` targeting the root works the same way.
+The other direction reads the whole hierarchy too: `Store`'s `@OneToMany(() => Payment, { mappedBy: "store" })` loads from the same UNION, so `em.find(Store, { relations: ["payments"] })` returns each store's credit card and bank transfer payments, each as its subclass. An inverse `@OneToOne` targeting the root works the same way, and so do both relations in the query builder: its joins, `whereHas()`, `whereNotHas()` and `withCount()`.
 
 Two limits follow from the layout:
 
@@ -530,6 +530,7 @@ await em.delete(Payment, { amount: 0 });                    // one DELETE per co
 | `findAndCount` / `findWithPage` | Rows and total both come from the hierarchy |
 | `findWithCursor` | Pages the hierarchy. The keyset is `(order column, id, discriminator)`, so two subtypes sharing an `id` are never skipped or repeated |
 | `createQueryBuilder(Root, alias)` | `UNION ALL` FROM source, `getCount()` included |
+| `leftJoin(Root, alias, on)` and the other entity joins | JOIN over the same `UNION ALL` |
 | `updateMany` / `update` / `increment` / `decrement` | Same `SET ... WHERE` runs once per concrete table; `affected` is the sum |
 | `softDelete` / `restore` | Stamps or clears `@DeletedAt` in every concrete table |
 | `delete` / `deleteMany` | One `DELETE` per concrete table; `affected` is the sum |

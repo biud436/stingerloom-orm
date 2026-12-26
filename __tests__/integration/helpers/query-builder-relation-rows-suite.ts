@@ -52,7 +52,9 @@ function define(strategy: Strategy) {
     @ManyToOne(() => Shop, () => undefined as any)
     @RelationColumn({ name: "shop_id", nullable: true })
     shop!: any;
-    @OneToOne(() => Shop, { joinColumn: "home_id", nullable: true } as any) home!: any;
+    @OneToOne(() => Shop)
+    @RelationColumn({ name: "home_id", nullable: true })
+    home!: any;
   }
 
   @Entity(table("qr_car"))
@@ -240,7 +242,14 @@ export function defineQueryBuilderRelationRowsSuite(label: string, optionsOf: ()
         expect(rows[0]).toMatchObject({ id: 2, wheelNo: 3, doorNo: 2 });
       });
 
-      if (strategy !== "TABLE_PER_CLASS") return;
+      // PostgreSQL knows no key of a UNION ALL, so it refuses the other columns there.
+      if (strategy !== "TABLE_PER_CLASS") {
+        it("groups the root by its key", async () => {
+          const grouped = await em.createQueryBuilder(T.Vehicle, "v").groupBy(["id"]).getMany();
+          expect(plain(grouped)).toEqual(plain(await em.find(T.Vehicle)));
+        });
+        return;
+      }
 
       it("filters and orders a joined TABLE_PER_CLASS root by a subclass's property", async () => {
         const rows = await em
