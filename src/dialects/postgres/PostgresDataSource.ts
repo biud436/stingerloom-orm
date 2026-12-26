@@ -9,7 +9,7 @@ import { MetadataContext } from "../../metadata/MetadataContext";
 import { validateSavepointName } from "../../utils/validateSavepointName";
 import type { DriverQueryOptions } from "../../types/DriverQueryOptions";
 import { pgQueryWithOptions } from "./pgQueryWithOptions";
-import { isTransactionRolledBack, transactionEnded, transactionRolledBack } from "../rollbackFailure";
+import { isTransactionRolledBack, TRANSACTION_ENDED, transactionRolledBack } from "../rollbackFailure";
 import { isFailedTransactionError } from "../../core/entity-manager/internal-utils";
 
 /** Whether the server refused a statement with `error`, or the ORM error made from it: it has a SQLSTATE. */
@@ -253,7 +253,7 @@ export class PostgresDataSource implements IDataSource {
 
   private openConnection(): any {
     if (!this.connection) {
-      throw this.ended ? transactionEnded() : new PostgresConnectionError();
+      throw this.ended ? new PostgresConnectionError(...TRANSACTION_ENDED) : new PostgresConnectionError();
     }
     return this.connection;
   }

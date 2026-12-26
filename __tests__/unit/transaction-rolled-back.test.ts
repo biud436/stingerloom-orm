@@ -106,12 +106,26 @@ describe("a MySQL session whose transaction the server rolled back", () => {
     expect(inDdl.sent).toEqual(["BEGIN", "ALTER 1", "ALTER 2", "COMMIT"]);
   });
 
-  it("refuses a write that SET STATEMENT carries, and one after a deadlock over a temporary table", async () => {
+  it("begins after the statements the session was already given", async () => {
+    const { connector, sent } = connectorWith({});
+    const session = new MySqlDataSource(connector);
+    await session.createConnection();
+    const issued = [session.query("one"), session.query("two")];
+    await session.startTransaction();
+    await Promise.all(issued);
+    expect(sent).toEqual(["one", "two", "BEGIN"]);
+  });
+
+  it("refuses a write that another statement carries, and one after a deadlock over a temporary table", async () => {
     const temporary = "CREATE TEMPORARY TABLE t SELECT 1";
     const { session, sent } = await begin({ [temporary]: DEADLOCK });
     await expect(session.query(temporary)).rejects.toBe(DEADLOCK);
-    const carried = session.query("SET STATEMENT max_statement_time=1 FOR INSERT INTO log VALUES (1)");
-    await expect(carried).rejects.toMatchObject(ROLLED_BACK);
+    for (const carrier of [
+      "SET STATEMENT max_statement_time=1 FOR INSERT INTO log VALUES (1)",
+      "BEGIN NOT ATOMIC INSERT INTO log VALUES (1); END",
+    ]) {
+      await expect(session.query(carrier)).rejects.toMatchObject(ROLLED_BACK);
+    }
     await expect(session.commit()).rejects.toMatchObject(ROLLED_BACK);
     expect(sent).toEqual(["BEGIN", temporary, "ROLLBACK"]);
   });
@@ -211,6 +225,7 @@ describe.each([
     await new Promise((resolve) => process.nextTick(resolve));
     await expect(session.query("late")).rejects.toMatchObject({
       code: "ORM_NOT_CONNECTED",
+      name: expect.stringMatching(/^(MySql|Postgres)ConnectionError$/),
       message: expect.stringContaining("transaction this statement belongs to has ended"),
     });
     await ending;

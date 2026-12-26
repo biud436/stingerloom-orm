@@ -583,7 +583,7 @@ await em.transaction(async (txEm) => {
 // The order is stored on every database
 ```
 
-On MySQL and MariaDB, let the errors in the table leave the callback: they remove the savepoints too.
+On MySQL and MariaDB, let the errors in the table above leave the callback: they remove the savepoints too.
 
 A lock wait timeout on MySQL and MariaDB undoes its statement alone, unless the server sets `innodb_rollback_on_timeout`. The ORM does not detect that setting, so let the error leave the callback there as well.
 

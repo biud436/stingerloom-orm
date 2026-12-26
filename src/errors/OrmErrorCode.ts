@@ -43,7 +43,8 @@ export enum OrmErrorCode {
    * statement that failed.
    *
    * PostgreSQL reports it at COMMIT. On MySQL and MariaDB every statement
-   * after a deadlock except `SET` is refused with it, and so is COMMIT.
+   * after a deadlock is refused with it, and so is COMMIT. `SET` still runs,
+   * and so does raw SQL that leaves the transaction, such as `ROLLBACK`.
    */
   TRANSACTION_ROLLED_BACK = "ORM_TRANSACTION_ROLLED_BACK",
 

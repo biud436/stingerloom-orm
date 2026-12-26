@@ -8,8 +8,7 @@ import { validateSavepointName } from "../../utils/validateSavepointName";
 import type { Sql } from "../../utils/sqlTag";
 import type { DriverQueryOptions } from "../../types/DriverQueryOptions";
 import { mysqlQueryWithOptions } from "./mysqlQueryWithOptions";
-import { transactionEnded, transactionRolledBack } from "../rollbackFailure";
-import type { OrmError } from "../../errors/OrmError";
+import { TRANSACTION_ENDED, transactionRolledBack } from "../rollbackFailure";
 
 /**
  * The server errors that roll back the whole transaction, not the statement
@@ -32,8 +31,12 @@ const COMMITS_FIRST =
  */
 const SETS_SESSION = /^\s*SET\b(?!\s+STATEMENT\b)/i;
 
-/** Raw SQL that ends the transaction itself, or begins the next one. */
-const LEAVES_TRANSACTION = /^\s*(?:ROLLBACK\b(?!\s+(?:WORK\s+)?TO\b)|START\s+TRANSACTION\b|BEGIN\b)/i;
+/**
+ * Raw SQL that ends the transaction itself, or begins the next one. MariaDB's
+ * `BEGIN NOT ATOMIC` runs other statements.
+ */
+const LEAVES_TRANSACTION =
+  /^\s*(?:ROLLBACK\b(?!\s+(?:WORK\s+)?TO\b)|START\s+TRANSACTION\b|BEGIN\b(?!\s+NOT\b))/i;
 
 export class MySqlDataSource implements IDataSource {
   private connection?: Connection;
@@ -47,7 +50,8 @@ export class MySqlDataSource implements IDataSource {
   private inTransaction = false;
   /**
    * The error with which the server rolled the open transaction back. It
-   * would commit each later statement on its own, so none is sent but `SET`.
+   * would commit each later statement on its own, so none is sent but `SET`
+   * and raw SQL that leaves the transaction.
    */
   private rolledBackBy?: { error: unknown };
   /** Settles once the statements issued so far have run. */
@@ -84,6 +88,7 @@ export class MySqlDataSource implements IDataSource {
   }
 
   async startTransaction(level?: TRANSACTION_ISOLATION_LEVEL) {
+    if (this.pending) await this.pending;
     if (!this.connection) {
       throw new MySqlConnectionError();
     }
@@ -151,8 +156,8 @@ export class MySqlDataSource implements IDataSource {
     return connection;
   }
 
-  private notConnected(): OrmError {
-    return this.ended ? transactionEnded() : new MySqlConnectionError();
+  private notConnected(): MySqlConnectionError {
+    return this.ended ? new MySqlConnectionError(...TRANSACTION_ENDED) : new MySqlConnectionError();
   }
 
   async query(sql: string) {
