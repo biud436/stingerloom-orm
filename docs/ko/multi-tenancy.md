@@ -605,7 +605,7 @@ await em.register({
 | `update()` / `updateMany()` / `increment()` / `decrement()` / `delete()` / `deleteMany()` / `softDelete()` / `restore()` | `affected: 0`, 아무것도 쓰지 않습니다 |
 | `createUpdateBuilder()` | `affected: 0`, 아무것도 쓰지 않습니다 |
 | 테넌트 컬럼 자체를 쓰는 모든 연산 | `TENANT_MISMATCH`: 자기 행을 다른 테넌트에 넘기는 것도 막습니다. `save()`와 `updateMany()`는 *현재* 테넌트 값이면 통과시키고 `SET` 목록에서 뺍니다. 반면 `createUpdateBuilder().set()`과 `createInsertBuilder().doUpdate()`는 SQL 문이 실행될 때 값이 이미 렌더링되어 있으므로 컬럼 자체를 거부합니다. 이 가드는 테넌트 컨텍스트가 활성인 동안 적용됩니다. 의도적으로 행을 옮기려면 `MetadataContext.runUnscoped()`나 `MetadataContext.run("public", ...)`을 쓰세요 |
-| 테넌트 컬럼이 외래 키에 들어 있는 관계에 테넌트 B의 행을 지정한 쓰기 | `TENANT_MISMATCH`를 던집니다. 외래 키가 테넌트 컬럼 하나뿐인 `tenant` 관계와 `(tenant_id, user_id)` 같은 복합 외래 키를 쓰는 관계에 모두 적용됩니다. 관계에 `null`을 지정하면 외래 키의 나머지 컬럼만 NULL로 바꾸고 테넌트 컬럼의 값은 유지합니다. 테넌트 컬럼이 행의 기본 키에 포함되면 `INVALID_QUERY`를 던집니다 |
+| 테넌트 컬럼이 외래 키에 들어 있는 관계에 테넌트 B의 행을 지정한 쓰기 | `TENANT_MISMATCH`를 던집니다. 외래 키가 테넌트 컬럼 하나뿐인 `tenant` 관계와 `(tenant_id, user_id)` 같은 복합 외래 키를 쓰는 관계에 모두 적용됩니다. 복합 외래 키를 쓰는 관계에서 테넌트 컬럼이 행의 기본 키에도 포함되면 에러 코드가 `INVALID_QUERY`일 수 있습니다. 관계에 `null`을 지정하면 외래 키의 나머지 컬럼만 NULL로 바꾸고 테넌트 컬럼의 값은 유지합니다 |
 | `clear()` | 테넌트 A의 행만 삭제합니다. 테넌트 B의 행은 남습니다 |
 | `@ManyToMany` 조인 테이블의 `attachRelation()` / `detachRelation()` | `attachRelation()`은 `EntityNotFoundError`를 던지고 `detachRelation()`은 `affected: 0`을 반환합니다. 조인 테이블에는 테넌트 컬럼이 없습니다. 그래서 쓰기 전에 두 id를 각자의 테이블에서 테넌트 조건으로 조회합니다. 두 행이 모두 테넌트 A의 것이거나 한쪽이 `@NonTenantEntity()`일 때만 연결을 추가하거나 제거합니다. 쓰기 버퍼가 `flush()`에서 `@ManyToMany` 컬렉션의 변경을 조인 테이블에 반영할 때도 두 id를 같은 방식으로 먼저 조회합니다 |
 | `em.query()` raw SQL | 범위 없음: 호출 지점마다 한 번 경고합니다 |

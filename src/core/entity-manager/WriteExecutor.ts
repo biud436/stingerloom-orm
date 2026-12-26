@@ -5032,7 +5032,10 @@ export class WriteExecutor {
         // foreign value under the column's own names; a relation's key
         // property can name the column too.
         if (tenantColumnName && dbCol === tenantColumnName) {
-          this.ctx.assertSameTenant(entity, key, value);
+          const rel = this.resolver
+            .resolveForeignKeyRelations(entity)
+            .find(({ propertyKey }) => propertyKey === key);
+          this.ctx.assertSameTenant(entity, key, rel ? this.resolveFkValue(rel, dataFields) : value);
           continue;
         }
         const bound = this.criteriaSetValue(

@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import sql, { Sql, isSqlFragment, raw } from "../../utils/sqlTag";
+import sql, { Sql, raw } from "../../utils/sqlTag";
 import { ClazzType } from "../../utils";
 import { MetadataContext } from "../../metadata/MetadataContext";
 import { Conditions } from "../Conditions";
@@ -403,15 +403,21 @@ export class TenantScopeManager {
     if (tenant === "public") return;
 
     const { property: propKey, column: colName } = this.tenantField(entity);
-    const supplied =
-      (item as any)[propKey] !== undefined
-        ? (item as any)[propKey]
-        : (item as any)[colName];
+    const suppliedUnder = (item as any)[propKey] !== undefined ? propKey : colName;
+    const supplied = (item as any)[suppliedUnder];
+    if (supplied === undefined || supplied === null) return;
 
     // The property can be the relation that holds the column. Its key is
     // checked where it is written (see assertSameTenant).
-    if (typeof supplied === "object" && !isSqlFragment(supplied)) return;
-    if (supplied !== undefined && String(supplied) !== tenant) {
+    if (
+      this.ctx
+        .getResolver()
+        .resolveForeignKeyRelations(entity)
+        .some((rel) => rel.propertyKey === suppliedUnder)
+    ) {
+      return;
+    }
+    if (String(supplied) !== tenant) {
       const shown =
         typeof supplied === "string" || typeof supplied === "number"
           ? `'${supplied}'`

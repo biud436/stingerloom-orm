@@ -241,7 +241,21 @@ describe("[Integration] SQLite: a relation that holds the tenant column", () => 
     await expect(as("a", () => em.save(SelfDoc, { id: 1, tenant: { id: "b" } } as any)) as Promise<unknown>).rejects.toMatchObject({
       code: OrmErrorCode.TENANT_MISMATCH,
     });
-    expect(await stored("trk_self_docs")).toMatchObject([{ title: "y", tenant_id: "a" }]);
+    const update = (tenant: string) =>
+      as("a", () => em.updateMany(SelfDoc, { title: "z", tenant: { id: tenant } } as any, { where: { id: 1 } } as any)) as Promise<any>;
+    await expect(update("b")).rejects.toMatchObject({ code: OrmErrorCode.TENANT_MISMATCH });
+    expect(await update("a")).toMatchObject({ affected: 1 });
+    expect(await stored("trk_self_docs")).toMatchObject([{ title: "z", tenant_id: "a" }]);
+  });
+
+  it("refuses a value that is no tenant on an update", async () => {
+    await as("a", () => em.save(Doc, { title: "x" } as any));
+    for (const tenantId of [["b"], {}]) {
+      await expect(as("a", () => em.save(Doc, { id: 1, title: "y", tenantId } as any)) as Promise<unknown>).rejects.toMatchObject({
+        code: OrmErrorCode.TENANT_MISMATCH,
+      });
+    }
+    expect(await stored("trk_docs")).toMatchObject([{ title: "x", tenant_id: "a" }]);
   });
 
   it("a write buffer clears a relation on the tenant column as save() does", async () => {
