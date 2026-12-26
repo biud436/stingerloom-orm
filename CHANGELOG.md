@@ -18,9 +18,9 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
   - With `TABLE_PER_CLASS`, a foreign key or join table that references the root refuses a `Dog`, which is in a table of its own.
   - Rows stored earlier keep the class they were stored as, and reads return them as that class. Saving a `Dog` with the key of such a row does not turn it into a `Dog`: `SINGLE_TABLE` and `JOINED` throw, and `TABLE_PER_CLASS` looks for the key in the table of `Dog`. Correct these rows in the database first.
 
-- **A transaction that goes on after the database has given it up fails with `ORM_TRANSACTION_ROLLED_BACK`.** When a callback caught the error of a failed statement on PostgreSQL, COMMIT ended in a rollback and `em.transaction()` still resolved. After a caught deadlock on MySQL and MariaDB, each later statement was committed on its own. COMMIT now fails, and on MySQL and MariaDB so does every statement after the deadlock. The same goes for `@Transactional` methods. `cause` is the caught error. When it is a deadlock, `retryOnDeadlock` runs the transaction again.
+- **A transaction that goes on after the database has given it up fails with `ORM_TRANSACTION_ROLLED_BACK`.** When a callback caught the error of a failed statement on PostgreSQL, COMMIT ended in a rollback and `em.transaction()` still resolved. After a caught deadlock on MySQL and MariaDB, each later statement was committed on its own. COMMIT now fails, and on MySQL and MariaDB so does every statement after the deadlock. The same goes for `@Transactional` methods. `cause` is the error of the statement that failed. When it is a deadlock, `retryOnDeadlock` runs the transaction again.
   - To catch an error and keep the transaction, run the statement with `propagation: "NESTED"`.
-  - On MariaDB with `innodb_snapshot_isolation`, a write to a row that changed since the snapshot (`errno 1020`) ends the transaction like a deadlock.
+  - A full lock table (`errno 1206`) ends the transaction like a deadlock. So does, on MariaDB with `innodb_snapshot_isolation`, a write to a row that changed since the snapshot (`errno 1020`).
 
 ### Added
 
@@ -147,6 +147,7 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
   - `getReference()` and `refresh()` took a subclass row with the key when the root had none. A reference to a key that only a subclass row has is now refused like one to a missing row.
 - **A write buffer that deletes or bulk-updates through the root of an `@Inheritance` hierarchy keeps its subclass objects in step.** After `buffer.delete(Animal, { id: 1 })`, a loaded `Dog` stayed in the identity map and `findOne()` still returned it. After `buffer.updateMany(Animal, …)` it kept its old values. This applied to all three strategies.
 - **`save()` refuses a `JOINED` child whose key belongs to a row of another class.** It updated the root table, left the columns of the child out and returned `null`.
+- **A transaction that fails while another part of its callback still writes stores none of it.** With `Promise.all([a, b])` in a callback, `a` failing ended the transaction while `b` went on. On PostgreSQL, MySQL and MariaDB, a statement that `b` issued while the ROLLBACK was on its way ran after it and was committed on its own. Such a statement now fails with `ORM_NOT_CONNECTED`, and so does one issued while the COMMIT is on its way.
 - **Statements issued together with one that deadlocks are not committed on MySQL and MariaDB.** With `Promise.all([a, b])` in a transaction, `b` was already on its way when `a` failed. It ran after the server had rolled the transaction back, was committed on its own, and stayed after the ROLLBACK. The statements of a transaction are now sent one at a time, as the server runs them.
 
 ### Internal

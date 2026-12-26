@@ -1260,7 +1260,7 @@ try {
 
 `ORM_TRANSACTION_OUTCOME_UNKNOWN` means the connection was lost after COMMIT was sent and before its reply arrived. The server may have committed the transaction or may not, and the client has no way to tell, so running the transaction again could apply its changes twice. Check whether its changes are in the database first, or make it safe to repeat (an upsert, a unique key the second run would hit). The driver error is `cause`. A COMMIT the driver never sent, because the connection was already gone, did not commit: it fails with `ORM_CONNECTION_LOST`, like a transaction that lost its connection earlier.
 
-`ORM_TRANSACTION_ROLLED_BACK` means that your code caught an error inside the transaction after which the database could not commit it. Nothing it wrote is stored, so it can run again. `cause` is the error that was caught ([Errors Caught Inside a Transaction](./transactions.md#errors-caught-inside-a-transaction)).
+`ORM_TRANSACTION_ROLLED_BACK` means that your code caught an error inside the transaction after which the database could not commit it. Nothing it wrote is stored, so it can run again. `cause` is the error of the statement that failed ([Errors Caught Inside a Transaction](./transactions.md#errors-caught-inside-a-transaction)).
 
 ### Constraint violations
 

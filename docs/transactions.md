@@ -561,10 +561,10 @@ await em.transaction(async (txEm) => {
 
 | Database | Errors that end the transaction | Where `ORM_TRANSACTION_ROLLED_BACK` comes |
 |----------|---------------------------------|-------------------------------------------|
-| PostgreSQL | Every statement the server refuses | At COMMIT. A statement before it fails with the driver's error `25P02` |
-| MySQL, MariaDB | A deadlock. On MariaDB with `innodb_snapshot_isolation`, also a write to a row that changed since the snapshot (`errno 1020`) | At the next statement, or at COMMIT |
+| PostgreSQL | Any error the server answers a statement with | At COMMIT. Statements in between fail with the driver's error `25P02` |
+| MySQL, MariaDB | A deadlock or a full lock table (`errno 1206`). On MariaDB with `innodb_snapshot_isolation`, also a write to a row that changed since the snapshot (`errno 1020`) | At the next statement, or at COMMIT |
 
-Nothing is stored, so the transaction can run again. `cause` is the error you caught. When it is a deadlock, `retryOnDeadlock` runs the transaction again.
+Nothing is stored, so the transaction can run again. `cause` is the error of the statement that failed. When it is a deadlock, `retryOnDeadlock` runs the transaction again.
 
 To catch an error and keep the transaction, run the statement that may fail as a `NESTED` transaction. Its savepoint undoes that statement alone:
 

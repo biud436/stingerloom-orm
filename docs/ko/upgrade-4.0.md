@@ -139,14 +139,14 @@ if ((e.cause as { code?: string })?.code === "23505") { /* 중복 */ }
 
 ### 트랜잭션 안에서 잡은 에러
 
-콜백이 에러를 잡으면 데이터베이스가 이미 포기한 트랜잭션도 성공한 것처럼 끝났습니다. 이제는 `ORM_TRANSACTION_ROLLED_BACK`으로 실패합니다.
+3.x에서는 콜백이 에러를 잡으면 커밋할 수 없게 된 트랜잭션도 성공한 것처럼 끝났습니다. 이제 이런 트랜잭션은 `ORM_TRANSACTION_ROLLED_BACK`으로 실패합니다.
 
 | 콜백이 잡은 에러 | 3.x | 4.0 |
 | --- | --- | --- |
-| PostgreSQL에서 문장이 실패한 모든 에러 | `em.transaction()`은 성공했지만 저장된 내용이 없음 | COMMIT이 실패합니다 |
-| MySQL과 MariaDB의 데드락 | 그 뒤의 문장이 하나씩 따로 커밋됨 | 다음 문장이나 COMMIT이 실패합니다 |
+| PostgreSQL에서 SQL 문 실행 중에 발생한 모든 에러 | `em.transaction()`은 성공했지만 저장된 내용이 없었습니다 | COMMIT이 실패합니다 |
+| MySQL과 MariaDB의 데드락 | 그 뒤의 SQL 문이 하나씩 따로 커밋됐습니다 | 다음 SQL 문이나 COMMIT이 실패합니다 |
 
-`em.transaction()`이나 `@Transactional` 메서드 안에서 문장을 `try`/`catch`로 감싼 코드를 찾아보세요. 트랜잭션을 계속하려면 그 문장을 `NESTED` 전파로 실행합니다([트랜잭션 안에서 잡은 에러](./transactions.md#트랜잭션-안에서-잡은-에러)).
+`em.transaction()`이나 `@Transactional` 메서드 안에서 SQL 문을 실행하는 호출을 `try`/`catch`로 감싼 코드를 찾아보세요. 에러를 잡은 뒤에도 트랜잭션을 계속하려면 그 호출을 `NESTED` 트랜잭션으로 실행하세요([트랜잭션 안에서 잡은 에러](./transactions.md#트랜잭션-안에서-잡은-에러)).
 
 ## 첫 synchronize가 적용하는 스키마 변경
 
