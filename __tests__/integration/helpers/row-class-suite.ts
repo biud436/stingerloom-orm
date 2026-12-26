@@ -32,16 +32,24 @@ const OWNER = "rwc_owner";
 const ANIMAL = "rwc_animal";
 const DOG = "rwc_dog";
 const CAT = "rwc_cat";
+const GUIDE = "rwc_guide";
+const TOY = "rwc_toy";
+const TAG = "rwc_tag";
 const LINK = "rwc_link";
 const MATE = "rwc_mate";
 /** Referencing tables first. */
-const TABLES = [LINK, MATE, OWNER, DOG, CAT, ANIMAL];
+const TABLES = [LINK, MATE, TOY, OWNER, GUIDE, DOG, CAT, ANIMAL, TAG];
 
 interface Fixture {
   Owner: any;
   Animal: any;
   Dog: any;
   Cat: any;
+  /** With `deep`. */
+  GuideDog?: any;
+  /** With `owning`. */
+  Tag?: any;
+  Toy?: any;
 }
 
 interface Shape {
@@ -49,12 +57,18 @@ interface Shape {
   constrained?: boolean;
   /** Whether Animal has a `@Version` and links to other animals. */
   linked?: boolean;
+  /** Whether the pets of an Owner are deleted with it. */
+  removes?: boolean;
+  /** Whether Dog has a subclass, GuideDog. */
+  deep?: boolean;
+  /** Whether an Animal is deleted with its Tag and its Toys, which name it by `code`. */
+  owning?: boolean;
   generatedKeys?: boolean;
   /** Whether Dog declares the join column of `owner` as a column of its own. */
   declaresKey?: boolean;
 }
 
-function define(strategy: Strategy, { generatedKeys, declaresKey, constrained, linked }: Shape): Fixture {
+function define(strategy: Strategy, { generatedKeys, declaresKey, constrained, linked, removes, deep, owning }: Shape): Fixture {
   const cascade: any = ["insert", "update"];
   // A foreign key to the root of TABLE_PER_CLASS cannot hold a subclass row.
   const createForeignKeyConstraints = false;
@@ -70,6 +84,14 @@ function define(strategy: Strategy, { generatedKeys, declaresKey, constrained, l
         joinTable: { name: MATE, joinColumn: "animal_id", inverseJoinColumn: "mate_id" },
       })
     : none;
+  const tag: PropertyDecorator = owning
+    ? (target, property) => {
+        RelationColumn({ name: "tag_id" })(target, property);
+        OneToOne(() => Tag, { cascade: ["delete"] })(target, property);
+      }
+    : none;
+  const code: PropertyDecorator = owning ? Column({ type: "int", nullable: true }) : none;
+  const toys: PropertyDecorator = owning ? OneToMany(() => Toy, { mappedBy: "animal", cascade: ["delete"] }) : none;
   const table = (name: string) => (strategy === "SINGLE_TABLE" ? undefined : { name });
 
   @Entity({ name: OWNER })
@@ -77,7 +99,7 @@ function define(strategy: Strategy, { generatedKeys, declaresKey, constrained, l
     @PrimaryColumn({ type: "int" })
     id!: number;
 
-    @OneToMany(() => Animal, { mappedBy: "owner", cascade })
+    @OneToMany(() => Animal, { mappedBy: "owner", cascade: removes ? [...cascade, "delete"] : cascade })
     pets!: any[];
 
     @ManyToOne(() => Animal, (a: any) => a.id, { cascade, createForeignKeyConstraints: !!constrained })
@@ -121,6 +143,15 @@ function define(strategy: Strategy, { generatedKeys, declaresKey, constrained, l
 
     @mates
     mates!: any[];
+
+    @tag
+    tag!: any;
+
+    @code
+    code!: number;
+
+    @toys
+    toys!: any[];
   }
 
   @Entity(table(DOG) as any)
@@ -151,7 +182,31 @@ function define(strategy: Strategy, { generatedKeys, declaresKey, constrained, l
     }
   }
 
-  return { Owner, Animal, Dog, Cat };
+  let GuideDog: any;
+  if (deep) {
+    @Entity(table(GUIDE) as any)
+    @DiscriminatorValue("guide")
+    class Guide extends Dog {
+      @Column({ type: "int", nullable: true })
+      routes!: number;
+    }
+    GuideDog = Guide;
+  }
+
+  class TagRow {}
+  class ToyRow {}
+  const Tag: any = TagRow;
+  const Toy: any = ToyRow;
+  if (owning) {
+    PrimaryColumn({ type: "int" })(Tag.prototype, "id");
+    Entity({ name: TAG })(Tag);
+    PrimaryColumn({ type: "int" })(Toy.prototype, "id");
+    RelationColumn({ name: "animal_code", referencedColumn: "code" })(Toy.prototype, "animal");
+    ManyToOne(() => Animal, (a: any) => a.toys, { createForeignKeyConstraints })(Toy.prototype, "animal");
+    Entity({ name: TOY })(Toy);
+  }
+
+  return { Owner, Animal, Dog, Cat, ...(deep ? { GuideDog } : {}), ...(owning ? { Tag, Toy } : {}) };
 }
 
 /** The class and the columns of a row that say what it was written as. */
@@ -200,7 +255,7 @@ export function defineRowClassSuite(
     const connect = async (shape?: Shape) => {
       if (!shape && reusable) {
         for (const table of TABLES) {
-          const absent = table === MATE || (strategy === "SINGLE_TABLE" && (table === DOG || table === CAT));
+          const absent = [MATE, GUIDE, TOY, TAG].includes(table) || (strategy === "SINGLE_TABLE" && (table === DOG || table === CAT));
           if (!absent) await em.query(`DELETE FROM ${table}`);
         }
         return;
@@ -211,7 +266,7 @@ export function defineRowClassSuite(
       await disconnect();
       await boot(true, () => {
         fixture = define(strategy, shape ?? {});
-        return [fixture.Owner, fixture.Animal, fixture.Dog, fixture.Cat];
+        return Object.values(fixture);
       });
       em.extend(bufferPlugin());
       reusable = !shape;
@@ -551,6 +606,204 @@ export function defineRowClassSuite(
         to.pets.push(make(kind === "entity" ? fixture.Dog : Puppy, { id: 1, name: "rex", barks: 3 }));
         await buffer.flush();
         expect(await stored()).toEqual([REX]);
+      });
+
+      describe("with a row of the root and one of a subclass", () => {
+        // TABLE_PER_CLASS keeps the keys of each class apart, so both can be 1.
+        const ownKey = strategy === "TABLE_PER_CLASS" ? 1 : 7;
+        const BOB = { as: "Animal", id: ownKey, name: "bob" };
+        const bob = (values: object = {}) => make(fixture.Animal, { id: ownKey, name: "bob", ...values });
+        /** Both rows as pets of one Owner, loaded by a buffer. */
+        const loaded = async (options?: object) => {
+          await em.save(fixture.Owner, { id: 1, pets: [bob(), rex()] });
+          const buffer = em.buffer(options);
+          const owner = await buffer.findOne(fixture.Owner, { where: { id: 1 }, relations: ["pets"] });
+          const dog = owner.pets.find((pet: any) => pet instanceof fixture.Dog);
+          const animal = owner.pets.find((pet: any) => pet !== dog);
+          return { buffer, owner, dog, animal };
+        };
+
+        it("deletes an orphan of the root class only", async () => {
+          await connect();
+          const { buffer, owner, dog } = await loaded({ orphanRemoval: true });
+          owner.pets = [dog];
+          await buffer.flush();
+          expect(await stored()).toEqual([REX]);
+          expect(await buffer.findOne(fixture.Dog, { where: { id: 1 } })).toBe(dog);
+        });
+
+        it("removes the row of the instance given to remove()", async () => {
+          await connect();
+          const { buffer, animal } = await loaded();
+          buffer.remove(animal);
+          await buffer.flush();
+          expect(await stored()).toEqual([REX]);
+        });
+
+        it("inserts a new row of the root whose key a subclass row has", async () => {
+          await connect();
+          await em.save(fixture.Animal, rex());
+          const buffer = em.buffer();
+          buffer.persist(bob());
+          expect(await buffer.flush()).toMatchObject({ inserts: 1, updates: 0 });
+          expect((await stored()).map((row: any) => row.as).sort()).toEqual(["Animal", "Dog"]);
+        });
+
+        it.each(["pets", "friends"])("inserts a new row of the root held by %s", async (relation) => {
+          await connect();
+          await em.save(fixture.Animal, rex());
+          const buffer = em.buffer();
+          buffer.persist(make(fixture.Owner, { id: 1, [relation]: [bob()] }));
+          // Both rows, and the link of `friends`.
+          expect(await buffer.flush()).toMatchObject({ inserts: relation === "friends" ? 3 : 2, updates: 0 });
+          expect((await stored()).map((row: any) => row.as).sort()).toEqual(["Animal", "Dog"]);
+        });
+
+        it("does not take a subclass row for the one a reference names", async () => {
+          await connect();
+          await em.save(fixture.Animal, rex());
+          const buffer = em.buffer();
+          buffer.getReference(fixture.Animal, ownKey).name = "max";
+          await expect(buffer.flush()).rejects.toThrow(/does not exist/);
+          expect(await stored()).toEqual([REX]);
+        });
+
+        it("does not refresh an object of the root from a subclass row", async () => {
+          await connect();
+          const { buffer, animal } = await loaded();
+          await em.query(`DELETE FROM ${ANIMAL} WHERE id = ${ownKey}`);
+          await expect(buffer.refresh(animal)).rejects.toThrow(/found no row/);
+          expect(animal.name).toBe("bob");
+        });
+
+        it("forgets the rows a delete through the root removed", async () => {
+          await connect();
+          const { buffer, dog } = await loaded();
+          buffer.delete(fixture.Animal, { id: 1 });
+          await buffer.flush();
+          expect(await buffer.findOne(fixture.Dog, { where: { id: 1 } })).toBeNull();
+          expect(buffer.tracked()).not.toContain(dog);
+        });
+
+        it("forgets the subclass rows deleted with their parent", async () => {
+          await connect({ removes: true });
+          await em.save(fixture.Owner, { id: 1, pets: [rex()] });
+          await em.save(fixture.Owner, { id: 2, pets: [bob()] });
+          for (const remove of [true, false]) {
+            const buffer = em.buffer({ cascade: { persist: true, remove } });
+            const dog = await buffer.findOne(fixture.Dog, { where: { id: 1 } });
+            const animal = (await buffer.find(fixture.Animal, { where: { name: "bob" } }))[0];
+            buffer.delete(fixture.Owner, { id: 1 });
+            await buffer.flush();
+            expect(await buffer.findOne(fixture.Dog, { where: { id: 1 } })).toBeNull();
+            expect(await buffer.findOne(fixture.Animal, { where: { id: ownKey, name: "bob" } })).toBe(animal);
+            await em.save(fixture.Owner, { id: 1, pets: [make(fixture.Dog, { ...dog })] });
+          }
+        });
+
+        it("carries a criteria update through the root to the loaded subclass rows", async () => {
+          await connect({ linked: true });
+          const { buffer, dog, animal } = await loaded();
+          buffer.updateMany(fixture.Animal, { where: { name: "rex" }, set: { name: "max" } });
+          await buffer.flush();
+          expect([dog.name, animal.name]).toEqual(["max", "bob"]);
+          dog.barks = 5;
+          await buffer.flush();
+          expect(seen(await em.findOne(fixture.Dog, { where: { id: 1 } }))).toEqual({ ...REX, name: "max", barks: 5 });
+        });
+
+        itSharedKeys("forgets the subclass object of a row removed as an object of the root", async () => {
+          await connect();
+          const { buffer, dog } = await loaded();
+          buffer.remove(make(fixture.Animal, { id: 1 }));
+          await buffer.flush();
+          expect(buffer.tracked()).not.toContain(dog);
+          expect(await stored()).toEqual([BOB]);
+        });
+
+        itOwnKeys.each(["remove()", "orphanRemoval"])("removes what the row of the root owns, not what the subclass row does (%s)", async (removal) => {
+          await connect({ owning: true });
+          for (const id of [1, 2]) await em.save(fixture.Tag, { id });
+          await em.save(fixture.Owner, { id: 1 });
+          await em.save(fixture.Animal, { id: 1, name: "bob", tag: { id: 1 }, code: 10, owner: { id: 1 } });
+          await em.save(fixture.Dog, { id: 1, name: "rex", barks: 3, tag: { id: 2 }, code: 20, owner: { id: 1 } });
+          await em.save(fixture.Toy, { id: 1, animal: { code: 10 } });
+          await em.save(fixture.Toy, { id: 2, animal: { code: 20 } });
+          const buffer = em.buffer({ orphanRemoval: true });
+          const owner = await buffer.findOne(fixture.Owner, { where: { id: 1 }, relations: ["pets"] });
+          const animal = owner.pets.find((pet: any) => !(pet instanceof fixture.Dog));
+          if (removal === "remove()") buffer.remove(animal);
+          else owner.pets = owner.pets.filter((pet: any) => pet !== animal);
+          await buffer.flush();
+          const ids = async (Class: any) => (await em.find(Class)).map((row: any) => Number(row.id));
+          expect({ tags: await ids(fixture.Tag), toys: await ids(fixture.Toy) }).toEqual({ tags: [2], toys: [2] });
+          expect(await stored()).toEqual([REX]);
+        });
+
+        it("leaves the objects below a class in the middle of the hierarchy to their own rows", async () => {
+          await connect({ deep: true });
+          await em.save(fixture.Animal, make(fixture.GuideDog, { id: 1, name: "rex", barks: 3, routes: 2 }));
+          const buffer = em.buffer();
+          const guide = await buffer.findOne(fixture.GuideDog, { where: { id: 1 } });
+          // Writes on Dog cover the rows of Dog alone.
+          buffer.updateMany(fixture.Dog, { where: { name: "rex" }, set: { name: "max" } });
+          await buffer.flush();
+          expect(guide.name).toBe("rex");
+          buffer.delete(fixture.Dog, { id: 1 });
+          await buffer.flush();
+          expect(buffer.tracked()).toContain(guide);
+          guide.name = "bo";
+          await buffer.flush();
+          expect((await em.findOne(fixture.GuideDog, { where: { id: 1 } })).name).toBe("bo");
+        });
+
+        describe("by a key the subclass declares under another name", () => {
+          /** A Dog of Owner 1 and one of Owner 2, loaded by a buffer. */
+          const twoDogs = async (options?: object) => {
+            await connect({ declaresKey: true, removes: true });
+            await em.save(fixture.Owner, { id: 1, pets: [rex()] });
+            await em.save(fixture.Owner, { id: 2, pets: [rex({ id: 2, name: "bo" })] });
+            const buffer = em.buffer(options);
+            const [dog, other] = await buffer.find(fixture.Dog, { orderBy: { id: "ASC" } });
+            return { buffer, dog, other };
+          };
+          const keyOf = async (id: number) =>
+            Number((await em.findOne(fixture.Dog, { where: { id } })).ownerKey);
+
+          it("updates the objects of the rows that match", async () => {
+            const { buffer, dog, other } = await twoDogs();
+            await em.save(fixture.Owner, { id: 3 });
+            buffer.updateMany(fixture.Animal, { where: { ownerId: 1 }, set: { ownerId: 3 } });
+            await buffer.flush();
+            expect([dog, other].map((row) => Number(row.ownerKey))).toEqual([3, 2]);
+            expect(dog).not.toHaveProperty("ownerId", 3);
+            // Neither object writes an old key back.
+            dog.barks = other.barks = 4;
+            expect(await buffer.flush()).toMatchObject({ updates: 2 });
+            expect([await keyOf(1), await keyOf(2)]).toEqual([3, 2]);
+          });
+
+          it.each(["deleteMany()", "its parent"])("forgets the objects of the rows deleted by %s", async (kind) => {
+            const { buffer, dog, other } = await twoDogs();
+            if (kind === "its parent") buffer.delete(fixture.Owner, { id: 1 });
+            else buffer.deleteMany(fixture.Animal, { ownerId: 1 });
+            await buffer.flush();
+            expect(buffer.tracked()).not.toContain(dog);
+            expect(buffer.tracked()).toContain(other);
+            other.barks = 4;
+            await buffer.flush();
+            expect(await stored()).toEqual([{ as: "Dog", id: 2, name: "bo", barks: 4 }]);
+          });
+
+          it("keeps an edit that waits for markDirty()", async () => {
+            const { buffer, dog } = await twoDogs({ changeTracking: "DEFERRED_EXPLICIT" });
+            dog.barks = 4;
+            buffer.updateMany(fixture.Animal, { where: { ownerId: 1 }, set: { name: "max" } });
+            await buffer.flush();
+            await buffer.markDirty(dog).flush();
+            expect(seen(await em.findOne(fixture.Dog, { where: { id: 1 } }))).toEqual({ ...REX, name: "max", barks: 4 });
+          });
+        });
       });
     });
   });

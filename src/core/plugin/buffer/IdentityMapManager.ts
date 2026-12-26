@@ -16,6 +16,8 @@ import { OrmErrorCode } from "../../../errors/OrmErrorCode";
 import { MetadataContext } from "../../../metadata/MetadataContext";
 import { SchemaQualifiedStrategy, SearchPathStrategy } from "../../TenantQueryStrategy";
 import { InheritanceResolver } from "../../InheritanceResolver";
+import { isTpcPolymorphicRoot } from "../../TpcUnionSource";
+import { rowClassOf } from "../../rowClass";
 import {
   RelationMetadataResolver,
   isCompositeJoin,
@@ -792,7 +794,78 @@ export class IdentityMapManager {
       (pk) => instance[pk] !== undefined && instance[pk] !== null,
     );
     if (!complete) return false;
-    return txEm.exists(entityClass, this.buildPkWhere(instance, pkColumns) as any, true);
+    const where = this.buildPkWhere(instance, pkColumns) as any;
+    if (!isTpcPolymorphicRoot(this.inheritance, entityClass)) {
+      return txEm.exists(entityClass, where, true);
+    }
+    return !!(await this.ownRow(txEm, entityClass, { where, select: pkColumns, withDeleted: true } as any));
+  }
+
+  /**
+   * The row of `entityClass` itself that `option` finds. A read of a
+   * TABLE_PER_CLASS root spans the tables of its subclasses, where another
+   * row can have the same key.
+   */
+  async ownRow(
+    em: EntityManager,
+    entityClass: ClazzType<any>,
+    option: FindOption<any>,
+  ): Promise<EntityInstance | null> {
+    if (!isTpcPolymorphicRoot(this.inheritance, entityClass)) return em.findOne(entityClass, option);
+    return (await this.ownRows(em, entityClass, option))[0] ?? null;
+  }
+
+  /** The rows `option` finds that are of `entityClass` itself, see {@link ownRow}. */
+  async ownRows(
+    em: EntityManager,
+    entityClass: ClazzType<any>,
+    option: FindOption<any>,
+  ): Promise<EntityInstance[]> {
+    const rows = (await em.find(entityClass, option)) as EntityInstance[];
+    if (!isTpcPolymorphicRoot(this.inheritance, entityClass)) return rows;
+    return rows.filter((row) => rowClassOf(entityClass, row) === entityClass);
+  }
+
+  /**
+   * The class whose keys tell `row`, given for `entity`, from other rows: its
+   * own class in a TABLE_PER_CLASS hierarchy, where each class has keys of
+   * its own, else the root of its hierarchy.
+   */
+  keySpaceOf(entity: ClazzType<any>, row: EntityInstance): ClazzType<any> {
+    return this.resolveIdentityKeyClass(rowClassOf(entity, row));
+  }
+
+  /**
+   * Whether a write on `entity` by criteria can reach the row of `entry`: one
+   * of its own, or one of a subclass when `entity` is the root of its
+   * hierarchy. A class between the two is written alone. A write of `ownRow`,
+   * the row of one instance, leaves out the subclass rows of a
+   * TABLE_PER_CLASS root, which have keys of their own.
+   */
+  coveredBy(entity: ClazzType<any>, entry: TrackedEntry, ownRow = false): boolean {
+    if (entry.entity === entity) return true;
+    if (!this.inheritance.isRootEntity(entity) || rowClassOf(entity, entry.instance) === entity) return false;
+    return !ownRow || !isTpcPolymorphicRoot(this.inheritance, entity);
+  }
+
+  /**
+   * `named`, values stated by the properties of `entity`, by those instances
+   * of its subclass `rowClass` hold them under. The names differ when the
+   * subclass declares a join column as a property of its own.
+   */
+  asHeldBy(entity: ClazzType<any>, rowClass: ClazzType<any>, named: ColumnValueMap): ColumnValueMap {
+    if (rowClass === entity) return named;
+    const own = this.foreignKeyFields(rowClass);
+    const held = { ...named };
+    for (const { relation, column, property } of this.foreignKeyFields(entity)) {
+      if (!(property in named)) continue;
+      const name = own.find((f) => f.relation === relation && f.column === column)?.property;
+      if (!name || name === property) continue;
+      const convert = this.keyConversion(entity, property, rowClass, name);
+      delete held[property];
+      held[name] = convert ? convert(named[property]) : named[property];
+    }
+    return held;
   }
 
   /**

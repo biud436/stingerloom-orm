@@ -569,7 +569,7 @@ TPC does not guarantee primary-key uniqueness across subtypes, and the ORM does 
 
 - `findOne(Payment, { where: { id: 1 } })` returns the first matching subtype's row. When more than one subtype matches, the ORM logs a warning once per root entity and still returns the first row.
 - `count(Payment, { id: 1 })` counts one row per matching subtype.
-- `delete(Payment, { id: 1 })` and `deleteMany(Payment, [1])` remove the key from every concrete table that has it.
+- `delete(Payment, { id: 1 })` and `deleteMany(Payment, [1])` remove the key from every concrete table that has it. The write buffer's `remove(payment)` and `orphanRemoval` start from an object, so they delete from the table of its class only.
 
 Query the concrete subclass when the key alone must identify one row.
 

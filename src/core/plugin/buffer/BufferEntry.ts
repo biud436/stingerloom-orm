@@ -35,6 +35,11 @@ export interface DeleteEntry {
   criteria: Record<string, any>;
 }
 
+/** A queued DELETE, and whether it removes the row of one instance rather than every row its criteria match. */
+export interface QueuedDelete extends DeleteEntry {
+  ownRow?: boolean;
+}
+
 /**
  * An instance-based INSERT entry queued via persist().
  * Holds a reference to the original instance so that generated PK
