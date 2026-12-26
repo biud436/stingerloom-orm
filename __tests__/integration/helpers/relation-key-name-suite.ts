@@ -576,8 +576,13 @@ export function defineRelationKeyNameSuite(label: string, options: () => Record<
       expect(await read(2)).toMatchObject({ [key]: null });
 
       // A read through the root takes the subclass's column, which this row
-      // never had: saving what it gave leaves the key alone.
+      // never had: saving what it gave leaves the key alone, with the
+      // relation that was loaded from it too.
       await em.save(e.Pet, await em.findOne(e.Pet, { where: { id: 3 } }));
+      expect(await read(3)).toMatchObject({ [key]: 7 });
+      const page = await em.findWithCursor(e.Pet, { where: { id: 3 }, relations: ["club"], take: 1 });
+      expect(page.data).toMatchObject([{ id: 3, club: null }]);
+      await em.save(e.Pet, page.data[0]);
       expect(await read(3)).toMatchObject({ [key]: 7 });
     }, 60000);
 

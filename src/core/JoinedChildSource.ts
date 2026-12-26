@@ -84,9 +84,10 @@ export function joinedChildJoinColumns(
 /**
  * Whether `child`, a JOINED child, declares as a column of its own a join
  * column that `root` holds for a relation without declaring it. Both tables
- * then have the column. save() writes the declared property to the child's,
- * and a key stated as the relation to the root's as well. A read of the child
- * takes the root's value, and a read of the root the child's.
+ * then have the column. save() writes the declared property to the child's. A
+ * key stated as the relation goes to the root's, and to the child's too when
+ * the item has the declared property. A read of the child takes the root's
+ * value, and a read of the root the child's.
  */
 export function redeclaresRootJoinColumn(
   resolver: RelationMetadataResolver,

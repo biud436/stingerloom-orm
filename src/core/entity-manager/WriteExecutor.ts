@@ -2615,9 +2615,13 @@ export class WriteExecutor {
   /**
    * The join columns of a JOINED child that its root's table holds for a
    * relation while the child declares them as columns of its own, for the
-   * relations whose key the item states: as the relation, or under a name
-   * other than the declared property. Both tables have such a column. Reads
-   * of the child take the root's, so the key goes there too.
+   * relations whose key the item states other than under the declared
+   * property. Both tables have such a column. Reads of the child take the
+   * root's, so the key goes there too.
+   *
+   * A null counts only while the declared property holds a key. A read
+   * through the root takes both from the child's column, which can be NULL
+   * while the root's is not.
    */
   private relatedRootKeys<T>(op: SaveOperation<T>, root: ClazzType<any>): Set<string> {
     const { entity, metadata, itemFields } = op;
@@ -2628,7 +2632,10 @@ export class WriteExecutor {
       if (!redeclaresRootJoinColumn(this.resolver, entity, root, joinColumn)) continue;
       const declared = declaredKeyProperty(rel.propertyKey, joinColumn, metadata.columns);
       const stated = declared ? { ...itemFields, [declared]: undefined } : itemFields;
-      if (this.resolveFkValue(rel, stated) !== undefined) keys.add(joinColumn);
+      const key = this.resolveFkValue(rel, stated);
+      if (key === undefined) continue;
+      if (key === null && declared && (itemFields[declared] ?? null) === null) continue;
+      keys.add(joinColumn);
     }
     return keys;
   }
