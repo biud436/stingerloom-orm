@@ -558,6 +558,53 @@ try {
 
 ---
 
+## 트랜잭션 안에서 잡은 에러
+
+문장 하나가 실패했을 때 그 문장만이 아니라 트랜잭션 전체가 롤백되기도 합니다. 이런 에러를 콜백에서 잡고 계속 진행하면 콜백이 쓴 내용은 하나도 커밋되지 않습니다. 이때 트랜잭션은 `ORM_TRANSACTION_ROLLED_BACK`으로 실패합니다.
+
+```typescript
+await em.transaction(async (txEm) => {
+  await txEm.save(Order, order);
+  try {
+    await txEm.save(Coupon, { code: "WELCOME" }); // 이미 있는 코드입니다.
+  } catch {
+    // PostgreSQL에서는 이 시점부터 트랜잭션을 커밋할 수 없습니다.
+  }
+});
+// PostgreSQL: OrmError [ORM_TRANSACTION_ROLLED_BACK]. 주문은 저장되지 않습니다.
+// MySQL, MariaDB, SQLite: 주문이 저장됩니다.
+```
+
+| 데이터베이스 | 트랜잭션을 끝내는 에러 | `ORM_TRANSACTION_ROLLED_BACK`이 발생하는 시점 |
+|----------|-----------|-----------|
+| PostgreSQL | 서버가 거부한 모든 문장의 에러 | COMMIT할 때 발생합니다. 그 전에 실행한 문장은 드라이버 에러 `25P02`로 실패합니다. |
+| MySQL, MariaDB | 데드락입니다. MariaDB에서 `innodb_snapshot_isolation`을 켰으면 스냅샷 이후에 바뀐 행을 쓸 때 발생하는 에러(`errno 1020`)도 해당합니다. | 다음 문장을 실행하거나 COMMIT할 때 발생합니다. |
+
+저장된 내용이 없으므로 트랜잭션을 다시 실행해도 됩니다. 콜백에서 잡은 에러는 `cause`에 담깁니다. 그 에러가 데드락이면 `retryOnDeadlock`이 트랜잭션을 다시 실행합니다.
+
+에러를 잡고 트랜잭션을 계속하려면 실패할 수 있는 문장을 `NESTED` 트랜잭션으로 실행하세요. 그러면 세이브포인트로 그 문장만 롤백합니다.
+
+```typescript
+await em.transaction(async (txEm) => {
+  await txEm.save(Order, order);
+  try {
+    await txEm.transaction(
+      (nested) => nested.save(Coupon, { code: "WELCOME" }),
+      { propagation: "NESTED" },
+    );
+  } catch (error) {
+    if (!(error instanceof UniqueConstraintViolationError)) throw error;
+  }
+});
+// 모든 데이터베이스에서 주문이 저장됩니다.
+```
+
+다만 데드락은 콜백 밖으로 던져야 합니다. MySQL과 MariaDB에서는 데드락이 발생하면 세이브포인트도 사라지기 때문입니다.
+
+MySQL과 MariaDB에서 잠금 대기 시간을 초과하면 그 문장만 롤백됩니다. 하지만 서버에서 `innodb_rollback_on_timeout`을 켰으면 트랜잭션 전체가 롤백됩니다. ORM은 이 설정을 감지하지 않습니다. 그래서 이 에러도 콜백 밖으로 던져야 합니다.
+
+---
+
 ## 롤백 뒤의 객체
 
 `save()`는 데이터베이스가 만든 값을 넘겨받은 객체에 다시 써 넣습니다. 기본 키와 cascade가 관련 객체에 설정하는 외래 키가 여기에 해당합니다. `saveMany()`, `insertMany()`, `insertManyAndReturn()`은 각 항목에 `@CreateTimestamp`와 `@UpdateTimestamp` 값, `@Version` 초깃값도 써 넣습니다. 트랜잭션이 롤백되면 그 행은 사라집니다. 그래서 ORM은 객체에 써 넣었던 값도 함께 걷어 냅니다.

@@ -86,6 +86,8 @@ export interface TransactionOptions {
    * If true, automatically retry the transaction on deadlock. Only the call
    * that opens the transaction retries: a call inside an open one passes the
    * error to the outer call, whose writes the deadlock may have undone too.
+   * A deadlock that the callback caught counts as well (see
+   * `ORM_TRANSACTION_ROLLED_BACK`).
    */
   retryOnDeadlock?: boolean;
   /** Maximum number of retries on deadlock (default: 3). */

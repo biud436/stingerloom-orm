@@ -136,19 +136,60 @@ export function rollbackFailure(error: unknown, rollbackError: unknown): OrmErro
 }
 
 /**
+ * The error of a transaction that went on after the database had rolled it
+ * back, or had come to accept nothing but a rollback. `cause` is the error of
+ * the statement that failed, which the caller caught.
+ *
+ * @internal Package-internal — not a public API.
+ */
+export function transactionRolledBack(cause: unknown): OrmError {
+  const detail = cause instanceof Error ? `: ${cause.message}` : "";
+  return new OrmError(
+    OrmErrorCode.TRANSACTION_ROLLED_BACK,
+    `The database rolled the transaction back after a statement in it failed, and that error was caught${detail}`,
+    "Nothing the transaction wrote is stored, so it can run again. Let the error leave the transaction, " +
+      "or run the statement that may fail in a transaction with NESTED propagation and catch the error outside it " +
+      "(a savepoint does not survive a deadlock on MySQL and MariaDB)",
+    { cause: cause instanceof Error ? cause : undefined },
+  );
+}
+
+/**
+ * Whether `error` is {@link transactionRolledBack}.
+ *
+ * @internal Package-internal — not a public API.
+ */
+export function isTransactionRolledBack(error: unknown): error is OrmError {
+  return error instanceof OrmError && error.code === OrmErrorCode.TRANSACTION_ROLLED_BACK;
+}
+
+/**
+ * Whether a transaction that failed with `error` can run again under
+ * `retryOnDeadlock`: a deadlock, or one that the callback caught before it
+ * went on.
+ *
+ * @internal Package-internal — not a public API.
+ */
+export function endedInDeadlock(error: unknown): boolean {
+  return isDeadlockError(isTransactionRolledBack(error) ? error.cause : error);
+}
+
+/**
  * The error a step inside a savepoint fails with when its ROLLBACK TO
  * SAVEPOINT fails too.
  *
  * MySQL and MariaDB answer a deadlock by rolling back the whole transaction,
- * its savepoints with it, so the ROLLBACK TO after a deadlock always fails
- * ("SAVEPOINT ... does not exist"). The deadlock is what happened, and what
- * the `retryOnDeadlock` of the enclosing transaction has to see, so it is
- * returned as it is. Any other failure is reported like a failed ROLLBACK.
+ * its savepoints with it, so the session refuses the ROLLBACK TO after a
+ * deadlock. The step's writes are gone all the same, so its own error is
+ * returned as it is; the `retryOnDeadlock` of the enclosing transaction has
+ * to see a deadlock. Any other failure is reported like a failed ROLLBACK.
  *
  * @internal Package-internal — not a public API.
  */
 export function savepointRollbackFailure(error: unknown, rollbackError: unknown): unknown {
-  return isDeadlockError(error) ? error : rollbackFailure(error, rollbackError);
+  return isDeadlockError(error) || isTransactionRolledBack(rollbackError)
+    ? error
+    : rollbackFailure(error, rollbackError);
 }
 
 /**

@@ -542,6 +542,53 @@ try {
 
 ---
 
+## Errors Caught Inside a Transaction
+
+A statement that fails can end the whole transaction, not only itself. When your callback catches such an error and goes on, nothing it wrote can be committed, and the transaction fails with `ORM_TRANSACTION_ROLLED_BACK`:
+
+```typescript
+await em.transaction(async (txEm) => {
+  await txEm.save(Order, order);
+  try {
+    await txEm.save(Coupon, { code: "WELCOME" }); // the code is taken
+  } catch {
+    // PostgreSQL has given up the transaction at this point
+  }
+});
+// PostgreSQL: OrmError [ORM_TRANSACTION_ROLLED_BACK], and the order is not stored
+// MySQL, MariaDB, SQLite: the order is stored
+```
+
+| Database | Errors that end the transaction | Where `ORM_TRANSACTION_ROLLED_BACK` comes |
+|----------|---------------------------------|-------------------------------------------|
+| PostgreSQL | Every statement the server refuses | At COMMIT. A statement before it fails with the driver's error `25P02` |
+| MySQL, MariaDB | A deadlock. On MariaDB with `innodb_snapshot_isolation`, also a write to a row that changed since the snapshot (`errno 1020`) | At the next statement, or at COMMIT |
+
+Nothing is stored, so the transaction can run again. `cause` is the error you caught. When it is a deadlock, `retryOnDeadlock` runs the transaction again.
+
+To catch an error and keep the transaction, run the statement that may fail as a `NESTED` transaction. Its savepoint undoes that statement alone:
+
+```typescript
+await em.transaction(async (txEm) => {
+  await txEm.save(Order, order);
+  try {
+    await txEm.transaction(
+      (nested) => nested.save(Coupon, { code: "WELCOME" }),
+      { propagation: "NESTED" },
+    );
+  } catch (error) {
+    if (!(error instanceof UniqueConstraintViolationError)) throw error;
+  }
+});
+// The order is stored on every database
+```
+
+Let a deadlock leave the callback: on MySQL and MariaDB it removes the savepoints too.
+
+A lock wait timeout on MySQL and MariaDB undoes its statement alone, unless the server sets `innodb_rollback_on_timeout`. The ORM does not detect that setting, so let the error leave the callback there as well.
+
+---
+
 ## Objects After a Rollback
 
 `save()` writes what the database generated back onto the object you pass in: the primary key, and the foreign key a cascade sets on a related object. `saveMany()`, `insertMany()` and `insertManyAndReturn()` also stamp the `@CreateTimestamp` / `@UpdateTimestamp` values and the `@Version` seed onto each item. When the transaction rolls back, those rows are gone, so the ORM takes the values back off the objects too:

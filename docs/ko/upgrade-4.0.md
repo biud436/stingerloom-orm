@@ -137,6 +137,17 @@ if ((e.cause as { code?: string })?.code === "23505") { /* 중복 */ }
 
 두 코드 모두 `cause`에는 트랜잭션을 실패시킨 에러가 들어 있습니다. `@Transactional` 메서드도 ROLLBACK이 실패하면 같은 코드로 보고합니다. 예전에는 ROLLBACK의 에러를 대신 던졌습니다. 자세한 내용은 [에러](./api-reference.md#에러)와 [문제 해결](./troubleshooting.md#orm-transaction-outcome-unknown으로-실패한-트랜잭션)에 있습니다.
 
+### 트랜잭션 안에서 잡은 에러
+
+콜백이 에러를 잡으면 데이터베이스가 이미 포기한 트랜잭션도 성공한 것처럼 끝났습니다. 이제는 `ORM_TRANSACTION_ROLLED_BACK`으로 실패합니다.
+
+| 콜백이 잡은 에러 | 3.x | 4.0 |
+| --- | --- | --- |
+| PostgreSQL에서 문장이 실패한 모든 에러 | `em.transaction()`은 성공했지만 저장된 내용이 없음 | COMMIT이 실패합니다 |
+| MySQL과 MariaDB의 데드락 | 그 뒤의 문장이 하나씩 따로 커밋됨 | 다음 문장이나 COMMIT이 실패합니다 |
+
+`em.transaction()`이나 `@Transactional` 메서드 안에서 문장을 `try`/`catch`로 감싼 코드를 찾아보세요. 트랜잭션을 계속하려면 그 문장을 `NESTED` 전파로 실행합니다([트랜잭션 안에서 잡은 에러](./transactions.md#트랜잭션-안에서-잡은-에러)).
+
 ## 첫 synchronize가 적용하는 스키마 변경
 
 ### 부동소수점 컬럼이 된 `double`

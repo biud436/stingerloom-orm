@@ -36,6 +36,15 @@ export enum OrmErrorCode {
    * driver error is `cause`.
    */
   TRANSACTION_OUTCOME_UNKNOWN = "ORM_TRANSACTION_OUTCOME_UNKNOWN",
+  /**
+   * The database rolled the transaction back after a statement in it failed,
+   * and the transaction went on because that error was caught. Nothing it
+   * wrote is stored, so it can run again. `cause` is the caught error.
+   *
+   * PostgreSQL reports it at COMMIT. On MySQL and MariaDB every statement
+   * after a deadlock is refused with it, and so is COMMIT.
+   */
+  TRANSACTION_ROLLED_BACK = "ORM_TRANSACTION_ROLLED_BACK",
 
   // Locking
   ADVISORY_LOCK_FAILED = "ORM_ADVISORY_LOCK_FAILED",

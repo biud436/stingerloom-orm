@@ -9,6 +9,15 @@ import { MetadataContext } from "../../metadata/MetadataContext";
 import { validateSavepointName } from "../../utils/validateSavepointName";
 import type { DriverQueryOptions } from "../../types/DriverQueryOptions";
 import { pgQueryWithOptions } from "./pgQueryWithOptions";
+import { isTransactionRolledBack, transactionRolledBack } from "../rollbackFailure";
+import { isFailedTransactionError } from "../../core/entity-manager/internal-utils";
+
+/** Whether the server refused a statement with `error`, or the ORM error made from it: it has a SQLSTATE. */
+function isServerError(error: unknown): boolean {
+  const { code, cause } = (error ?? {}) as { code?: unknown; cause?: unknown };
+  if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return true;
+  return cause !== undefined && isServerError(cause);
+}
 
 export class PostgresDataSource implements IDataSource {
   private connection?: any;
@@ -28,6 +37,11 @@ export class PostgresDataSource implements IDataSource {
    * client, so a ROLLBACK after it has nothing left to do.
    */
   private commitAttempted = false;
+  /**
+   * The error that failed the open transaction, until a ROLLBACK TO brings
+   * it back: PostgreSQL then accepts no other statement.
+   */
+  private failure?: unknown;
 
   constructor(private readonly connector: IConnector) {}
 
@@ -60,6 +74,7 @@ export class PostgresDataSource implements IDataSource {
     }
 
     await this.connector.startTransaction(this.connection, level);
+    this.failure = undefined;
     // The connector pointed search_path at the tenant active at BEGIN.
     this.searchPath =
       this.connector instanceof PostgresConnector
@@ -95,6 +110,8 @@ export class PostgresDataSource implements IDataSource {
     this.commitAttempted = true;
     try {
       await this.connector.commit(this.connection);
+    } catch (error) {
+      throw isTransactionRolledBack(error) ? transactionRolledBack(this.failure) : error;
     } finally {
       // PostgresConnector.commit() always releases the client (destructively
       // on failure), so clear the reference even when the connector throws.
@@ -108,8 +125,8 @@ export class PostgresDataSource implements IDataSource {
       throw new PostgresConnectionError();
     }
 
-    return await this.inTenantSchema((client) =>
-      this.connector.query(sql as any, client),
+    return await this.watched(
+      this.inTenantSchema((client) => this.connector.query(sql as any, client)),
     );
   }
 
@@ -118,8 +135,8 @@ export class PostgresDataSource implements IDataSource {
       throw new PostgresConnectionError();
     }
 
-    return this.inTenantSchema((client) =>
-      pgQueryWithOptions(client, sql, options),
+    return this.watched(
+      this.inTenantSchema((client) => pgQueryWithOptions(client, sql, options)),
     );
   }
 
@@ -192,6 +209,22 @@ export class PostgresDataSource implements IDataSource {
       }
       return statement(client);
     });
+  }
+
+  /**
+   * Keeps the error of a statement the server refused in {@link failure}.
+   * The statements after it fail with `25P02` until one succeeds, which only
+   * a ROLLBACK TO can do.
+   */
+  private async watched<T>(statement: Promise<T>): Promise<T> {
+    try {
+      const result = await statement;
+      this.failure = undefined;
+      return result;
+    } catch (error) {
+      if (isServerError(error) && !isFailedTransactionError(error)) this.failure ??= error;
+      throw error;
+    }
   }
 
   /** Runs `work` after the statements already queued, if any. */
