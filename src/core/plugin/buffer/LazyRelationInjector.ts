@@ -7,7 +7,7 @@ import { MANY_TO_MANY_TOKEN } from "../../../decorators/ManyToMany";
 import { PluginContext } from "../PluginContext";
 import { IdentityMapManager, EntityInstance, type ForeignKeyField } from "./IdentityMapManager";
 import { joinTableOf, resolveFkColumn } from "./CollectionTracker";
-import { injectLazyProxy, suppressUnhandledRejection } from "../../LazyLoader";
+import { injectLazyProxy, markUnloaded, suppressUnhandledRejection } from "../../LazyLoader";
 import { relationKeyProperties } from "../../relationKeys";
 import type { ManyToOneMetadata } from "../../../decorators/ManyToOne";
 import type { OneToOneMetadata } from "../../../decorators/OneToOne";
@@ -492,6 +492,7 @@ export class LazyRelationInjector {
         });
       },
     });
+    markUnloaded(instance, propertyKey);
   }
 
   /**
@@ -584,5 +585,6 @@ export class LazyRelationInjector {
         });
       },
     });
+    markUnloaded(instance, propertyKey);
   }
 }

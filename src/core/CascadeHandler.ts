@@ -20,6 +20,7 @@ import { EntityMetadataNotFoundError } from "../errors/EntityMetadataNotFoundErr
 import { TransactionSessionManager } from "../dialects/TransactionSessionManager";
 import { runScopeExempt } from "./entity-manager/scope-exemption";
 import { rowClassOf } from "./rowClass";
+import { statedRelation } from "./LazyLoader";
 import { isJoinedChild, redeclaresRootJoinColumn } from "./JoinedChildSource";
 import { InheritanceResolver } from "./InheritanceResolver";
 import {
@@ -310,7 +311,7 @@ export class CascadeHandler {
     for (const { property, kind, readTarget, many } of relations) {
       for (const item of items) {
         if (!item || typeof item !== "object") continue;
-        const value = (item as Record<string, unknown>)[property];
+        const value = statedRelation(item, property);
         const rows = many ? (Array.isArray(value) ? value : []) : [value];
         if (rows.some((row) => this.isNewRow(row, readTarget))) {
           found.push({ property, kind });
@@ -561,7 +562,7 @@ export class CascadeHandler {
     const oneToManyMeta = this.resolver.resolveOneToManyMetadata(entity);
 
     for (const rel of oneToManyMeta) {
-      const children = (item as any)[rel.propertyKey];
+      const children: any = statedRelation(item, rel.propertyKey);
       if (!children || !Array.isArray(children) || children.length === 0)
         continue;
 
@@ -609,7 +610,7 @@ export class CascadeHandler {
         !hasCascade(rel.option?.cascade, "update")
       )
         continue;
-      const counterpart = (item as any)[rel.propertyKey];
+      const counterpart: any = statedRelation(item, rel.propertyKey);
       if (!counterpart || typeof counterpart !== "object") continue;
       if (CascadeHandler.isAncestor(counterpart)) continue;
 
@@ -653,7 +654,7 @@ export class CascadeHandler {
         !hasCascade(rel.cascade, "update")
       )
         continue;
-      const rows = (item as any)[rel.propertyKey];
+      const rows: any = statedRelation(item, rel.propertyKey);
       if (!Array.isArray(rows) || rows.length === 0) continue;
 
       const RelatedEntity = rel.getRelatedEntity() as ClazzType<any>;
@@ -725,7 +726,7 @@ export class CascadeHandler {
     const manyToOneRelations = this.resolver.resolveManyToOneMetadata(entity);
 
     for (const rel of manyToOneRelations) {
-      const relatedValue = (item as any)[rel.columnName];
+      const relatedValue: any = statedRelation(item, rel.columnName);
       if (!relatedValue || typeof relatedValue !== "object") continue;
       // The parent is being saved up the stack; it writes this row's key
       // through its own cascade.
@@ -787,7 +788,7 @@ export class CascadeHandler {
         !hasCascade(rel.option?.cascade, "update")
       )
         continue;
-      const target = (item as any)[rel.propertyKey];
+      const target: any = statedRelation(item, rel.propertyKey);
       if (!target || typeof target !== "object") continue;
       if (CascadeHandler.isSavedElsewhere(target)) continue;
 

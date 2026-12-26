@@ -128,6 +128,25 @@ export function isLazyProxy(obj: unknown): boolean {
   }
 }
 
+/** The getters of lazy relations that are not loaded, see {@link markUnloaded}. */
+const unloadedGetters = new WeakSet<() => unknown>();
+
+/** Records that the getter `property` of `entity` has now stands for a lazy relation that is not loaded. */
+export function markUnloaded(entity: object, property: string): void {
+  const getter = Object.getOwnPropertyDescriptor(entity, property)?.get;
+  if (getter) unloadedGetters.add(getter);
+}
+
+/**
+ * What `item` states for the relation `property`. A lazy relation that is not
+ * loaded states nothing: reading it would run its query, and a write would
+ * take the promise it returns for a related row.
+ */
+export function statedRelation(item: object, property: string): unknown {
+  const getter = Object.getOwnPropertyDescriptor(item, property)?.get;
+  return getter && unloadedGetters.has(getter) ? undefined : (item as Record<string, unknown>)[property];
+}
+
 /**
  * Inject a lazy proxy onto a specific property of an entity.
  *
@@ -197,4 +216,5 @@ export function injectLazyProxy<T extends object, R extends object>(
       });
     },
   });
+  markUnloaded(entity, propertyName);
 }
