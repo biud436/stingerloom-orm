@@ -380,6 +380,24 @@ export abstract class SelectQueryBuilderCore<T> {
     return `${this.em.wrap(tableAlias)}.${this.em.wrap(dbCol)}`;
   }
 
+  /**
+   * The GROUP BY keys. A JOINED child grouped by its whole key is grouped by
+   * the root's key too. The JOIN makes them equal, so the groups are the
+   * same, but PostgreSQL takes the key of each table to decide only that
+   * table's columns.
+   */
+  protected groupByKeys(): Sql[] {
+    const parent = this.tptParentInfo;
+    if (!parent || this.groupByCols.length === 0) return this.groupByCols;
+    const key = (emInternals(this.em).resolver?.resolveEntityMetadata(this.entity)?.columns ?? [])
+      .filter((column) => column.options?.primary)
+      .map((column) => column.name);
+    const grouped = new Set(this.groupByCols.map((column) => column.sql));
+    if (!key.every((name) => grouped.has(this.databaseColumn(this.alias, name)))) return this.groupByCols;
+    const parentKey = key.map((name) => sql`${raw(`${this.em.wrap(parent.alias)}.${this.em.wrap(name)}`)}`);
+    return [...this.groupByCols, ...parentKey];
+  }
+
   /** Qualify a column for a different alias, resolving property names via alias registry. */
   protected qualifiedCol(tableAlias: string, column: string): string {
     // The queried alias routes a column to the table of the hierarchy that

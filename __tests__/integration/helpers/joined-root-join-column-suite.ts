@@ -25,6 +25,7 @@ import {
   SchemaDiff,
   SchemaGenerator,
   bufferPlugin,
+  sql,
 } from "../../../src";
 import { createTestConnection } from "./test-connection";
 
@@ -311,6 +312,12 @@ export function defineJoinedRootJoinColumnSuite(label: string, options: () => Re
 
       const added = await query(e.Dog).addSelect("t.tricks", "x").where("name", "a").getRawMany();
       expect(added).toMatchObject([{ name: "a", x: 1 }]);
+
+      // Grouped by the key: PostgreSQL has to see that it decides the columns of both tables.
+      const counts = (built: any) => built.groupBy(["id"]).getRawMany();
+      const count = sql`COUNT(*)`;
+      expect(await counts(query(e.Dog).addSelect(count, "n"))).toMatchObject([{ name: "a", tricks: 1 }, { name: "b", tricks: 2 }]);
+      expect(await counts(query(e.Dog))).toMatchObject([{ name: "a" }, { name: "b" }]);
 
       // From the related row, with a condition on a column of either table.
       const names = async (built: any) => (await built.getMany()).map((owner: any) => owner.name);

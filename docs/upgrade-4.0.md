@@ -187,7 +187,7 @@ A row with a key in `animal` and NULL in `dog` is not in this list. Either `save
 
 Then drop `owner_id` from the table of `Dog`. `synchronize` leaves the column in place in every mode and does not log it. If the column is `NOT NULL` without a default, inserting a `Dog` fails until it is dropped. `migrate:generate` writes the `DROP COLUMN` commented out; uncomment it after you have copied the keys.
 
-If `Dog` also declares a relation of its own on `owner_id`, its table has a foreign key on the column. Drop that constraint first. The new version creates no foreign key on the table of `Dog` for such a relation, and no unique index for a `@OneToOne`.
+If `Dog` also declares a relation of its own on `owner_id`, its table has a foreign key on the column. MySQL and MariaDB refuse to drop the column until that constraint is dropped. SQLite cannot drop the constraint, so the table has to be recreated without it. The new version creates no foreign key on the table of `Dog` for such a relation, and no unique index for a `@OneToOne`.
 
 - `type`, `nullable` and `default` of `ownerId` no longer apply to the column. Set its type and whether it takes NULL in the `@RelationColumn` of `owner`.
 - An `@Index()` on `ownerId` is now created on the table of `Animal`.

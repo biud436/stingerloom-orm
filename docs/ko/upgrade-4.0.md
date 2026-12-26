@@ -206,7 +206,7 @@ WHERE animal.owner_id <> dog.owner_id;
 
 그다음 `Dog`의 테이블에서 `owner_id`를 삭제하세요. `synchronize`는 어떤 모드에서도 이 컬럼을 삭제하지 않고 로그도 남기지 않습니다. 이 컬럼이 `NOT NULL`이고 기본값도 없으면 컬럼을 삭제하기 전까지 새 `Dog`를 저장할 때 에러가 발생합니다. `migrate:generate`는 `DROP COLUMN`을 주석 처리해서 작성합니다. 외래 키 값을 복사한 뒤에 주석을 해제하세요.
 
-`Dog`가 `owner_id`에 자기 관계도 선언했다면 `Dog`의 테이블에 이 컬럼의 외래 키 제약 조건이 있습니다. 이때는 제약 조건을 먼저 삭제해야 합니다. 새 버전은 이런 관계의 외래 키를 `Dog`의 테이블에 생성하지 않습니다. `@OneToOne`의 고유 인덱스도 생성하지 않습니다.
+`Dog`에도 `owner_id`를 조인 컬럼으로 사용하는 관계를 선언했다면 `Dog`의 테이블에 이 컬럼의 외래 키 제약 조건이 있습니다. MySQL과 MariaDB에서는 이 제약 조건을 먼저 삭제해야 합니다. SQLite에서는 제약 조건만 삭제할 수 없으므로 테이블을 다시 생성해야 합니다. 새 버전은 이런 관계의 외래 키 제약 조건을 `Dog`의 테이블에 생성하지 않습니다. `@OneToOne`의 고유 인덱스도 생성하지 않습니다.
 
 - `ownerId`의 `type`, `nullable`, `default`는 더 이상 `owner_id` 컬럼에 적용되지 않습니다. 컬럼의 타입과 NULL 허용 여부는 `owner`의 `@RelationColumn`으로 지정합니다.
 - `ownerId`에 지정한 `@Index()`는 이제 `Animal`의 테이블에 생성됩니다.
