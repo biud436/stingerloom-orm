@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import sql, { Sql, raw } from "../../../utils/sqlTag";
+import sql, { Sql, isSqlFragment, raw } from "../../../utils/sqlTag";
 import { Conditions } from "../../Conditions";
 import { OrmError } from "../../../errors/OrmError";
 import { OrmErrorCode } from "../../../errors/OrmErrorCode";
@@ -19,7 +19,8 @@ import { OrmErrorCode } from "../../../errors/OrmErrorCode";
  */
 export class JoinOnBuilder {
   private conditions: Sql[] = [];
-  private readonly equalColumns = new Set<string>();
+  /** Each column an `=` compares with a value (`null`) or another table's column (its alias). */
+  private readonly equalTo = new Map<string, Array<string | null>>();
 
   constructor(
     private readonly columnResolver: (ref: string) => string,
@@ -35,8 +36,10 @@ export class JoinOnBuilder {
     const left = this.columnResolver(leftRef);
     const right = this.columnResolver(rightRef);
     this.conditions.push(Conditions.compareColumns(left, operator, right));
-    if (operator.trim() === "=" && leftRef.split(".")[0] !== rightRef.split(".")[0]) {
-      this.equalColumns.add(left).add(right);
+    const [leftAlias, rightAlias] = [leftRef, rightRef].map((ref) => (ref.includes(".") ? ref.split(".")[0] : ""));
+    if (operator.trim() === "=" && leftAlias !== rightAlias) {
+      this.addEqual(left, rightAlias);
+      this.addEqual(right, leftAlias);
     }
     return this;
   }
@@ -57,7 +60,8 @@ export class JoinOnBuilder {
     const col = this.columnResolver(ref);
     const op = operator.trim().toUpperCase();
     this.conditions.push(sql`${raw(col)} ${raw(op)} ${value}`);
-    if (op === "=") this.equalColumns.add(col);
+    // A fragment can match several values, as `= ANY(...)` does.
+    if (op === "=" && !isSqlFragment(value)) this.addEqual(col, null);
     return this;
   }
 
@@ -151,11 +155,23 @@ export class JoinOnBuilder {
 
   /**
    * @internal Whether every one of `columns`, as the resolver writes them,
-   * has to equal a value or a column of another table. The conditions are all
-   * joined by AND, so a key fixed this way matches one row at most.
+   * has to equal a value or a column of the root (alias `""`) or of an alias
+   * `isKnown` accepts. The conditions are all joined by AND, so a key fixed
+   * this way matches one row at most for each row of those tables.
    */
-  fixes(columns: readonly string[]): boolean {
-    return columns.length > 0 && columns.every((column) => this.equalColumns.has(column));
+  fixes(columns: readonly string[], isKnown: (alias: string) => boolean): boolean {
+    return (
+      columns.length > 0 &&
+      columns.every((column) =>
+        this.equalTo.get(column)?.some((alias) => alias === null || alias === "" || isKnown(alias)),
+      )
+    );
+  }
+
+  private addEqual(column: string, other: string | null): void {
+    const others = this.equalTo.get(column);
+    if (others) others.push(other);
+    else this.equalTo.set(column, [other]);
   }
 
   /** @internal Build the combined ON condition. */

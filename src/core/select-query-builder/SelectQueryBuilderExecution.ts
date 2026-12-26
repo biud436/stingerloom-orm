@@ -1128,7 +1128,7 @@ export abstract class SelectQueryBuilderExecution<
     const selected = this.selectListText(allColumns);
     if (this.distinct) {
       return selected.flatMap((item) =>
-        item === allColumns ? rootKey : [/\sAS\s+((["`])(?:(?!\2).)+\2|\w+)\s*$/i.exec(item)?.[1] ?? item],
+        item === allColumns ? rootKey : [/\sAS\s+((["`])(?:(?!\2).)+\2|[^\s"'`(),]+)\s*$/i.exec(item)?.[1] ?? item],
       );
     }
     if (this.groupByCols.length > 0) {

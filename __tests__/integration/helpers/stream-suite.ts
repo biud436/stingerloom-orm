@@ -35,6 +35,7 @@ import {
 } from "../../../src";
 import { rawPipelinePlugin } from "../../../src/core/plugin/raw-pipeline";
 import type { DatabaseClientOptions } from "../../../src/core/DatabaseClientOptions";
+import sql from "../../../src/utils/sqlTag";
 import { generateTableName } from "./create-test-entity";
 import { createTestConnection, dropTestTable, type TestConnectionResult } from "./test-connection";
 
@@ -316,8 +317,16 @@ export function defineStreamSuite(label: string, options: Partial<DatabaseClient
           em.createQueryBuilder(model.Book, "b").leftJoin(model.Author, "a", (j) => j.on("b.author_id", "=", "a.id")).orderBy({ title: "ASC" })],
         ["joined to its children by hand, one row per child", () =>
           em.createQueryBuilder(model.Author, "a").leftJoin(model.Book, "b", (j) => j.on("b.author_id", "=", "a.id")).addSelect("b.title", "title").orderBy({ grp: "ASC" })],
+        ["joined to a table by name, ordered by its key too", () =>
+          em.createQueryBuilder(model.Author, "a").leftJoin(model.tables.book, "link", sql`link.author_id = a.id`)
+            .addSelect("link.title", "title").orderBy({ grp: "ASC" }).addOrderBy("link.id", "ASC")],
+        ["joined to its children through a table joined by name", () =>
+          em.createQueryBuilder(model.Author, "a").innerJoin(model.tables.book, "link", sql`link.author_id = a.id`)
+            .innerJoin(model.Book, "b", (j) => j.on("link.id", "=", "b.id")).addSelect("b.title", "title").orderBy({ grp: "ASC" })],
         ["distinct on an alias without quotes", () =>
           em.createQueryBuilder(model.Author, "a").selectRaw(["UPPER(name) AS upper_name"]).setDistinct()],
+        ["distinct on a Korean alias without quotes", () =>
+          em.createQueryBuilder(model.Author, "a").selectRaw(["UPPER(name) AS 이름"]).setDistinct()],
         ["distinct on some of its group keys", () =>
           em.createQueryBuilder(model.Author, "a").select(["name"]).setDistinct().groupBy(["name", "grp"])],
         ["with a scalar subquery inside an expression", () =>
@@ -357,6 +366,14 @@ export function defineStreamSuite(label: string, options: Partial<DatabaseClient
         expect(orderOfJoin((j) => j.on("a.id", "=", "b.author_id").onNotNull("a.name"))).toBe("b.id ASC");
         expect(orderOfJoin((j) => j.on("b.author_id", ">=", "a.id"))).toBe("b.id ASC, a.id ASC");
         expect(orderOfJoin((j) => j.on("a.grp", "=", "b.id"))).toBe("b.id ASC, a.id ASC");
+        expect(orderOfJoin((j) => j.onVal("a.id", "=", 1))).toBe("b.id ASC");
+        expect(orderOfJoin((j) => j.onVal("a.id", "=", sql`ANY(${"{1,2}"})`))).toBe("b.id ASC, a.id ASC");
+        // Through a table joined by name, whose rows only the joined key tells apart.
+        const through = em
+          .createQueryBuilder(model.Author, "a")
+          .innerJoin(model.tables.book, "link", sql`link.author_id = a.id`)
+          .innerJoin(model.Book, "b", (j) => j.on("link.id", "=", "b.id"));
+        expect(orderOf((through as any).pageOf(1, 20).getSql().text)).toBe("a.id ASC, b.id ASC");
         if (options.type === "sqlite") return;
         const lock = LockMode.PESSIMISTIC_WRITE;
         expect(find(model.Author, { ...byGroup, take: 20, lock })).toBe("grp ASC");
