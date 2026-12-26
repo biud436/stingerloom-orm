@@ -467,6 +467,8 @@ async placeOrder(order: Order) {
 
 두 트랜잭션은 따로 커밋됩니다. 데이터베이스를 가로지르는 2단계 커밋은 없습니다. 다른 연결의 트랜잭션 안에서 연 트랜잭션은 바깥 트랜잭션을 가리지 않습니다. 그래서 analytics 콜백 안의 `this.em`도 여전히 default 트랜잭션에 합류합니다. 전파도 같은 규칙을 따릅니다. `REQUIRED`와 `NESTED`는 자기 연결의 트랜잭션만 찾습니다. 그래서 default 트랜잭션 안의 `@Transactional({ connectionName: "analytics" })`는 `"analytics"`에 새 트랜잭션을 엽니다.
 
+테넌트마다 데이터베이스가 따로 있으면 `@Transactional()`은 테넌트에 쓰는 작업을 묶지 않습니다. 자세한 내용은 [테넌트 데이터베이스의 트랜잭션](./multi-tenancy.md#transactions-on-a-tenant-s-database)에 있습니다.
+
 매니저의 작업을 다른 연결에서 실행하는 방법은 `em.transaction(cb, { connectionName })` 하나뿐입니다. 콜백 안에서는 그 매니저의 SQL 문이 지정한 연결의 트랜잭션에 합류합니다. 이전 버전은 모든 매니저의 SQL 문을 그때 활성인 트랜잭션에서 실행했습니다. 그래서 다른 연결의 매니저가 엉뚱한 데이터베이스를 읽고 썼습니다.
 
 ### SQLite의 트랜잭션 {#transactions-on-sqlite}
