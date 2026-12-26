@@ -25,7 +25,7 @@ import {
 import { createTestConnection } from "./test-connection";
 
 const TABLES = [
-  "rk_locker", "rk_crate", "rk_shelf", "rk_link", "rk_lodge", "rk_badge", "rk_tag", "rk_leg", "rk_seat", "rk_cell", "rk_van", "rk_car", "rk_beast", "rk_swap", "rk_trade", "rk_deal", "rk_note", "rk_slot", "rk_once", "rk_club",
+  "rk_locker", "rk_crate", "rk_shelf", "rk_link", "rk_lodge", "rk_badge", "rk_tag", "rk_leg", "rk_seat", "rk_cell", "rk_van", "rk_car", "rk_beast", "rk_swap", "rk_trade", "rk_deal", "rk_note", "rk_slot", "rk_once", "rk_pup", "rk_kit", "rk_cub", "rk_pet", "rk_club",
 ];
 
 /** `locker` is the entity under test, `key` the property that holds its foreign key. */
@@ -55,6 +55,7 @@ function define() {
     @OneToMany(() => Shelf, { mappedBy: "guest", cascade: ["insert", "update"] }) guests!: any[];
     @OneToMany(() => Slot, { mappedBy: "club", cascade: ["insert", "update"] }) slots!: any[];
     @OneToMany(() => Once, { mappedBy: "club", cascade: ["insert", "update"] }) onces!: any[];
+    @OneToMany(() => Pet, { mappedBy: "club", cascade: ["insert", "update"] }) pets!: any[];
   }
 
   @Entity({ name: "rk_locker" })
@@ -278,7 +279,32 @@ function define() {
     club!: any;
   }
 
-  return { Slot, Once, Club, Locker, Badge, Tag, Crate, Shelf, Link, Lodge, Seat, Leg, Cell, Car, Van, Beast, Lion, Bear, Swap, Trade, Deal, Note };
+  /** The root holds the join column for its relation; each subclass declares it as a column of its own table too. */
+  @Entity({ name: "rk_pet" })
+  @Inheritance({ strategy: "JOINED" })
+  class Pet {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @ManyToOne(() => Club, (club) => club.pets, { createForeignKeyConstraints: false })
+    @RelationColumn({ name: "club_ref", nullable: true })
+    club!: any;
+  }
+  @Entity({ name: "rk_pup" })
+  @DiscriminatorValue("pup")
+  class Pup extends Pet {
+    @Column({ type: "int", nullable: true }) club_ref!: number | null;
+  }
+  @Entity({ name: "rk_kit" })
+  @DiscriminatorValue("kit")
+  class Kit extends Pet {
+    @Column({ type: "int", name: "club_ref", nullable: true }) clubKey!: number | null;
+  }
+  @Entity({ name: "rk_cub" })
+  @DiscriminatorValue("cub")
+  class Cub extends Pet {
+    @Column({ type: "int", name: "club_ref", nullable: true }) clubId!: number | null;
+  }
+
+  return { Pet, Pup, Kit, Cub, Slot, Once, Club, Locker, Badge, Tag, Crate, Shelf, Link, Lodge, Seat, Leg, Cell, Car, Van, Beast, Lion, Bear, Swap, Trade, Deal, Note };
 }
 
 export function defineRelationKeyNameSuite(label: string, options: () => Record<string, any>): void {
@@ -529,6 +555,30 @@ export function defineRelationKeyNameSuite(label: string, options: () => Record<
     it("a cascade writes the key of the parent, not one converted for a write", async () => {
       await em.save(e.Club, { id: 7, onces: [{ id: 1 }] });
       expect(await em.query("SELECT id, club_ref FROM rk_once")).toEqual([{ id: 1, club_ref: 7 }]);
+    }, 60000);
+
+    it.each([
+      ["Pup", "club_ref"],
+      ["Kit", "clubKey"],
+      ["Cub", "clubId"],
+    ] as const)("save() stores another relation of a JOINED %s that declares the join column of its root as %s", async (entity, key) => {
+      const stored = async () =>
+        (await em.query("SELECT id, club_ref FROM rk_pet ORDER BY id")).map((row: any) => row.club_ref);
+      const read = (id: number) => em.findOne(e[entity], { where: { id } });
+      for (const id of [1, 2, 3]) await em.save(e[entity], { id, club: { id: 7 } });
+      expect(await read(1)).toMatchObject({ [key]: 7 });
+
+      await em.save(e[entity], Object.assign(await read(1), { club: { id: 8 } }));
+      await em.save(e[entity], Object.assign(await read(2), { club: null }));
+      await em.save(e[entity], { id: 4, [key]: 7, club: { id: 8 } });
+      expect(await stored()).toEqual([8, null, 7, 8]);
+      expect(await read(1)).toMatchObject({ [key]: 8 });
+      expect(await read(2)).toMatchObject({ [key]: null });
+
+      // A read through the root takes the subclass's column, which this row
+      // never had: saving what it gave leaves the key alone.
+      await em.save(e.Pet, await em.findOne(e.Pet, { where: { id: 3 } }));
+      expect(await read(3)).toMatchObject({ [key]: 7 });
     }, 60000);
 
     it("delete() cascades to the row a declared join column names", async () => {

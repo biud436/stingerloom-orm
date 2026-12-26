@@ -290,7 +290,15 @@ export function defineCascadeParentKeySuite(label: string, options: () => object
       expect(await em.find(e.Order)).toHaveLength(2);
     });
 
-    it.each(["save", "saveMany"])("gives a line the value the database filled in its parent, %s()", async (method) => {
+    it.each([
+      ["save", false],
+      ["saveMany", false],
+      ["save", true],
+      ["saveMany", true],
+    ])("gives a line the value the database filled in its parent, %s(), join column declared: %s", async (method, declared) => {
+      const keyColumn: PropertyDecorator = declared
+        ? Column({ type: "varchar", length: 20, name: "origin_code", nullable: true })
+        : () => {};
       await boot(() => {
         @Entity({ name: "cpk_order" })
         class Order {
@@ -311,6 +319,7 @@ export function defineCascadeParentKeySuite(label: string, options: () => object
             createForeignKeyConstraints: false,
           } as any)
           origin!: any;
+          @keyColumn code!: string;
         }
         return { Order, Line };
       });
@@ -318,6 +327,10 @@ export function defineCascadeParentKeySuite(label: string, options: () => object
       a.lines = [{ id: 1, origin: b }];
       await (method === "save" ? em.save(e.Order, a) : em.saveMany(e.Order, [a, b]));
       expect(await em.query("SELECT origin_code FROM cpk_line")).toMatchObject([{ origin_code: "standard" }]);
+      if (declared) {
+        expect(a.lines[0].code).toBe("standard");
+        expect(a.lines[0]).not.toHaveProperty("originId");
+      }
       expect(await em.find(e.Order)).toHaveLength(2);
     });
 
