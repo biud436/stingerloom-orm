@@ -312,12 +312,13 @@ WHERE "_tpc"."store_id" = $1;
 
 Each instance keeps only the columns its own table holds -- a `CreditCardPayment` has no `bankCode`, and no key of a relation only `BankTransferPayment` declares. The same holds for `findOne()`, `findWithCursor()`, `count()` and the other aggregates, and for the QueryBuilder's `loadRelation()` / `leftJoinRelationAndSelect()`.
 
-The other direction reads the whole hierarchy too: `Store`'s `@OneToMany(() => Payment, { mappedBy: "store" })` loads from the same UNION, so `em.find(Store, { relations: ["payments"] })` returns each store's credit card and bank transfer payments, each as its subclass. An inverse `@OneToOne` targeting the root works the same way.
+The other direction reads the whole hierarchy too: `Store`'s `@OneToMany(() => Payment, { mappedBy: "store" })` loads from the same UNION, so `em.find(Store, { relations: ["payments"] })` returns each store's credit card and bank transfer payments, each as its subclass. An inverse `@OneToOne` targeting the root works the same way. The query builder reads the same UNION when it joins either relation, and in `whereHas()`, `whereNotHas()` and `withCount()`.
 
-Two limits follow from the layout:
+Three limits follow from the layout:
 
 - **A root read loads the root's relations only.** A relation a subclass declares is not in the root's `relations` (it is rejected as unknown); its join column still comes back on that subclass's instances, and `em.find(Subclass, { relations: [...] })` loads it.
 - **A foreign key cannot reference a UNION.** A `@ManyToOne` whose target is the root itself references the root's own table, so it can point only at instances of the root class -- not at a `CreditCardPayment`, which lives in another table. The database refuses such a row, and the same goes for the join table of a `@ManyToMany` that targets the root. With `createForeignKeyConstraints: false` a `@ManyToOne` or `@OneToOne` stores the key, but a key alone does not say which table it is from (see [ID Conflicts](#_15-id-conflicts)).
+- **PostgreSQL cannot lock a UNION.** `forUpdate()` on a query builder that reads or joins the UNION fails with `FOR UPDATE is not allowed with UNION/INTERSECT/EXCEPT`. To lock the stores that have payments, filter with `whereHas("payments")` instead of a join: the rows of its subquery are not locked.
 
 ## 7. SELECT -- With findOne
 
@@ -530,6 +531,7 @@ await em.delete(Payment, { amount: 0 });                    // one DELETE per co
 | `findAndCount` / `findWithPage` | Rows and total both come from the hierarchy |
 | `findWithCursor` | Pages the hierarchy. The keyset is `(order column, id, discriminator)`, so two subtypes sharing an `id` are never skipped or repeated |
 | `createQueryBuilder(Root, alias)` | `UNION ALL` FROM source, `getCount()` included |
+| `leftJoin(Root, alias, on)` and the other entity joins | JOIN over the same `UNION ALL`. An ON condition that equates the root's whole primary key joins the root's own table, as a `@ManyToOne` does |
 | `updateMany` / `update` / `increment` / `decrement` | Same `SET ... WHERE` runs once per concrete table; `affected` is the sum |
 | `softDelete` / `restore` | Stamps or clears `@DeletedAt` in every concrete table |
 | `delete` / `deleteMany` | One `DELETE` per concrete table; `affected` is the sum |

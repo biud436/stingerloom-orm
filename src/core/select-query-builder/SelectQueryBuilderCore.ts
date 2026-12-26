@@ -138,9 +138,34 @@ export interface SelectQueryBuilderInternals {
    * row: each matches at most one row, so it never multiplies the source's.
    */
   toOneAliases: Set<string>;
+  /**
+   * Aliases joined over the UNION ALL of a TABLE_PER_CLASS root. The tables
+   * number their rows independently, so a row's key there is its primary key
+   * together with the discriminator.
+   */
+  unionAliases: Set<string>;
+  /**
+   * Aliases whose columns an `*AndSelect` join put in the SELECT list. A
+   * later select() replaces the list, so their columns are gone from it.
+   */
+  selectedJoins: Set<string>;
 }
 
 const builderInternals = new WeakMap<object, SelectQueryBuilderInternals>();
+
+/**
+ * The predicate that keeps `alias`, read from the table of a SINGLE_TABLE
+ * hierarchy, to the rows of its child `entity`: the table holds every
+ * sibling's rows too. Undefined for any other entity.
+ *
+ * @internal
+ */
+export function subtypePredicate(em: EntityManager, entity: ClazzType<any>, alias: string): Sql | undefined {
+  const subtype = emInternals(em)._ctx?.getInheritanceResolver?.()?.getSingleTableChildDiscriminator(entity);
+  return subtype
+    ? Conditions.equals(`${em.wrap(alias)}.${em.wrap(subtype.columnName)}`, subtype.value)
+    : undefined;
+}
 
 /** @internal The shared internals of `builder` (see {@link SelectQueryBuilderInternals}). */
 export function internalState(builder: SelectQueryBuilderCore<any>): SelectQueryBuilderInternals {
@@ -344,6 +369,8 @@ export abstract class SelectQueryBuilderCore<T> {
       groupByKeys: () => this.groupByKeys(),
       explicitColumns: new Set(),
       toOneAliases: new Set(),
+      unionAliases: new Set(),
+      selectedJoins: new Set(),
     });
   }
 
@@ -388,20 +415,23 @@ export abstract class SelectQueryBuilderCore<T> {
 
   /**
    * The GROUP BY keys. A JOINED child grouped by its whole key is grouped by
-   * the root's key too. The JOIN makes them equal, so the groups are the
-   * same, but PostgreSQL takes the key of each table to decide only that
-   * table's columns.
+   * the root's key too, and a root by the key of each subclass table. The
+   * JOIN matches one row by that key, so the groups are the same, but
+   * PostgreSQL takes the key of each table to decide only that table's
+   * columns.
    */
   private groupByKeys(): Sql[] {
-    const parent = this.tptParentInfo;
-    if (!parent || this.groupByCols.length === 0) return this.groupByCols;
+    const joined = this.tptParentInfo ? [this.tptParentInfo.alias] : [...(this.tptChildPrefixMap?.values() ?? [])];
+    if (joined.length === 0 || this.groupByCols.length === 0) return this.groupByCols;
     const key = (emInternals(this.em).resolver?.resolveEntityMetadata(this.entity)?.columns ?? [])
       .filter((column) => column.options?.primary)
       .map((column) => column.name);
     const grouped = new Set(this.groupByCols.map((column) => column.sql));
     if (!key.every((name) => grouped.has(this.mainColumn(name)))) return this.groupByCols;
-    const parentKey = key.map((name) => sql`${raw(`${this.em.wrap(parent.alias)}.${this.em.wrap(name)}`)}`);
-    return [...this.groupByCols, ...parentKey];
+    const joinedKeys = joined.flatMap((alias) =>
+      key.map((name) => sql`${raw(`${this.em.wrap(alias)}.${this.em.wrap(name)}`)}`),
+    );
+    return [...this.groupByCols, ...joinedKeys];
   }
 
   /** Qualify a column for a different alias, resolving property names via alias registry. */

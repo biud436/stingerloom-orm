@@ -165,9 +165,7 @@ export function buildTpcUnionSource(
 ): Sql {
   const { inheritanceResolver, resolver, wrap, wrapTable } = ctx;
   const discColName =
-    discriminatorColumnName ??
-    inheritanceResolver.getDiscriminatorColumn(root)?.name ??
-    "dtype";
+    discriminatorColumnName ?? tpcDiscriminatorColumn(inheritanceResolver, root);
 
   const allHierarchyCols = hierarchyRowColumns(ctx, root);
   const tables = resolveTpcTables(ctx, root).map(({ entity, tableName }) => ({
@@ -210,6 +208,14 @@ export function buildTpcUnionSource(
   return join(subQueries, " UNION ALL ");
 }
 
+/** The name {@link buildTpcUnionSource} gives the discriminator of `root`. */
+export function tpcDiscriminatorColumn(
+  inheritanceResolver: InheritanceResolver,
+  root: ClazzType<any>,
+): string {
+  return inheritanceResolver.getDiscriminatorColumn(root)?.name ?? "dtype";
+}
+
 /**
  * Drops from each UNION ALL row the columns its own table does not hold.
  *
@@ -229,6 +235,19 @@ export function pruneTpcSiblingColumns(
   rows: any[],
   discriminatorColumnName: string,
 ): any[] {
+  const prune = tpcSiblingPruner(ctx, root, discriminatorColumnName);
+  return prune ? rows.map(prune) : rows;
+}
+
+/**
+ * {@link pruneTpcSiblingColumns} for one row at a time; undefined when no
+ * table lacks a column.
+ */
+export function tpcSiblingPruner(
+  ctx: Pick<TpcSourceContext, "inheritanceResolver" | "resolver">,
+  root: ClazzType<any>,
+  discriminatorColumnName: string,
+): ((row: any) => any) | undefined {
   const { inheritanceResolver, resolver } = ctx;
   const ownColumns = new Map<string, Set<string>>();
   const hierarchy = new Set<string>();
@@ -243,9 +262,9 @@ export function pruneTpcSiblingColumns(
   const padded = [...ownColumns.values()].some(
     (columns) => columns.size < hierarchy.size,
   );
-  if (!padded) return rows;
+  if (!padded) return undefined;
 
-  return rows.map((row) => {
+  return (row) => {
     const own = ownColumns.get(String(row[discriminatorColumnName]));
     if (!own) return row;
     const pruned: Record<string, unknown> = {};
@@ -253,7 +272,7 @@ export function pruneTpcSiblingColumns(
       if (!hierarchy.has(key) || own.has(key)) pruned[key] = row[key];
     }
     return pruned;
-  });
+  };
 }
 
 /**

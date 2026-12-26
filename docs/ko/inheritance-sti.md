@@ -437,8 +437,9 @@ const cards = await em.find(CreditCardPayment, { relations: ["store", "issuer"] 
 - OneToMany, ManyToMany, 역방향 OneToOne의 배치 조회
 - 커서 페이지의 to-one 조회
 - 쿼리 빌더의 조인(`leftJoinRelationAndSelect()`, `leftJoinAndSelect(CreditCardPayment, ...)`)
+- 쿼리 빌더의 `whereHas()`, `whereNotHas()`, `withCount()`
 
-이 경로에서 형제 서브타입의 행을 가리키는 키는 아무 행도 조인하지 않습니다.
+이 경로에서 형제 서브타입의 행을 가리키는 키는 어떤 행과도 일치하지 않습니다.
 
 ```typescript
 @Entity()

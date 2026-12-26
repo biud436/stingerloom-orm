@@ -353,6 +353,7 @@ export class SelectQueryBuilder<
       }
     }
     internalState(this).explicitColumns = new Set();
+    this.dropExpandedColumns();
     if (columns === "*") {
       this.selectColumns = "*";
       this.selectedPropertyKeys = null;
@@ -400,6 +401,7 @@ export class SelectQueryBuilder<
       );
       fragments.push(`${fn.sql} AS ${this.em.wrap(resolvedAlias)}`);
     }
+    this.dropExpandedColumns();
     this.selectColumns = fragments;
     this.selectedPropertyKeys = null;
     this.aliasedProjections = null;
@@ -424,6 +426,7 @@ export class SelectQueryBuilder<
   private selectAliased(
     projections: Array<AliasedExpression | AggregateExpression>,
   ): this {
+    this.dropExpandedColumns();
     this.aliasedProjections = projections;
     this.selectColumns = "*";
     this.selectedPropertyKeys = null;
@@ -456,11 +459,21 @@ export class SelectQueryBuilder<
    * ```
    */
   selectRaw(columns: string[]): this {
+    this.dropExpandedColumns();
     this.selectColumns = columns.map((c) =>
       this.resolveStringEntry(c, "selectRaw"),
     );
     this.selectedPropertyKeys = null;
     return this;
+  }
+
+  /**
+   * Records that the SELECT list is replaced: the columns an `*AndSelect`
+   * join put in it, the root's and its own, are no longer there.
+   */
+  private dropExpandedColumns(): void {
+    this.rootSelectExpanded = false;
+    internalState(this).selectedJoins = new Set();
   }
 
   /**
@@ -1962,6 +1975,8 @@ export class SelectQueryBuilder<
     clonedState.joinedChildColumns = state.joinedChildColumns;
     clonedState.explicitColumns = new Set(state.explicitColumns);
     clonedState.toOneAliases = new Set(state.toOneAliases);
+    clonedState.unionAliases = new Set(state.unionAliases);
+    clonedState.selectedJoins = new Set(state.selectedJoins);
     return cloned;
   }
 

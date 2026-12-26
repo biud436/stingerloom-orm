@@ -275,7 +275,7 @@ All `*AndSelect` variants:
 
 ### How columns are selected
 
-Every joined column is selected with an `alias_column` AS-alias (`` `u`.`id` AS `u_id` ``), and the root `alias.*` is expanded into explicit `alias_column`-aliased columns (`p_id`, `p_title`, …) at the same time. Because every column carries a unique prefix, a joined column can never clobber a same-named root column — both tables having an `id` is no longer a problem.
+Every joined column, `@ComputedColumn`s included, is selected with an `alias_column` AS-alias (`` `u`.`id` AS `u_id` ``), and the root `alias.*` is expanded into explicit `alias_column`-aliased columns (`p_id`, `p_title`, …) at the same time. Because every column carries a unique prefix, a joined column can never clobber a same-named root column — both tables having an `id` is no longer a problem.
 
 ### getMany() / getOne() — relation hydration
 
