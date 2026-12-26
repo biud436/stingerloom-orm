@@ -26,6 +26,7 @@ import {
   columnsOf,
   declaredKeyProperty,
   convertsOnReadOnly,
+  convertsOnWriteOnly,
   isOtherProperty,
   joinColumnField,
   keyConversion,
@@ -45,6 +46,11 @@ import {
  * the deleted parents referenced and so could not be deleted before them.
  */
 export type AfterParentDelete = () => Promise<void>;
+
+/** {@link FkWriteKeys}, and whether `fkColumn` is a declared property that takes the key alone. */
+interface CascadeWriteKeys extends FkWriteKeys {
+  declared: boolean;
+}
 
 /**
  * A relation whose rows hold the parent's key and so follow the parent
@@ -522,9 +528,17 @@ export class CascadeHandler {
       return (row) => this.assignCompositeKey(row, rowClass, key, relation);
     }
     const parentKey = this.referencedParentValue(entity, item, rel, owning?.references, savedParentId);
-    const keys = this.writeKeysOf(rowClass, relation, owning);
-    const carried = this.carriedForeignKey(rowClass, keys, parentKey);
-    if (!keys.declared) return (row) => Object.assign(row, carried);
+    return this.foreignKeyWriter(rowClass, this.writeKeysOf(rowClass, relation, owning), parentKey);
+  }
+
+  /** Writes the key `stored` onto a row of `entity` under the names `keys` gives. */
+  private foreignKeyWriter(
+    entity: ClazzType<any>,
+    keys: CascadeWriteKeys,
+    stored: unknown,
+  ): (row: Record<string, unknown>) => void {
+    const carried = this.carriedForeignKey(entity, keys, stored);
+    if (!keys.declared) return (row) => void Object.assign(row, carried);
     // A read puts the key into the declared property alone. Another name of
     // it counts where the caller stated a key under it, which save() may read.
     const { [keys.fkColumn]: key, ...others } = carried;
@@ -755,7 +769,7 @@ export class CascadeHandler {
         if (!stated && !convertsOnReadOnly(relatedPk)) {
           // A referenced column the database filled, such as a default. The
           // parent does not state it, so the write reads it from the row.
-          Object.assign(item as object, this.carriedForeignKey(entity, fkKeys, key));
+          this.foreignKeyWriter(entity, fkKeys, key)(item as Record<string, unknown>);
         } else {
           (item as any)[fkKeys.fkColumn] = this.carriedKey(entity, fkKeys.fkColumn, key);
         }
@@ -1002,16 +1016,28 @@ export class CascadeHandler {
 
   /**
    * The fields of a row of `entity` that a cascade writes the key of
-   * `relation` to. `declared` says that `fkColumn` is the property of the
-   * `@Column` that declares the join column, and not the relation itself.
+   * `relation` to. The property of the `@Column` that declares the join column
+   * takes it alone, unless that is
+   *
+   * - the relation property itself;
+   * - in the primary key: save() finds the row by the key it has, so the new
+   *   one goes beside it;
+   * - converted on write only: the stored key would be converted again.
    */
   private writeKeysOf(
     entity: ClazzType<any>,
     relation: string,
     rel: { joinColumn?: string; option?: { fkProperty?: string } } | undefined,
-  ): FkWriteKeys & { declared: boolean } {
-    const property = rel?.joinColumn && declaredKeyProperty(relation, rel.joinColumn, columnsOf(entity));
-    const declared = !!property && property !== relation;
+  ): CascadeWriteKeys {
+    const columns = columnsOf(entity);
+    const property = rel?.joinColumn && declaredKeyProperty(relation, rel.joinColumn, columns);
+    const column = columns.find((col) => col.name === rel?.joinColumn);
+    const declared =
+      !!property &&
+      property !== relation &&
+      !!column &&
+      !column.options?.primary &&
+      !convertsOnWriteOnly(column);
     return {
       declared,
       fkColumn: declared ? property : this.joinColumnField(entity, relation, rel),

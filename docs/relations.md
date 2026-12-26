@@ -301,7 +301,7 @@ qb.where(m.wsId.eq(42));
 
 Without `fkProperty`, `qAlias(Member).wsId.eq(42)` would render as `m.wsId` in SQL and the database would reject the unknown column. The convention path (`workspaceId`) is unaffected and continues to work alongside the explicit override.
 
-`fkProperty` is also available on `@OneToOne`. When both the convention name (`{relProp}Id`) and an explicit `fkProperty` are present, both map to the same join column. To use the convention name for a column that is not the foreign key, set `fkProperty` or declare the join column as a `@Column`. With neither, the property still holds its own column, and reads put the foreign key under the name of the join column: `workspace_id` in the example above. When another property already has that name, it is `{relProp}_{joinColumn}`.
+`fkProperty` is also available on `@OneToOne`. When both the convention name (`{relProp}Id`) and an explicit `fkProperty` are present, both map to the same join column. To use the convention name for a column that is not the foreign key, set `fkProperty` or declare the join column as a `@Column`. With neither, the property still holds its own column, and reads put the foreign key under the name of the join column. In the example above, without `fkProperty` and with `workspaceId` mapped to another column, that is `workspace_id`. When the property of another column already has that name, the key goes under `{relProp}_{joinColumn}`.
 
 ### Referencing Non-PK Columns (references)
 

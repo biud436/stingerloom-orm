@@ -299,7 +299,7 @@ qb.where(m.wsId.eq(42));
 
 `fkProperty`가 없으면 `qAlias(Member).wsId.eq(42)`는 SQL에서 `m.wsId`로 렌더링됩니다. 그러면 데이터베이스는 없는 컬럼이라며 쿼리를 거부합니다. 컨벤션 이름(`workspaceId`)은 영향을 받지 않고 명시적 오버라이드와 함께 계속 동작합니다.
 
-`@OneToOne`에도 `fkProperty` 옵션이 있습니다. 컨벤션 이름(`{relProp}Id`)과 명시적 `fkProperty`가 함께 있으면 둘 다 같은 조인 컬럼에 매핑됩니다. 컨벤션 이름의 속성을 외래 키가 아닌 컬럼에 매핑하려면 `fkProperty`를 지정하거나 조인 컬럼을 `@Column`으로 선언하세요. `fkProperty`도 `@Column` 선언도 없으면 조회한 외래 키 값은 조인 컬럼과 이름이 같은 속성에 들어갑니다. 위 예제에서 `fkProperty`를 빼면 `workspace_id`입니다. 그 이름을 다른 속성이 이미 쓰고 있으면 `{relProp}_{joinColumn}` 속성에 들어갑니다. 컨벤션 이름의 속성에는 자기 컬럼의 값이 그대로 들어갑니다.
+`@OneToOne`에도 `fkProperty` 옵션이 있습니다. 컨벤션 이름(`{relProp}Id`)과 명시적 `fkProperty`가 함께 있으면 둘 다 같은 조인 컬럼에 매핑됩니다. 컨벤션 이름의 속성을 외래 키가 아닌 컬럼에 매핑하려면 `fkProperty`를 지정하거나 조인 컬럼을 `@Column`으로 선언하세요. 둘 다 하지 않아도 그 속성에는 자기 컬럼의 값이 그대로 들어갑니다. 이때 조회한 외래 키 값은 조인 컬럼과 이름이 같은 속성에 들어갑니다. 예를 들어 위 예제에서 `fkProperty`를 빼고 `workspaceId`를 다른 컬럼에 매핑하면 외래 키 값은 `workspace_id` 속성에 들어갑니다. 다른 컬럼의 속성이 조인 컬럼 이름을 이미 쓰고 있으면 외래 키 값은 `{relProp}_{joinColumn}` 속성에 들어갑니다.
 
 ### 기본 키가 아닌 컬럼 참조 (references)
 

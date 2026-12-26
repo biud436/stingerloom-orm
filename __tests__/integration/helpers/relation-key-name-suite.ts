@@ -25,7 +25,7 @@ import {
 import { createTestConnection } from "./test-connection";
 
 const TABLES = [
-  "rk_locker", "rk_crate", "rk_shelf", "rk_link", "rk_lodge", "rk_badge", "rk_tag", "rk_leg", "rk_seat", "rk_cell", "rk_van", "rk_car", "rk_beast", "rk_swap", "rk_trade", "rk_deal", "rk_note", "rk_club",
+  "rk_locker", "rk_crate", "rk_shelf", "rk_link", "rk_lodge", "rk_badge", "rk_tag", "rk_leg", "rk_seat", "rk_cell", "rk_van", "rk_car", "rk_beast", "rk_swap", "rk_trade", "rk_deal", "rk_note", "rk_slot", "rk_once", "rk_club",
 ];
 
 /** `locker` is the entity under test, `key` the property that holds its foreign key. */
@@ -53,6 +53,8 @@ function define() {
     @OneToMany(() => Note, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) notes!: any[];
     @OneToMany(() => Shelf, { mappedBy: "club", cascade: ["insert", "update", "delete"] }) shelves!: any[];
     @OneToMany(() => Shelf, { mappedBy: "guest", cascade: ["insert", "update"] }) guests!: any[];
+    @OneToMany(() => Slot, { mappedBy: "club", cascade: ["insert", "update"] }) slots!: any[];
+    @OneToMany(() => Once, { mappedBy: "club", cascade: ["insert", "update"] }) onces!: any[];
   }
 
   @Entity({ name: "rk_locker" })
@@ -255,7 +257,28 @@ function define() {
     club!: any;
   }
 
-  return { Club, Locker, Badge, Tag, Crate, Shelf, Link, Lodge, Seat, Leg, Cell, Car, Van, Beast, Lion, Bear, Swap, Trade, Deal, Note };
+  /** The join column is in the primary key. */
+  @Entity({ name: "rk_slot" })
+  class Slot {
+    @PrimaryColumn({ type: "int", name: "club_ref" }) clubRef!: number;
+    @PrimaryColumn({ type: "int" }) slot!: number;
+    @ManyToOne(() => Club, (club) => club.slots, { cascade: ["insert", "update"] })
+    @RelationColumn({ name: "club_ref", nullable: false })
+    club!: any;
+  }
+
+  /** The join column is converted on writes alone. */
+  @Entity({ name: "rk_once" })
+  class Once {
+    @PrimaryColumn({ type: "int" }) id!: number;
+    @Column({ type: "int", name: "club_ref", nullable: true, transformer: { to: (value: any) => value && value + 1000 } as any })
+    clubRef!: number | null;
+    @ManyToOne(() => Club, (club) => club.onces, { createForeignKeyConstraints: false })
+    @RelationColumn({ name: "club_ref", nullable: true })
+    club!: any;
+  }
+
+  return { Slot, Once, Club, Locker, Badge, Tag, Crate, Shelf, Link, Lodge, Seat, Leg, Cell, Car, Van, Beast, Lion, Bear, Swap, Trade, Deal, Note };
 }
 
 export function defineRelationKeyNameSuite(label: string, options: () => Record<string, any>): void {
@@ -492,6 +515,20 @@ export function defineRelationKeyNameSuite(label: string, options: () => Record<
       await buf.flush();
       await em.save(Beast, lion);
       expect(await keys("rk_beast")).toEqual([{ id: 1, club_ref: 99 }, { id: 2, club_ref: 99 }]);
+    }, 60000);
+
+    it("a cascade moves a row whose primary key has the join column", async () => {
+      await em.insertMany(e.Slot, [{ clubRef: 7, slot: 1 }, { clubRef: 7, slot: 2 }]);
+      await em.save(e.Slot, { clubRef: 7, slot: 1, club: { id: 8 } });
+      await em.save(e.Club, { id: 8, slots: [{ clubRef: 7, slot: 2 }] });
+      expect(await em.query("SELECT club_ref, slot FROM rk_slot ORDER BY slot")).toEqual([
+        { club_ref: 8, slot: 1 }, { club_ref: 8, slot: 2 },
+      ]);
+    }, 60000);
+
+    it("a cascade writes the key of the parent, not one converted for a write", async () => {
+      await em.save(e.Club, { id: 7, onces: [{ id: 1 }] });
+      expect(await em.query("SELECT id, club_ref FROM rk_once")).toEqual([{ id: 1, club_ref: 7 }]);
     }, 60000);
 
     it("delete() cascades to the row a declared join column names", async () => {

@@ -244,6 +244,11 @@ export function convertsOnReadOnly(column: ColumnMetadata): boolean {
   return hasCustomRead(column) && !writeTransformer(column);
 }
 
+/** Whether `column` has a transformer for writes alone, so a stored key cannot be put back in its property's form. */
+export function convertsOnWriteOnly(column: ColumnMetadata): boolean {
+  return !!writeTransformer(column) && !hasCustomRead(column);
+}
+
 function writeTransformer(column: ColumnMetadata): ((value: any) => unknown) | undefined {
   if (column.transformer?.to) return column.transformer.to;
   const type = column.options?.type;
