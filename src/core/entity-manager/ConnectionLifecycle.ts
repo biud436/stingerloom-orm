@@ -15,6 +15,7 @@ import { QueryResultCache, QueryCacheOptions } from "../cache/QueryResultCache";
 import type { IDatabaseType } from "../../dialects/mysql/MySqlConnector";
 import type { ISqlDriver } from "../../dialects/SqlDriver";
 import type { IDataSource } from "../../dialects/IDataSource";
+import type { IConnector } from "../IConnector";
 import type { NamingStrategy } from "../generators/NamingStrategy";
 import type { StingerloomPlugin } from "../plugin/StingerloomPlugin";
 import type { EntityManagerInternals } from "../EntityManagerInternals";
@@ -60,6 +61,8 @@ export interface ConnectionLifecycleHost {
   getQueryTracker(): QueryTracker | null;
   /** Plugin shutdown in reverse installation order (LIFO). */
   shutdownPlugins(): Promise<void>;
+  /** Takes tenant columns injected for this manager back out of the entities. */
+  releaseInjectedTenantColumns(): void;
   /** Drops event listeners, subscribers, dirty sets and warn-once caches. */
   clearRuntimeState(): void;
   /** Stops health checks and closes the replica node pools. */
@@ -81,6 +84,12 @@ export interface ConnectionLifecycleHost {
  * @internal Package-internal — not a public API.
  */
 export class ConnectionLifecycle {
+  /**
+   * The connection {@link connect} opened last. Kept because another
+   * registration under the name can replace it in `DatabaseClient`.
+   */
+  private opened: IConnector | undefined;
+
   constructor(
     private readonly ctx: EntityManagerInternals,
     private readonly host: ConnectionLifecycleHost,
@@ -108,26 +117,28 @@ export class ConnectionLifecycle {
       this.host.useNamingStrategy(databaseClientOptions.namingStrategy);
     }
     await this.ctx.getManager().connect(databaseClientOptions, connectionName);
-    applyNamingStrategyToEntities(
-      this.ctx.getEntities(),
-      databaseClientOptions.namingStrategy,
-      this.ctx,
-    );
-    // Before any DDL, so a broken relation graph creates no tables. Not on
-    // attach(): an attached scope may be a subset of what another
-    // registration owns.
-    validateRelationGraph(this.ctx.getEntities(), this.ctx.getResolver(), connectionName, {
-      createsForeignKeys:
-        normalizeSynchronizePolicy(databaseClientOptions.synchronize).mode !== false,
-    });
-    await this.host.registerEntities();
+    await this.closingOnFailure(async () => {
+      applyNamingStrategyToEntities(
+        this.ctx.getEntities(),
+        databaseClientOptions.namingStrategy,
+        this.ctx,
+      );
+      // Before any DDL, so a broken relation graph creates no tables. Not on
+      // attach(): an attached scope may be a subset of what another
+      // registration owns.
+      validateRelationGraph(this.ctx.getEntities(), this.ctx.getResolver(), connectionName, {
+        createsForeignKeys:
+          normalizeSynchronizePolicy(databaseClientOptions.synchronize).mode !== false,
+      });
+      await this.host.registerEntities();
 
-    // Install plugins (in array order)
-    if (databaseClientOptions.plugins) {
-      for (const plugin of databaseClientOptions.plugins) {
-        this.host.installPlugin(plugin);
+      // Install plugins (in array order)
+      if (databaseClientOptions.plugins) {
+        for (const plugin of databaseClientOptions.plugins) {
+          this.host.installPlugin(plugin);
+        }
       }
-    }
+    });
   }
 
   async connect(
@@ -140,9 +151,53 @@ export class ConnectionLifecycle {
     );
     this.host.setEntities(resolvedEntities as ClazzType<any>[]);
 
-    await this.host.getClient().connect(databaseClientOptions, connectionName);
+    this.opened = await this.host.getClient().connect(databaseClientOptions, connectionName);
 
-    await this.initializeFromConnection(databaseClientOptions, connectionName);
+    await this.closingOnFailure(() =>
+      this.initializeFromConnection(databaseClientOptions, connectionName),
+    );
+  }
+
+  /**
+   * Runs `setup` on the connection {@link connect} opened. When it fails,
+   * that connection and the replica pools close before the error goes on: an
+   * open MySQL pool keeps the process alive. Listeners, subscribers and
+   * plugins stay, so the same manager can register again.
+   */
+  private async closingOnFailure(setup: () => Promise<void>): Promise<void> {
+    try {
+      await setup();
+    } catch (error) {
+      await this.closeOpened();
+      throw error;
+    }
+  }
+
+  /**
+   * Closes what a failed registration opened: the replica pools and the
+   * connection. The registered name goes too, unless another registration
+   * has taken it.
+   */
+  async closeOpened(): Promise<void> {
+    const client = this.host.getClient();
+    const connectionName = this.ctx.getConnectionName();
+    const opened = this.opened;
+    this.opened = undefined;
+    try {
+      releaseNamingStrategyHolds(this.ctx);
+      this.host.releaseInjectedTenantColumns();
+      await this.host.shutdownReplication();
+      if (!opened) return;
+      if (client.hasConnection(connectionName) && client.getConnection(connectionName) === opened) {
+        await client.close(connectionName);
+      } else {
+        await opened.close();
+      }
+    } catch (closeError) {
+      this.ctx
+        .getLogger()
+        .warn(`Error closing connection '${connectionName}' after a failed registration: ${closeError}`);
+    }
   }
 
   /**

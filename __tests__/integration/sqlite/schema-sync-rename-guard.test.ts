@@ -249,6 +249,8 @@ describe("[Integration] SQLite synchronize — column rename guard", () => {
       code: OrmErrorCode.SCHEMA_SYNC_DESTRUCTIVE_CHANGE,
     });
 
+    // The refused registration has closed its connection.
+    await boot(dbPath, V1, false);
     expect(await columnNames()).toEqual(["id", "user_name"]);
   });
 });

@@ -862,7 +862,7 @@ await MetadataContext.run("globex", () => em.find(User)); // → app_globex DB
 
 테넌트와 물리 DB의 매핑을 라우터에 알리는 방식은 두 가지입니다.
 
-- **`tenantDatabaseResolver: (tenantId) => DatabaseClientOptions | string`**: 테넌트를 처음 쓸 때 한 번 호출됩니다. 전체 옵션 객체를 반환하면 라우터가 새 풀을 자동으로 프로비저닝합니다. 문자열을 반환하면 `DatabaseClient.connect()`로 미리 등록해 둔 이름 있는 연결을 씁니다. 실패는 캐시하지 않으므로 재시도하면 resolver를 다시 호출합니다.
+- **`tenantDatabaseResolver: (tenantId) => DatabaseClientOptions | string`**: 테넌트를 처음 쓸 때 한 번 호출됩니다. 전체 옵션 객체를 반환하면 라우터가 새 풀을 자동으로 프로비저닝합니다. 문자열을 반환하면 `DatabaseClient.connect()`로 미리 등록해 둔 이름 있는 연결을 씁니다. 실패는 캐시하지 않으므로 재시도하면 resolver를 다시 호출합니다. 플러그인은 resolver 안에서 생성하세요. 그래야 테넌트마다 인스턴스를 따로 씁니다.
 - **`tenantDatabaseMap: Record<string, string>`**: 정적 매핑 객체입니다. resolver보다 먼저 검사합니다. 모든 테넌트를 배포 시점에 알 때 유용합니다.
 
 둘을 함께 써도 됩니다. 같은 테넌트의 항목이 양쪽에 있으면 map이 우선합니다.
@@ -880,7 +880,7 @@ await em.register({
 });
 ```
 
-`eagerProvisionTenants`는 `register()`가 반환되기 전에 목록에 있는 테넌트마다 resolver를 실행하고 `synchronize`까지 마칩니다. 시작 시 헬스 체크와 함께 쓰세요.
+`eagerProvisionTenants`는 `register()`가 반환되기 전에 목록에 있는 테넌트마다 resolver를 실행하고 `synchronize`까지 마칩니다. 테넌트가 하나라도 실패하면 `register()`는 자신이 연 테넌트 연결과 admin DB 연결을 모두 닫습니다. 그리고 그 테넌트의 에러를 던집니다. 직접 등록해 둔 연결은 닫지 않습니다. 시작 시 헬스 체크와 함께 쓰세요.
 
 ### Public 컨텍스트 동작
 

@@ -278,6 +278,7 @@ em.pipe(User, { withDeleted: true });
 - 쓰기 버퍼는 `@ManyToOne`과 소유 측 `@OneToOne`의 외래 키 값을 저장합니다. flush할 때 엔티티의 생명주기 훅도 실행합니다. 그리고 `@ManyToMany` 컬렉션을 연결하기 전에 양쪽 행의 테넌트를 확인합니다.
 - 쓰기 버퍼에서 `batchUpdate`를 켜면 `saveMany()`로 저장합니다. 그래서 배치 UPDATE로 갱신하는 행에도 검증과 생명주기 훅이 실행되고 구독자가 호출됩니다. 그리고 `@Version`이 오래된 행이 있으면 flush가 실패합니다.
 - `saveMany()`는 저장된 행만 담은 배치를 배치 UPDATE로 갱신합니다. 이때 모든 `beforeUpdate` 훅은 UPDATE 전에 실행되고 모든 `afterUpdate` 훅은 UPDATE 뒤에 실행됩니다. 3.x에서는 행마다 `beforeUpdate`와 `afterUpdate`가 번갈아 실행됐습니다. 자세한 내용은 [기존 행 갱신](./entity-manager-writes.md#기존-행-갱신)에 있습니다.
+- `register()`는 서버에 연결한 뒤 실패하면 그 연결을 닫습니다. 그 뒤에 같은 EntityManager로 쿼리를 실행하면 `ORM_NOT_CONNECTED` 에러가 납니다. 3.x에서는 연결이 열린 채로 남아서 쿼리가 실행됐습니다. 자세한 내용은 [실패한 시도로 치는 경우](./configuration.md#실패한-시도로-치는-경우)에 있습니다.
 - 연결 옵션 `timezone`이 이제 적용됩니다. 3.x는 이 옵션을 알 수 없는 옵션이라고 경고하고 무시했습니다. 그래서 이미 `timezone`을 지정한 설정에서는 세션 타임존이 바뀝니다. 자세한 내용은 [날짜와 타임존](./timezone.md#timezone-옵션)에 있습니다.
 - `type: "mysql"`로 MariaDB 서버에 연결하면 ORM이 서버 버전마다 한 번 경고를 남깁니다. 동작은 MySQL 기준 그대로입니다. 그래서 MariaDB에는 `type: "mariadb"`를 지정하세요. 자세한 내용은 [MySQL / MariaDB](./configuration.md#mysql-mariadb)에 있습니다.
 - ESM 프로젝트의 타입 검사는 ESM 빌드에서 생성한 타입 선언을 기준으로 합니다. 대상은 `"type": "module"`이고 `moduleResolution`이 `node16`, `nodenext`, `bundler` 중 하나인 프로젝트입니다. 선언된 API는 이전과 같습니다. 다만 `import orm from "@stingerloom/orm"` 같은 default import는 이제 컴파일 에러가 납니다. ESM 빌드에는 default export가 없습니다. 그래서 이 코드는 Node에서 예전에도 런타임에 실패했습니다.
