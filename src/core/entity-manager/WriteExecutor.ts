@@ -52,6 +52,7 @@ import {
 import { columnMetadataRead, hasCustomRead } from "../ColumnReadTransform";
 import { isTemporalColumnType } from "../TemporalColumnTransformer";
 import { relationKeyOf, carriedKeyValue, convertsOnReadOnly, storedKeyValue } from "../relationKeys";
+import { rowClassOf, rowRunsOf, type RowRun } from "../rowClass";
 import { assertScalarBindValue } from "../BindValueGuard";
 import { assertKnownColumn, buildColumnNameScope, type IdentifierClause } from "../ColumnNameValidator";
 import { createDialectExpression } from "../../dialects/DialectExpression";
@@ -227,6 +228,10 @@ function mergeSharedFkBindings(bindings: FkColumnBinding[]): FkColumnBinding[] {
     merged.push(binding);
   }
   return merged;
+}
+
+function totalOf(counts: readonly number[]): number {
+  return counts.reduce((total, count) => total + count, 0);
 }
 
 /**
@@ -599,6 +604,7 @@ export class WriteExecutor {
     existingSession?: TransactionSessionManager,
     callerMethod = "save",
   ): Promise<InstanceType<ClazzType<T>>> {
+    entity = rowClassOf(entity, item);
     const metadata = this.resolver.resolveEntityMetadata(entity);
 
     if (!metadata) {
@@ -1928,10 +1934,40 @@ export class WriteExecutor {
     entity: ClazzType<T>,
     items: Partial<T>[],
   ): Promise<InstanceType<ClazzType<T>>[]> {
-    if (items.length === 0) {
-      return [];
-    }
+    const saved = await this.writeRuns(entity, items, (run, session) =>
+      this.saveRun(run.rowClass, run.rows, session),
+    );
+    return saved.flat();
+  }
 
+  /**
+   * Runs a write of several rows once for each run of rows of one class (see
+   * {@link rowRunsOf}), in input order and in one transaction. A single run
+   * opens the transaction itself.
+   */
+  private async writeRuns<T, R>(
+    entity: ClazzType<T>,
+    items: Partial<T>[],
+    write: (
+      run: RowRun<T, Partial<T>>,
+      session?: TransactionSessionManager,
+    ) => Promise<R>,
+  ): Promise<R[]> {
+    const runs = rowRunsOf(entity, items);
+    if (runs.length <= 1) return Promise.all(runs.map((run) => write(run)));
+    return this.ctx.executeInTransaction(async (session) => {
+      const results: R[] = [];
+      for (const run of runs) results.push(await write(run, session));
+      return results;
+    });
+  }
+
+  /** {@link saveMany} for rows that are all written as `entity`. */
+  private async saveRun<T>(
+    entity: ClazzType<T>,
+    items: Partial<T>[],
+    existingSession?: TransactionSessionManager,
+  ): Promise<InstanceType<ClazzType<T>>[]> {
     // #214: attempt the batch INSERT optimization
     const metadata = this.resolver.resolveEntityMetadata(entity);
     if (metadata) {
@@ -1971,6 +2007,7 @@ export class WriteExecutor {
             });
             return this.saveManyBatchInsert(entity, pk, items, session);
           }),
+          existingSession,
         );
       }
     }
@@ -1994,7 +2031,7 @@ export class WriteExecutor {
         results.push(saved);
       }
       return results;
-    });
+    }, existingSession);
   }
 
   /**
@@ -3228,6 +3265,17 @@ export class WriteExecutor {
     );
   }
 
+  /** {@link assertNotJoinedChild} for the class of each row, before any of them is written. */
+  private assertNoJoinedChildRow<T>(
+    entity: ClazzType<T>,
+    items: Partial<T>[],
+    method: string,
+  ): void {
+    for (const { rowClass } of rowRunsOf(entity, items)) {
+      this.assertNotJoinedChild(rowClass, method);
+    }
+  }
+
   /** The column list and one VALUES row per item, FK columns and the discriminator appended. */
   private buildBulkInsertRows<T>(
     entity: ClazzType<T>,
@@ -4063,16 +4111,24 @@ export class WriteExecutor {
     entity: ClazzType<T>,
     items: Partial<T>[],
   ): Promise<{ affected: number }> {
-    if (items.length === 0) {
-      return { affected: 0 };
-    }
+    this.assertNoJoinedChildRow(entity, items, "insertMany");
+    const counts = await this.writeRuns(entity, items, (run, session) =>
+      this.insertRun(run.rowClass, run.rows, session),
+    );
+    return { affected: totalOf(counts) };
+  }
 
+  /** {@link insertMany} for rows that are all written as `entity`. */
+  private async insertRun<T>(
+    entity: ClazzType<T>,
+    items: Partial<T>[],
+    existingSession?: TransactionSessionManager,
+  ): Promise<number> {
     const metadata = this.resolver.resolveEntityMetadata(entity);
     if (!metadata) {
       throw new EntityMetadataNotFoundError(entity.name);
     }
 
-    this.assertNotJoinedChild(entity, "insertMany");
     this.ctx.validateWriteInputKeys(entity, metadata, items, "insertMany");
 
     return this.ctx.executeInTransaction((session) =>
@@ -4095,8 +4151,9 @@ export class WriteExecutor {
 
         const queryResult = (await session.query(queryStr)) as DriverExecResult;
 
-        return { affected: this.affectedCount(queryResult, items.length) };
+        return this.affectedCount(queryResult, items.length);
       }),
+      existingSession,
     );
   }
 
@@ -4104,10 +4161,19 @@ export class WriteExecutor {
     entity: ClazzType<T>,
     items: Partial<T>[],
   ): Promise<InstanceType<ClazzType<T>>[]> {
-    if (items.length === 0) {
-      return [];
-    }
+    this.assertNoJoinedChildRow(entity, items, "insertManyAndReturn");
+    const inserted = await this.writeRuns(entity, items, (run, session) =>
+      this.insertRunAndReturn(run.rowClass, run.rows, session),
+    );
+    return inserted.flat();
+  }
 
+  /** {@link insertManyAndReturn} for rows that are all written as `entity`. */
+  private async insertRunAndReturn<T>(
+    entity: ClazzType<T>,
+    items: Partial<T>[],
+    existingSession?: TransactionSessionManager,
+  ): Promise<InstanceType<ClazzType<T>>[]> {
     const metadata = this.resolver.resolveEntityMetadata(entity);
     if (!metadata) {
       throw new EntityMetadataNotFoundError(entity.name);
@@ -4131,7 +4197,6 @@ export class WriteExecutor {
       );
     }
 
-    this.assertNotJoinedChild(entity, "insertManyAndReturn");
     this.ctx.validateWriteInputKeys(entity, metadata, items, "insertManyAndReturn");
 
     return this.ctx.executeInTransaction((session) =>
@@ -4168,8 +4233,10 @@ export class WriteExecutor {
           fields: [],
         }) as InstanceType<ClazzType<T>>[];
       }),
+      existingSession,
     );
   }
+
   /** beforeDelete hooks, events and subscribers for a criteria-based delete. */
   private async emitBeforeDelete<T>(
     entity: ClazzType<T>,
@@ -6027,6 +6094,7 @@ export class WriteExecutor {
     data: Partial<T>,
     conflictColumns?: string[],
   ): Promise<{ affected: number }> {
+    entity = rowClassOf(entity, data);
     const metadata = this.resolver.resolveEntityMetadata(entity);
     if (!metadata) {
       throw new EntityMetadataNotFoundError(entity.name);
@@ -6087,6 +6155,7 @@ export class WriteExecutor {
     data: Partial<T>,
     conflictColumns?: string[],
   ): Promise<{ affected: number }> {
+    entity = rowClassOf(entity, data);
     const metadata = this.resolver.resolveEntityMetadata(entity);
     if (!metadata) {
       throw new EntityMetadataNotFoundError(entity.name);
@@ -6149,10 +6218,20 @@ export class WriteExecutor {
     items: Partial<T>[],
     conflictColumns?: string[],
   ): Promise<{ affected: number }> {
-    if (items.length === 0) {
-      return { affected: 0 };
-    }
+    this.assertNoJoinedChildRow(entity, items, "batchUpsert");
+    const counts = await this.writeRuns(entity, items, (run, session) =>
+      this.upsertRun(run.rowClass, run.rows, conflictColumns, session),
+    );
+    return { affected: totalOf(counts) };
+  }
 
+  /** {@link batchUpsert} for rows that are all written as `entity`. */
+  private async upsertRun<T>(
+    entity: ClazzType<T>,
+    items: Partial<T>[],
+    conflictColumns?: string[],
+    existingSession?: TransactionSessionManager,
+  ): Promise<number> {
     const metadata = this.resolver.resolveEntityMetadata(entity);
     if (!metadata) {
       throw new EntityMetadataNotFoundError(entity.name);
@@ -6165,10 +6244,9 @@ export class WriteExecutor {
       );
     }
 
-    this.assertNotJoinedChild(entity, "batchUpsert");
     this.ctx.validateWriteInputKeys(entity, metadata, items, "batchUpsert");
     if (!this.statesAnyUpsertColumn(entity, metadata, items)) {
-      return { affected: 0 };
+      return 0;
     }
     this.warnIfUpsertVersionIgnored(entity, metadata, items, "batchUpsert");
     const seeded = this.seededUpsertRows(entity, metadata, items);
@@ -6198,7 +6276,7 @@ export class WriteExecutor {
       },
     );
     if (statements.length === 0) {
-      return { affected: 0 };
+      return 0;
     }
 
     return this.ctx.executeInTransaction(async (session) => {
@@ -6226,8 +6304,8 @@ export class WriteExecutor {
         this.warnIfUpsertSuppressed(entity, guards, plan, statementAffected, size);
         affected += statementAffected;
       }
-      return { affected };
-    });
+      return affected;
+    }, existingSession);
   }
 
   /**

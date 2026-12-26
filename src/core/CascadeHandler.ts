@@ -13,12 +13,13 @@ import {
   isCompositeJoin,
   type JoinColumnPair,
 } from "./RelationMetadataResolver";
-import { relationJoinColumns } from "../decorators/RelationColumn";
+import { relationJoinColumns, type JoinColumnRef } from "../decorators/RelationColumn";
 import { compositeKeyOf } from "./entity-manager/CompositeKey";
 import { EntityManagerInternals } from "./EntityManagerInternals";
 import { EntityMetadataNotFoundError } from "../errors/EntityMetadataNotFoundError";
 import { TransactionSessionManager } from "../dialects/TransactionSessionManager";
 import { runScopeExempt } from "./entity-manager/scope-exemption";
+import { rowClassOf } from "./rowClass";
 import {
   byRowClass,
   carriedKey,
@@ -427,6 +428,45 @@ export class CascadeHandler {
     }
   }
 
+  /**
+   * What writes the key of `item`, the saved parent, onto a row of
+   * `rowClass` that a cascade through `rel` is about to save. `owning` is
+   * the relation of that row that holds the key, and `relation` its name.
+   * Null when the columns of the two sides do not pair up.
+   *
+   * The row's own write reads the key from the relation object, the
+   * `${relation}Id` shadow or an explicit `option.fkProperty`, never from
+   * the raw join column, so each of them is written along with the column.
+   * The WriteBuffer cascade derives the same keys (CollectionTracker).
+   */
+  private parentKeyWriter(
+    entity: ClazzType<any>,
+    item: unknown,
+    rel: { propertyKey: string },
+    savedParentId: unknown,
+    rowClass: ClazzType<any>,
+    relation: string,
+    owning:
+      | {
+          joinColumn?: string;
+          references?: string;
+          joinColumns?: JoinColumnRef[];
+          option?: { fkProperty?: string };
+        }
+      | undefined,
+  ): ((row: Record<string, unknown>) => void) | null {
+    if (owning && isCompositeJoin(owning)) {
+      const pairs = this.resolver.resolveJoinColumnPairs(owning, entity);
+      if (!pairs) return null;
+      const key = this.compositeParentKey(entity, item, rel.propertyKey, pairs, savedParentId);
+      return (row) => this.assignCompositeKey(row, rowClass, key, relation);
+    }
+    const parentKey = this.referencedParentValue(entity, item, rel, owning?.references, savedParentId);
+    const keys = this.writeKeysOf(rowClass, relation, owning);
+    const carried = this.carriedForeignKey(rowClass, keys, parentKey);
+    return (row) => Object.assign(row, carried);
+  }
+
   private async cascadeSaveOneToManyInner<T>(
     entity: ClazzType<T>,
     item: Partial<T>,
@@ -449,34 +489,19 @@ export class CascadeHandler {
       )
         continue;
 
-      // Find the joinColumn on the ManyToOne side.
-      const manyToOneItems = this.resolver.resolveManyToOneMetadata(RelatedEntity);
-      const matchingRelation = manyToOneItems.find(
-        (m) => m.columnName === rel.mappedBy,
-      );
-
-      // The child's INSERT/UPDATE path resolves the FK value from the relation
-      // object, the `${prop}Id` shadow accessor, or an explicit
-      // `option.fkProperty` — never from the raw joinColumn DB name, so the
-      // shadow (and fkProperty, if configured) must be written alongside the
-      // raw column. Key derivation and assignment are shared with the
-      // WriteBuffer cascade (CollectionTracker) so both paths stay in
-      // lockstep; only the metadata lookup above stays resolver-based here.
-      let assignKey: (child: any) => void;
-      if (matchingRelation && isCompositeJoin(matchingRelation)) {
-        const pairs = this.resolver.resolveJoinColumnPairs(matchingRelation, entity);
-        if (!pairs) continue;
-        const key = this.compositeParentKey(entity, item, rel.propertyKey, pairs, savedParentId);
-        assignKey = (child) => this.assignCompositeKey(child, RelatedEntity, key, rel.mappedBy);
-      } else {
-        const fkKeys = this.writeKeysOf(RelatedEntity, rel.mappedBy, matchingRelation);
-        const parentKey = this.referencedParentValue(entity, item, rel, matchingRelation?.references, savedParentId);
-        const carried = this.carriedForeignKey(RelatedEntity, fkKeys, parentKey);
-        assignKey = (child) => Object.assign(child, carried);
-      }
+      // A child may be of a subclass, which can declare the relation or its
+      // join column under another property.
+      const keyWriterOf = byRowClass(RelatedEntity, (rowClass) => {
+        const owning = this.resolver
+          .resolveManyToOneMetadata(rowClass)
+          .find((m) => m.columnName === rel.mappedBy);
+        return this.parentKeyWriter(entity, item, rel, savedParentId, rowClass, rel.mappedBy, owning);
+      });
 
       for (const child of children) {
         if (CascadeHandler.isAncestor(child)) continue;
+        const assignKey = keyWriterOf(child);
+        if (!assignKey) continue;
         // The FK goes onto the caller's object before the child's own save
         // takes its snapshot, so it is restored on rollback from here.
         await restoreOnRollback(this.sessionOf(session), [child], async () => {
@@ -504,23 +529,14 @@ export class CascadeHandler {
       if (CascadeHandler.isAncestor(counterpart)) continue;
 
       const RelatedEntity = rel.getRelatedEntity() as ClazzType<any>;
-      const owner = this.owningOneToOneFor(RelatedEntity, rel.inverseSide);
+      const rowClass = rowClassOf(RelatedEntity, counterpart);
+      const owner = this.owningOneToOneFor(rowClass, rel.inverseSide);
       if (!owner?.joinColumn) continue;
 
-      let assignKey: () => void;
-      if (isCompositeJoin(owner)) {
-        const pairs = this.resolver.resolveJoinColumnPairs(owner, entity);
-        if (!pairs) continue;
-        const key = this.compositeParentKey(entity, item, rel.propertyKey, pairs, savedParentId);
-        assignKey = () => this.assignCompositeKey(counterpart, RelatedEntity, key, owner.propertyKey);
-      } else {
-        const fkKeys = this.writeKeysOf(RelatedEntity, owner.propertyKey, owner);
-        const parentKey = this.referencedParentValue(entity, item, rel, undefined, savedParentId);
-        const carried = this.carriedForeignKey(RelatedEntity, fkKeys, parentKey);
-        assignKey = () => Object.assign(counterpart, carried);
-      }
+      const assignKey = this.parentKeyWriter(entity, item, rel, savedParentId, rowClass, owner.propertyKey, owner);
+      if (!assignKey) continue;
       await restoreOnRollback(this.sessionOf(session), [counterpart], async () => {
-        assignKey();
+        assignKey(counterpart);
         if (session) {
           await this.ctx.saveWithSession(RelatedEntity, counterpart, session);
         } else {

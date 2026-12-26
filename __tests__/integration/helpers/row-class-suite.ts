@@ -1,0 +1,403 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/**
+ * A write given an object of a subclass where the root of an `@Inheritance`
+ * hierarchy is declared: `em.save(Animal, dog)`, or a relation to `Animal`
+ * that holds a `Dog`. The row was written as the declared class, so it lost
+ * the subclass columns and came back as an `Animal`.
+ */
+import "reflect-metadata";
+import {
+  BeforeInsert,
+  Column,
+  DiscriminatorValue,
+  Entity,
+  Inheritance,
+  ManyToMany,
+  ManyToOne,
+  OneToMany,
+  OneToOne,
+  PrimaryColumn,
+  PrimaryGeneratedColumn,
+  RelationColumn,
+  bufferPlugin,
+} from "../../../src";
+import { createTestConnection } from "./test-connection";
+
+const STRATEGIES = ["SINGLE_TABLE", "JOINED", "TABLE_PER_CLASS"] as const;
+type Strategy = (typeof STRATEGIES)[number];
+
+const OWNER = "rwc_owner";
+const ANIMAL = "rwc_animal";
+const DOG = "rwc_dog";
+const CAT = "rwc_cat";
+const LINK = "rwc_link";
+/** Referencing tables first. */
+const TABLES = [LINK, OWNER, DOG, CAT, ANIMAL];
+
+interface Fixture {
+  Owner: any;
+  Animal: any;
+  Dog: any;
+  Cat: any;
+}
+
+interface Shape {
+  generatedKeys?: boolean;
+  /** Whether Dog declares the join column of `owner` as a column of its own. */
+  declaresKey?: boolean;
+}
+
+function define(strategy: Strategy, { generatedKeys, declaresKey }: Shape): Fixture {
+  const cascade: any = ["insert", "update"];
+  // A foreign key to the root of TABLE_PER_CLASS cannot hold a subclass row.
+  const createForeignKeyConstraints = false;
+  const key: PropertyDecorator = generatedKeys ? PrimaryGeneratedColumn() : PrimaryColumn({ type: "int" });
+  const keyColumn: PropertyDecorator = declaresKey
+    ? Column({ name: "owner_id", type: "int", nullable: true })
+    : () => undefined;
+  const table = (name: string) => (strategy === "SINGLE_TABLE" ? undefined : { name });
+
+  @Entity({ name: OWNER })
+  class Owner {
+    @PrimaryColumn({ type: "int" })
+    id!: number;
+
+    @OneToMany(() => Animal, { mappedBy: "owner", cascade })
+    pets!: any[];
+
+    @ManyToOne(() => Animal, (a: any) => a.id, { cascade, createForeignKeyConstraints })
+    @RelationColumn({ name: "best_id" })
+    best!: any;
+
+    @OneToOne(() => Animal, { cascade, createForeignKeyConstraints })
+    @RelationColumn({ name: "guard_id" })
+    guard!: any;
+
+    @OneToOne(() => Animal, { inverseSide: "keeper", cascade })
+    kept!: any;
+
+    @ManyToMany(() => Animal, {
+      cascade,
+      joinTable: { name: LINK, joinColumn: "owner_id", inverseJoinColumn: "animal_id" },
+    })
+    friends!: any[];
+  }
+
+  @Entity({ name: ANIMAL })
+  @Inheritance({ strategy })
+  @DiscriminatorValue("animal")
+  class Animal {
+    @key
+    id!: number;
+
+    @Column({ type: "varchar", length: 20, nullable: true })
+    name!: string;
+
+    @ManyToOne(() => Owner, (o: any) => o.pets, { createForeignKeyConstraints })
+    @RelationColumn({ name: "owner_id" })
+    owner!: any;
+
+    @OneToOne(() => Owner, { inverseSide: "kept", createForeignKeyConstraints })
+    @RelationColumn({ name: "keeper_id" })
+    keeper!: any;
+  }
+
+  @Entity(table(DOG) as any)
+  @DiscriminatorValue("dog")
+  class Dog extends Animal {
+    @Column({ type: "int", nullable: true })
+    barks!: number;
+
+    @keyColumn
+    ownerKey!: number;
+
+    @BeforeInsert()
+    countInsert(): void {
+      (this as any).inserts = ((this as any).inserts ?? 0) + 1;
+    }
+  }
+
+  @Entity(table(CAT) as any)
+  @DiscriminatorValue("cat")
+  class Cat extends Animal {
+    @Column({ type: "int", nullable: true })
+    lives!: number;
+
+    @BeforeInsert()
+    refuseTheDead(): void {
+      if (this.lives === 0) throw new Error("no lives left");
+    }
+  }
+
+  return { Owner, Animal, Dog, Cat };
+}
+
+/** The class and the columns of a row that say what it was written as. */
+const seen = (row: any) => ({
+  as: row.constructor.name,
+  id: Number(row.id),
+  name: row.name,
+  ...(row.barks != null ? { barks: Number(row.barks) } : {}),
+  ...(row.lives != null ? { lives: Number(row.lives) } : {}),
+});
+const REX = { as: "Dog", id: 1, name: "rex", barks: 3 };
+
+export function defineRowClassSuite(
+  label: string,
+  type: string,
+  options: () => Record<string, any>,
+): void {
+  describe.each(STRATEGIES)(`[Integration][${label}] a subclass object written as its root (%s)`, (strategy) => {
+    let em: any;
+    let fixture: Fixture;
+    let cleanup: (() => Promise<void>) | undefined;
+
+    const dropTables = async () => {
+      for (const table of TABLES) await em.query(`DROP TABLE IF EXISTS ${table}`);
+    };
+    const connect = async (shape: Shape = {}) => {
+      // Tables an aborted run left behind may have other columns.
+      const before = await createTestConnection({ ...options(), synchronize: false, logging: false }, () => ({
+        entities: [],
+      }));
+      em = before.em;
+      await dropTables();
+      await before.cleanup();
+      const conn: any = await createTestConnection({ ...options(), synchronize: true, logging: false }, () => {
+        fixture = define(strategy, shape);
+        return { entities: [fixture.Owner, fixture.Animal, fixture.Dog, fixture.Cat] };
+      });
+      em = conn.em;
+      em.extend(bufferPlugin());
+      cleanup = conn.cleanup;
+    };
+
+    const make = (Class: any, values: object) => Object.assign(new Class(), values);
+    const rex = (values: object = {}) => make(fixture.Dog, { id: 1, name: "rex", barks: 3, ...values });
+    const tom = (values: object = {}) => make(fixture.Cat, { id: 2, name: "tom", lives: 9, ...values });
+    const TOM = { as: "Cat", id: 2, name: "tom", lives: 9 };
+    const stored = async () =>
+      (await em.find(fixture.Animal, { orderBy: { id: "ASC" } })).map(seen);
+
+    afterEach(async () => {
+      if (!cleanup) return;
+      await dropTables();
+      await cleanup();
+      cleanup = undefined;
+    });
+
+    describe("save() and saveMany()", () => {
+      it("insert and update the row as its own class", async () => {
+        await connect();
+        const dog = rex();
+        expect(seen(await em.save(fixture.Animal, dog))).toEqual(REX);
+        expect(dog.inserts).toBe(1);
+        expect(await stored()).toEqual([REX]);
+
+        expect(seen(await em.save(fixture.Animal, rex({ barks: 4 })))).toEqual({ ...REX, barks: 4 });
+        expect(await stored()).toEqual([{ ...REX, barks: 4 }]);
+      });
+
+      it("write a list of several classes in its order", async () => {
+        await connect({ generatedKeys: true });
+        const items = [
+          make(fixture.Dog, { name: "a", barks: 1 }),
+          make(fixture.Dog, { name: "b", barks: 2 }),
+          { name: "c" },
+          make(fixture.Cat, { name: "d", lives: 4 }),
+          make(fixture.Dog, { name: "e", barks: 5 }),
+        ];
+        const saved = await em.saveMany(fixture.Animal, items);
+        expect(saved.map((row: any) => [row.constructor.name, row.name, row.barks ?? row.lives ?? null])).toEqual([
+          ["Dog", "a", 1],
+          ["Dog", "b", 2],
+          ["Animal", "c", null],
+          ["Cat", "d", 4],
+          ["Dog", "e", 5],
+        ]);
+        expect(items.map((item: any) => Number(item.id))).toEqual(saved.map((row: any) => Number(row.id)));
+
+        const again = saved.map((row: any) => Object.assign(row, { name: `${row.name}!` }));
+        await em.saveMany(fixture.Animal, again);
+        const names = (await stored()).map((row: any) => `${row.as} ${row.name}`).sort();
+        expect(names).toEqual(["Animal c!", "Cat d!", "Dog a!", "Dog b!", "Dog e!"]);
+      });
+
+      it("roll the whole list back when a later class fails", async () => {
+        await connect();
+        const dog = rex();
+        await expect(em.saveMany(fixture.Animal, [dog, tom({ lives: 0 })])).rejects.toThrow("no lives left");
+        expect(await stored()).toEqual([]);
+      });
+
+      it("write a class that is no entity as the entity it extends", async () => {
+        await connect();
+        class Puppy extends fixture.Dog {}
+        expect(seen(await em.save(fixture.Animal, make(Puppy, { id: 1, name: "rex", barks: 3 })))).toEqual(REX);
+        expect(await stored()).toEqual([REX]);
+      });
+
+      it("write a plain object as the declared class", async () => {
+        await connect();
+        await em.save(fixture.Animal, { id: 1, name: "rex" });
+        await em.save(fixture.Dog, { id: 2, name: "fido", barks: 1 });
+        expect(await stored()).toEqual([
+          { as: "Animal", id: 1, name: "rex" },
+          { as: "Dog", id: 2, name: "fido", barks: 1 },
+        ]);
+      });
+    });
+
+    describe("the bulk writes", () => {
+      const writes: Array<[string, (rows: any[]) => Promise<any>]> = [
+        ["insertMany", (rows) => em.insertMany(fixture.Animal, rows)],
+        ["batchUpsert", (rows) => em.batchUpsert(fixture.Animal, rows)],
+        ["upsert", async (rows) => {
+          for (const row of rows) await em.upsert(fixture.Animal, row);
+        }],
+        ["insertIgnore", async (rows) => {
+          for (const row of rows) await em.insertIgnore(fixture.Animal, row);
+        }],
+        ...(type === "mysql"
+          ? []
+          : [["insertManyAndReturn", async (rows: any[]) => {
+              const inserted = await em.insertManyAndReturn(fixture.Animal, rows);
+              expect(inserted.map(seen)).toEqual([REX, TOM]);
+            }] as [string, (rows: any[]) => Promise<any>]]),
+      ];
+
+      it.each(writes)("%s() writes each row as its own class, or refuses the list", async (method, write) => {
+        await connect();
+        if (strategy === "JOINED") {
+          // They write a single table, as for a JOINED child given directly.
+          const plain = method === "upsert" || method === "insertIgnore" ? [] : [{ id: 5, name: "plain" }];
+          await expect(write([...plain, rex(), tom()])).rejects.toThrow(/cannot write 'Dog'/);
+          expect(await stored()).toEqual([]);
+          return;
+        }
+        const result = await write([rex(), tom()]);
+        if (method === "insertMany" || method === "batchUpsert") expect(result).toEqual({ affected: 2 });
+        expect(await stored()).toEqual([REX, TOM]);
+      });
+    });
+
+    describe("a cascade", () => {
+      const held = async (relation: string) => {
+        const owner = await em.findOne(fixture.Owner, { where: { id: 1 }, relations: [relation] });
+        const value = owner[relation];
+        return (Array.isArray(value) ? value : [value]).map(seen);
+      };
+
+      it.each(["pets", "best", "guard", "kept"])("saves a subclass row held by %s", async (relation) => {
+        await connect();
+        await em.save(fixture.Owner, { id: 1, [relation]: relation === "pets" ? [rex(), tom()] : rex() });
+        expect(await stored()).toEqual(relation === "pets" ? [REX, TOM] : [REX]);
+        if (relation === "pets") expect((await held(relation)).sort((a, b) => a.id - b.id)).toEqual([REX, TOM]);
+      });
+
+      it("saves the subclass rows of a many-to-many collection", async () => {
+        await connect();
+        const saving = em.save(fixture.Owner, { id: 1, friends: [rex(), tom()] });
+        if (strategy === "TABLE_PER_CLASS") {
+          // The join table references the root's own table.
+          await expect(saving).rejects.toThrow();
+          expect(await stored()).toEqual([]);
+          return;
+        }
+        await saving;
+        expect(await stored()).toEqual([REX, TOM]);
+        expect((await held("friends")).sort((a, b) => a.id - b.id)).toEqual([REX, TOM]);
+      });
+
+      it.each(["pets", "guard", "kept"])("of the write buffer saves a subclass row held by %s", async (relation) => {
+        await connect();
+        const buffer = em.buffer();
+        buffer.persist(make(fixture.Owner, { id: 1, [relation]: relation === "pets" ? [rex(), tom()] : rex() }));
+        const listed = buffer.preview().map((entry: any) => entry.entity);
+        expect(listed).toEqual(expect.arrayContaining(relation === "pets" ? ["Dog", "Cat"] : ["Dog"]));
+        expect(listed).not.toContain("Animal");
+        await buffer.flush();
+        expect(await stored()).toEqual(relation === "pets" ? [REX, TOM] : [REX]);
+      });
+
+      it("of the write buffer saves a subclass row added to a loaded collection", async () => {
+        await connect();
+        await em.save(fixture.Owner, { id: 1 });
+        const buffer = em.buffer();
+        const owner = await buffer.findOne(fixture.Owner, { where: { id: 1 }, relations: ["pets"] });
+        const dog = rex();
+        owner.pets.push(dog);
+        await buffer.flush();
+        expect(await stored()).toEqual([REX]);
+        expect(await held("pets")).toEqual([REX]);
+
+        // It is tracked as a Dog from here on.
+        dog.barks = 8;
+        await buffer.flush();
+        expect(await stored()).toEqual([{ ...REX, barks: 8 }]);
+      });
+    });
+
+    // Dog holds the join column under a property the root does not have. In
+    // JOINED its table would get a column of that name next to the root's.
+    const describeSharedColumn = strategy === "JOINED" ? describe.skip : describe;
+    describeSharedColumn("a subclass that declares the join column", () => {
+      it.each(["save()", "the write buffer"])("is stored with the key of its parent by %s", async (writer) => {
+        await connect({ declaresKey: true });
+        const owner = make(fixture.Owner, { id: 4, pets: [rex(), tom()] });
+        if (writer === "save()") await em.save(fixture.Owner, owner);
+        else {
+          const buffer = em.buffer();
+          buffer.persist(owner);
+          await buffer.flush();
+        }
+        const rows = await em.find(fixture.Animal, { orderBy: { id: "ASC" } });
+        expect(rows.map(seen)).toEqual([REX, TOM]);
+        expect(Number(rows[0].ownerKey)).toBe(4);
+        expect(Number(rows[1].ownerId)).toBe(4);
+      });
+    });
+
+    describe("the write buffer", () => {
+      it("saves the subclass object given to save() as its own class", async () => {
+        await connect();
+        const buffer = em.buffer();
+        buffer.save(fixture.Animal, rex());
+        await buffer.flush();
+        expect(await stored()).toEqual([REX]);
+      });
+
+      it("deletes an orphan of its own class only", async () => {
+        await connect();
+        // TABLE_PER_CLASS keeps the keys of each class apart, so both can be 1.
+        const kept = strategy === "TABLE_PER_CLASS" ? 1 : 7;
+        await em.save(fixture.Owner, {
+          id: 1,
+          pets: [make(fixture.Animal, { id: kept, name: "kept" }), rex()],
+        });
+        const buffer = em.buffer({ orphanRemoval: true });
+        const owner = await buffer.findOne(fixture.Owner, { where: { id: 1 }, relations: ["pets"] });
+        expect(owner.pets).toHaveLength(2);
+        owner.pets = owner.pets.filter((pet: any) => !(pet instanceof fixture.Dog));
+        expect(buffer.preview()).toContainEqual({ action: "delete", entity: "Dog", criteria: { id: 1 } });
+        await buffer.flush();
+        expect(await stored()).toEqual([{ as: "Animal", id: kept, name: "kept" }]);
+      });
+
+      it("keeps a subclass row that moves to another collection as a new object", async () => {
+        await connect();
+        await em.save(fixture.Owner, { id: 1, pets: [rex()] });
+        await em.save(fixture.Owner, { id: 2 });
+        const buffer = em.buffer({ orphanRemoval: true });
+        const [from, to] = [
+          await buffer.findOne(fixture.Owner, { where: { id: 1 }, relations: ["pets"] }),
+          await buffer.findOne(fixture.Owner, { where: { id: 2 }, relations: ["pets"] }),
+        ];
+        from.pets = [];
+        to.pets.push(rex());
+        await buffer.flush();
+        expect(await stored()).toEqual([REX]);
+      });
+    });
+  });
+}
