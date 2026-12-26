@@ -461,5 +461,67 @@ describe.each(drivers)(
       },
       180000,
     );
+
+    /** What an entity has no option for is named in the file instead of being left out unseen. */
+    it("notes the constraints and clauses it does not declare", async () => {
+      const pg = type === "postgres";
+      const q = (name: string) => (pg ? `"${P}${name}"` : `\`${P}${name}\``);
+      const tables = ["rule_owners", "rules"];
+      const drop = async (query: (q: any) => Promise<any>) => {
+        for (const table of [...tables].reverse()) await query(`DROP TABLE IF EXISTS ${q(table)}`);
+      };
+      try {
+        const entities = await withConnection(async (query) => {
+          await drop(query);
+          await query(`CREATE TABLE ${q("rule_owners")} (a INT NOT NULL, b INT NOT NULL, PRIMARY KEY (a, b))`);
+          await query(
+            `CREATE TABLE ${q("rules")} (
+               id INT PRIMARY KEY,
+               low INT,
+               high INT,
+               state VARCHAR(10),
+               code VARCHAR(10) ${pg ? 'COLLATE "C"' : "CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"},
+               meta ${pg ? "JSONB" : "JSON"},
+               ${pg ? "slot INT, span int4range, one INT," : ""}
+               owner_a INT,
+               owner_b INT,
+               CONSTRAINT ${q("low_high")} CHECK (low < high),
+               CONSTRAINT ${q("state_known")} CHECK (state <> 'live')
+               ${pg ? `, CONSTRAINT ${q("one_null")} UNIQUE NULLS NOT DISTINCT (one)` : ""}
+               ${pg ? `, CONSTRAINT ${q("slot_later")} UNIQUE (slot) DEFERRABLE` : ""}
+               ${pg ? `, CONSTRAINT ${q("span_apart")} EXCLUDE USING gist (span WITH &&)` : ""}
+               , CONSTRAINT ${q("fk_rule_owner")} FOREIGN KEY (owner_a, owner_b)
+                 REFERENCES ${q("rule_owners")} (a, b) ${pg ? "MATCH FULL DEFERRABLE INITIALLY DEFERRED" : ""}
+             )`,
+          );
+          return new IntrospectionGenerator(query, type, {
+            includeTables: tables.map((table) => `${P}${table}`),
+            codeBuilderOptions: { importPath: SRC_INDEX },
+          }).generate();
+        });
+
+        const rules = entities.find((e) => e.tableName === `${P}rules`)!;
+        const notesOn = (word: string) => rules.notes.filter((note) => note.includes(word));
+        expect(notesOn("low_high")).toEqual([expect.stringMatching(/is not declared: CHECK \([`"]?low[`"]? < [`"]?high[`"]?\)\./)]);
+        expect(notesOn("state_known")).toEqual([expect.stringContaining("'live'")]);
+        expect(notesOn("COLLATE")).toEqual([`code: COLLATE ${pg ? '"C"' : "utf8mb4_bin"} is not declared — there is no column option for it.`]);
+        // MariaDB keeps a json_valid() CHECK for a JSON column, which its type declares.
+        expect(notesOn("meta")).toEqual([]);
+        if (pg) {
+          expect(notesOn("one_null")).toEqual([expect.stringContaining("without NULLS NOT DISTINCT:")]);
+          expect(notesOn("slot_later")).toEqual([expect.stringContaining("without DEFERRABLE:")]);
+          expect(notesOn("span_apart")).toEqual([expect.stringContaining("EXCLUDE USING gist (span WITH &&)")]);
+          expect(notesOn("a relation has no option")).toEqual([
+            expect.stringContaining("MATCH FULL"),
+            expect.stringContaining("DEFERRABLE INITIALLY DEFERRED"),
+          ]);
+        }
+        const [file] = await writeGenerated(join(tempDir, `${type}-rules`), new Map(entities.map((e) => [e.fileName, e.code])));
+        expect(typeCheck([file])).toEqual([]);
+        for (const note of rules.notes) expect(rules.code).toContain(note.replace(/^\w+: /, ""));
+      } finally {
+        await withConnection(drop);
+      }
+    }, 60000);
   },
 );

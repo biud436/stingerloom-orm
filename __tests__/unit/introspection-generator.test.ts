@@ -1416,6 +1416,7 @@ describe("IntrospectionGenerator", () => {
             primaryKey: ["id"],
             foreignKeys: [],
             indexes: [],
+            constraints: [],
           },
         ],
       });

@@ -23,6 +23,7 @@ import {
   TypeFidelity,
 } from "./DialectCatalog";
 import { parseSqlDefault } from "./sqlLiterals";
+import { readSqliteTableSql } from "./sqliteTableSql";
 import { OrmError } from "../../errors/OrmError";
 import { OrmErrorCode } from "../../errors/OrmErrorCode";
 
@@ -260,7 +261,9 @@ export class SqliteCatalogReader implements CatalogReader {
       .filter((row) => Number(field(row, "pk")) > 0)
       .sort((a, b) => Number(field(a, "pk")) - Number(field(b, "pk")))
       .map((row) => String(field(row, "name")));
-    const withoutRowid = await this.isWithoutRowid(name);
+    const statement = await this.createStatement(name);
+    const withoutRowid = /\bWITHOUT\s+ROWID\b/i.test(statement);
+    const clauses = readSqliteTableSql(statement);
 
     const columns = columnRows.map((row): ColumnIR => {
       const columnName = String(field(row, "name"));
@@ -289,25 +292,36 @@ export class SqliteCatalogReader implements CatalogReader {
         const value = parseSqliteDefault(rawDefault);
         if (value) column.default = value;
       }
+      const collation = clauses.collations.get(columnName.toLowerCase());
+      if (collation && collation.toUpperCase() !== "BINARY") column.collation = collation;
       return column;
     });
+
+    const foreignKeys = await this.readForeignKeys(name, primaryKey);
+    for (const fk of foreignKeys) {
+      const columns = fk.columns.map((column) => column.toLowerCase()).join();
+      if (clauses.deferredKeys.some((key) => key.join() === columns)) {
+        fk.undeclared = ["DEFERRABLE INITIALLY DEFERRED"];
+      }
+    }
 
     return {
       name,
       columns,
       primaryKey,
-      foreignKeys: await this.readForeignKeys(name, primaryKey),
+      foreignKeys,
       indexes: await this.readIndexes(name),
+      constraints: clauses.checks,
     };
   }
 
-  private async isWithoutRowid(table: string): Promise<boolean> {
+  private async createStatement(table: string): Promise<string> {
     const rows = normalizeRows(
       await this.query(
         sql`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ${table}`,
       ),
     );
-    return /\bWITHOUT\s+ROWID\b/i.test(text(field(rows[0], "sql")) ?? "");
+    return text(field(rows[0], "sql")) ?? "";
   }
 
   private async readForeignKeys(

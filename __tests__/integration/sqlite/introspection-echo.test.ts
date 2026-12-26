@@ -393,6 +393,31 @@ describe("[Integration] SQLite: introspection echo (table → entity → table)"
         expect(after.players.fks).toEqual(before.players.fks);
         expect(after.players.indexes).toEqual([{ unique: false, columns: ["name"] }]);
       }, 120000);
+
+      it("notes the constraints and clauses it does not declare", async () => {
+        const source = await seed([
+          `CREATE TABLE owners (id INTEGER PRIMARY KEY)`,
+          `CREATE TABLE rules (
+             id INTEGER PRIMARY KEY,
+             low INTEGER CHECK (low > 0),
+             high INTEGER,
+             code TEXT COLLATE NOCASE,
+             label TEXT COLLATE BINARY,
+             owner_id INTEGER REFERENCES owners(id) DEFERRABLE INITIALLY DEFERRED,
+             other_id INTEGER REFERENCES owners(id),
+             CONSTRAINT low_high CHECK (low < high)
+           )`,
+        ]);
+
+        const { entities } = await echo(source, style);
+
+        expect(entities.find((e) => e.tableName === "rules")!.notes).toEqual([
+          "A constraint is not declared: CHECK (low > 0). There is no entity option for it. Recreate it in a migration.",
+          'Constraint "low_high" is not declared: CHECK (low < high). There is no entity option for it. Recreate it in a migration.',
+          "code: COLLATE NOCASE is not declared — there is no column option for it.",
+          "owner: DEFERRABLE INITIALLY DEFERRED is not declared — a relation has no option for it.",
+        ]);
+      });
     },
   );
 });

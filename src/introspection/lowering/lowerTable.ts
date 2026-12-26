@@ -69,6 +69,13 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
     );
   }
 
+  for (const { name, definition } of table.constraints ?? []) {
+    notes.push(
+      `${name ? `Constraint "${name}"` : "A constraint"} is not declared: ${definition}. ` +
+        "There is no entity option for it. Recreate it in a migration.",
+    );
+  }
+
   // ── Which foreign keys become relations ─────────────────────────────────
   const relationFks: ForeignKeyIR[] = [];
   const relationColumns = new Set<string>();
@@ -145,6 +152,12 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
     if (!idx.unique && idx.columns.length === 1 && !relationOnly.has(idx.columns[0])) {
       propertyIndexed.add(idx.columns[0]);
       continue;
+    }
+    if (idx.undeclared) {
+      notes.push(
+        `Index "${idx.name}" is declared without ${idx.undeclared.join(" and ")}: ` +
+          "there is no index option for it.",
+      );
     }
     classIndexes.push({
       columns: idx.columns.map((c) => propertyOf.get(c) ?? c),
@@ -331,6 +344,9 @@ function lowerColumn(
         : `ON UPDATE ${col.onUpdate} is not declared — there is no column option for it.`,
     );
   }
+  if (col.collation) {
+    warnings.push(`COLLATE ${col.collation} is not declared — there is no column option for it.`);
+  }
   if (col.generatedExpression !== undefined) {
     warnings.push(
       "This is a generated column" +
@@ -415,6 +431,8 @@ function lowerRelation(
         "is not declared — a relation's join column has no default option.",
     );
   }
+  if (!declared.has(columnName)) warnings.push(...joinColumnCollation(col));
+  warnings.push(...undeclaredClauses(fk));
 
   const relation: ModelRelationField = {
     kind: "manyToOne",
@@ -472,8 +490,10 @@ function lowerCompositeRelation(
           "is not declared — a relation's join column has no default option.",
       );
     }
+    if (!declared.has(columnName)) warnings.push(...joinColumnCollation(col));
     return { column: columnName, type: choice.orm.type, nullable: col.nullable, referencedColumn };
   });
+  warnings.push(...undeclaredClauses(fk));
 
   const relation: ModelRelationField = {
     kind: "manyToOne",
@@ -489,6 +509,17 @@ function lowerCompositeRelation(
   if (fk.onUpdate !== "NO ACTION") relation.onUpdate = fk.onUpdate;
   if (warnings.length > 0) relation.warnings = warnings;
   return relation;
+}
+
+function joinColumnCollation(col: ColumnIR): string[] {
+  if (!col.collation) return [];
+  return [
+    `COLLATE ${col.collation} on "${col.name}" is not declared — a relation's join column has no option for it.`,
+  ];
+}
+
+function undeclaredClauses(fk: ForeignKeyIR): string[] {
+  return (fk.undeclared ?? []).map((clause) => `${clause} is not declared — a relation has no option for it.`);
 }
 
 /**
