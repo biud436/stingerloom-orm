@@ -457,6 +457,8 @@ async placeOrder(order: Order) {
 
 The two transactions commit separately; there is no two-phase commit across databases. A transaction opened inside another connection's does not hide the outer one, so `this.em` inside the analytics callback still joins the default transaction. Propagation follows the same rule: `REQUIRED` and `NESTED` look only for a transaction on their own connection, so `@Transactional({ connectionName: "analytics" })` inside a default transaction opens one on `"analytics"`.
 
+With a database per tenant, `@Transactional()` does not cover a tenant's writes. See [Transactions on a tenant's database](./multi-tenancy.md#transactions-on-a-tenant-s-database).
+
 The one way to run a manager's work on another connection is `em.transaction(cb, { connectionName })`: inside the callback, that manager's statements join the transaction on the named connection. Earlier versions ran every manager's statements in whichever transaction was active, so a manager on another connection read and wrote the wrong database.
 
 ### Transactions on SQLite

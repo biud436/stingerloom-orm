@@ -889,6 +889,29 @@ publicTenantBehavior: "throw"     // reject the call with MISSING_TENANT_CONTEXT
 
 Use `"throw"` in HTTP services where every request *must* set a tenant — a missing context becomes a fast-failing bug instead of a silent admin-DB write.
 
+### Transactions on a tenant's database
+
+`transaction()` of the `MultiTenantEntityManager` opens a transaction on the current tenant's database. `@Transactional()` does not look at the tenant: it opens one on the connection named by `connectionName`, or on `"default"`. If you called `register(options)` without a name, `"default"` is the admin database. If you registered the manager as `"app"`, the admin connection is `"app__admin"`, and `@Transactional()` without a `connectionName` throws `ORM_NOT_CONNECTED` unless another connection is named `"default"`.
+
+Inside a `@Transactional()` method, each write to a tenant commits on its own and stays when the method throws. Use `em.transaction()` for a tenant's writes:
+
+```typescript
+// BEGIN on the admin database
+@Transactional()
+async transfer(debit: Entry, credit: Entry) {
+  await this.em.save(Entry, debit);    // committed at once on the tenant's database
+  await this.em.save(Entry, credit);   // if this throws, the debit stays
+}
+
+// BEGIN on the tenant's database: both rows or none
+async transfer(debit: Entry, credit: Entry) {
+  await this.em.transaction(async () => {
+    await this.em.save(Entry, debit);
+    await this.em.save(Entry, credit);
+  });
+}
+```
+
 ### Cross-tenant transactions are forbidden
 
 A SQL transaction is bound to a single connection, which is bound to a single physical database. Switching tenants mid-transaction therefore can't preserve atomicity:

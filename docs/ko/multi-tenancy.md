@@ -893,6 +893,37 @@ publicTenantBehavior: "throw"     // MISSING_TENANT_CONTEXT로 거부
 
 모든 요청에 테넌트가 *반드시* 설정되어야 하는 HTTP 서비스에서는 `"throw"`를 권장합니다. 그러면 컨텍스트 누락이 아무도 모르게 admin DB에 쓰는 대신 즉시 드러나는 버그가 됩니다.
 
+### 테넌트 데이터베이스의 트랜잭션 {#transactions-on-a-tenant-s-database}
+
+`MultiTenantEntityManager`의 `transaction()`은 현재 테넌트의 데이터베이스에서 트랜잭션을 시작합니다. 반면 `@Transactional()`은 테넌트와 관계없이 `connectionName`으로 지정한 연결에서 트랜잭션을 시작합니다. 기본값은 `"default"`입니다. `register()`에 연결 이름을 넘기지 않았다면 `"default"`는 admin DB의 연결입니다. 이름을 `"app"`으로 등록했다면 admin DB의 연결 이름은 `"app__admin"`입니다. 이때 `"default"`라는 연결이 따로 없으면 `connectionName`을 지정하지 않은 `@Transactional()`은 `ORM_NOT_CONNECTED` 에러를 던집니다.
+
+`@Transactional()` 메서드 안에서 테넌트에 쓰는 작업은 하나하나 따로 커밋됩니다. 메서드가 에러를 던져도 이미 커밋된 행은 남습니다. 테넌트에 쓰는 작업은 `em.transaction()`으로 묶으세요.
+
+```typescript
+/**
+ * admin DB에서 트랜잭션을 시작합니다.
+ *
+ * 그래서 테넌트 DB에 저장한 행은 롤백되지 않습니다.
+ */
+@Transactional()
+async transfer(debit: Entry, credit: Entry) {
+  await this.em.save(Entry, debit);    // 테넌트 DB에 바로 커밋됩니다.
+  await this.em.save(Entry, credit);   // 여기서 에러가 나도 debit은 남습니다.
+}
+
+/**
+ * 테넌트 DB에서 트랜잭션을 시작합니다.
+ *
+ * 그래서 debit과 credit을 모두 저장하거나 모두 저장하지 않습니다.
+ */
+async transfer(debit: Entry, credit: Entry) {
+  await this.em.transaction(async () => {
+    await this.em.save(Entry, debit);
+    await this.em.save(Entry, credit);
+  });
+}
+```
+
 ### 테넌트 간 트랜잭션 금지 {#cross-tenant-transactions-are-forbidden}
 
 SQL 트랜잭션은 연결 하나에 묶이고 연결은 물리 DB 하나에 묶입니다. 그래서 트랜잭션 도중에 테넌트를 바꾸면 원자성(atomicity)을 보장하지 못합니다.
