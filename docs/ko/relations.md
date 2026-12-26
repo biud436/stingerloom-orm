@@ -246,13 +246,15 @@ author!: User;
 @Column과 병행 사용: `post.authorId = 5`처럼 외래 키 값에 직접 접근해야 하면 `@Column`과 `@RelationColumn`을 같은 이름으로 선언합니다. DDL에는 컬럼이 중복으로 생기지 않습니다. 조회한 외래 키 값은 그 `@Column`을 선언한 속성에만 들어갑니다. 속성 이름이 `{propertyName}Id`가 아니면 `{propertyName}Id` 속성에는 값을 넣지 않습니다.
 
 ```typescript
-@Column({ type: "int", name: "author_id" })
-authorId!: number;          // 외래 키에 직접 접근: post.authorId = 5
+@Column({ type: "int", name: "author_id", nullable: true })
+authorId!: number | null;   // 외래 키에 직접 접근: post.authorId = 5
 
 @ManyToOne(() => User, (user) => user.posts)
 @RelationColumn({ name: "author_id" })
-author!: User;
+author?: User | null;
 ```
+
+한 행에 관계와 외래 키 속성을 모두 지정하면 관계로 지정한 행의 키를 저장합니다. `save()`, `upsert()`, `insertMany()`처럼 행 객체를 받는 쓰기 메서드는 모두 이 규칙을 따릅니다. 그래서 `author`를 로드한 글에서 `post.authorId`만 바꾸면 작성자가 바뀌지 않습니다. `authorId`로 작성자를 바꾸려면 관계를 로드하지 않고 조회하거나 `post.author`를 `undefined`로 지정하세요. 외래 키를 비우려면 `post.author`와 `post.authorId`를 모두 `null`로 지정합니다.
 
 ### 레거시: joinColumn 옵션
 

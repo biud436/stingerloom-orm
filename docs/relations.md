@@ -248,13 +248,15 @@ author!: User;
 **Coexisting with @Column:** If you also need direct FK access (e.g., `post.authorId = 5`), declare both `@Column` and `@RelationColumn` with the same name. The DDL will not create a duplicate column. Reads put the foreign key into the property of that `@Column`, whatever its name, and not into `{propertyName}Id` as well.
 
 ```typescript
-@Column({ type: "int", name: "author_id" })
-authorId!: number;          // Direct FK access: post.authorId = 5
+@Column({ type: "int", name: "author_id", nullable: true })
+authorId!: number | null;   // Direct FK access: post.authorId = 5
 
 @ManyToOne(() => User, (user) => user.posts)
 @RelationColumn({ name: "author_id" })
-author!: User;
+author?: User | null;
 ```
+
+When a row holds both, every write that takes a row stores the key of the related row: `save()`, `upsert()`, `insertMany()` and the others. A post that was read with its `author` keeps that author when you change only `post.authorId`. To change it through `authorId`, read the post without the relation, or set `post.author = undefined`. To clear the key, set both `post.author` and `post.authorId` to `null`.
 
 ### Legacy: the joinColumn Option
 

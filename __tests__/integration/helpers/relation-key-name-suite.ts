@@ -475,15 +475,15 @@ export function defineRelationKeyNameSuite(label: string, options: () => Record<
         expect((await shelves()).map((row: any) => row.club_id)).toEqual([7, 7]);
       }, 60000);
 
-      it("the bulk writes take a key the row states, and save() the relation", async () => {
+      it("every write takes the relation when the row states a key too", async () => {
         const row = { id: 2, club_id: 7, club: { id: 8 } };
         await em.insertMany(e.Shelf, [{ ...row }]);
         const stored = async () => (await shelves()).find((shelf: any) => shelf.id === 2).club_id;
-        expect(await stored()).toBe(7);
-        await em.save(e.Shelf, { ...row });
         expect(await stored()).toBe(8);
-        await em.upsert(e.Shelf, { ...row }, ["id"]);
+        await em.save(e.Shelf, { ...row, club: { id: 7 } });
         expect(await stored()).toBe(7);
+        await em.upsert(e.Shelf, { ...row }, ["id"]);
+        expect(await stored()).toBe(8);
       }, 60000);
 
       it("a primary key made of join columns is read", async () => {
