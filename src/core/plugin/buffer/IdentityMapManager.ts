@@ -4,10 +4,8 @@ import { COLUMN_TOKEN } from "../../../decorators/Column";
 import { VERSION_TOKEN } from "../../../decorators/Version";
 import { CREATE_TIMESTAMP_TOKEN } from "../../../decorators/CreateTimestamp";
 import { UPDATE_TIMESTAMP_TOKEN } from "../../../decorators/UpdateTimestamp";
-import {
-  getTenantColumnMetadata,
-  isNonTenantEntity,
-} from "../../../decorators/TenantColumn";
+import { isNonTenantEntity } from "../../../decorators/TenantColumn";
+import { tenantFieldOf, type TenantField } from "../../entity-manager/tenant-field";
 import { ColumnMetadata } from "../../../scanner/ColumnScanner";
 import { FindOption } from "../../../dialects/FindOption";
 import { requestedRelationNames } from "../../RelationTree";
@@ -511,8 +509,8 @@ export class IdentityMapManager {
       if (!own || !("value" in own) || own.value === undefined) continue;
       if (own.value === null) {
         // A column the primary key or another relation's key also holds
-        // keeps its value, as save() leaves it.
-        if (!field.shared) values.set(field.property, null);
+        // keeps its value, as save() leaves it. So does the tenant column.
+        if (!field.shared && !this.keepsTenant(entityClass, field)) values.set(field.property, null);
         continue;
       }
       if (typeof own.value !== "object") {
@@ -967,6 +965,23 @@ export class IdentityMapManager {
     return "schema";
   }
 
+  /** The tenant column of `entityClass`, or null when its rows have none. */
+  private tenantFieldOf(entityClass: ClazzType<any>): TenantField | null {
+    if (this.tenantKeying(entityClass) !== "column") return null;
+    const columns: ColumnMetadata[] = Reflect.getMetadata(COLUMN_TOKEN, entityClass.prototype) ?? [];
+    return tenantFieldOf(entityClass, columns, this.ctx.em.getTenantColumnConfig!()!.name);
+  }
+
+  /**
+   * Whether `field` is the tenant column and clearing its relation leaves the
+   * column alone. Outside the tenant scope, a relation on that column alone
+   * clears it, as in save().
+   */
+  private keepsTenant(entityClass: ClazzType<any>, field: ForeignKeyField): boolean {
+    if (field.column !== this.tenantFieldOf(entityClass)?.column) return false;
+    return !!field.keyColumns || !(MetadataContext.isUnscoped() || MetadataContext.getCurrentTenant() === "public");
+  }
+
   /**
    * The `"<tenant>|"` prefix under the schema strategies: the current tenant,
    * or "" in the default (`"public"`) context, which reads the default schema
@@ -992,14 +1007,10 @@ export class IdentityMapManager {
     const keying = this.tenantKeying(entityClass);
     if (keying === null) return "";
     if (keying === "schema") return this.schemaTenantPrefix();
-    const config = this.ctx.em.getTenantColumnConfig!()!;
+    const { column, property } = this.tenantFieldOf(entityClass)!;
 
-    const userDeclared = getTenantColumnMetadata(entityClass);
-    const colName = userDeclared?.name ?? userDeclared?.propertyKey ?? config.name;
-    const propertyKey = userDeclared?.propertyKey ?? config.name;
-
-    const raw = instance[colName] ?? instance[propertyKey];
-    if (raw !== undefined && raw !== null) {
+    const raw = instance[column] ?? instance[property];
+    if (raw !== undefined && raw !== null && typeof raw !== "object") {
       return `${String(raw)}|`;
     }
     return `${MetadataContext.getCurrentTenant()}|`;

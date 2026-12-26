@@ -5,10 +5,8 @@ import { MetadataContext } from "../../metadata/MetadataContext";
 import { Conditions } from "../Conditions";
 import { OrmError } from "../../errors/OrmError";
 import { OrmErrorCode } from "../../errors/OrmErrorCode";
-import {
-  getTenantColumnMetadata,
-  isNonTenantEntity,
-} from "../../decorators/TenantColumn";
+import { isNonTenantEntity } from "../../decorators/TenantColumn";
+import { tenantFieldOf, type TenantField } from "./tenant-field";
 import { getEntitySchema } from "../../decorators/Entity";
 import {
   TenantQueryStrategy,
@@ -321,26 +319,12 @@ export class TenantScopeManager {
    * predicate against a column that does not exist.
    */
   resolveTenantColumnName<T>(entity: ClazzType<T>): string {
-    const userDeclared = getTenantColumnMetadata(entity);
-    if (userDeclared?.name) return userDeclared.name;
-    const propertyKey = userDeclared?.propertyKey ?? this.columnConfig!.name;
-    return this.resolveColumnNameForProperty(entity, propertyKey);
+    return this.tenantField(entity).column;
   }
 
-  /**
-   * The DB column the given property maps to, or the property key itself when
-   * the entity has no such column (or no metadata yet).
-   */
-  private resolveColumnNameForProperty<T>(
-    entity: ClazzType<T>,
-    propertyKey: string,
-  ): string {
-    const columns =
-      this.ctx.getResolver().resolveEntityMetadata(entity)?.columns ?? [];
-    const declared = columns.find(
-      (col) => (col.propertyKey ?? col.name) === propertyKey,
-    );
-    return declared?.name ?? propertyKey;
+  private tenantField<T>(entity: ClazzType<T>): TenantField {
+    const columns = this.ctx.getResolver().resolveEntityMetadata(entity)?.columns ?? [];
+    return tenantFieldOf(entity, columns, this.columnConfig!.name);
   }
 
   /**
@@ -370,19 +354,14 @@ export class TenantScopeManager {
       );
     }
 
-    // Determine where to write the tenant value:
-    //   - If the user declared @TenantColumn, use the property key they chose.
-    //   - Otherwise the column was implicitly injected; fall back to the column name.
-    const userDeclared = getTenantColumnMetadata(entity);
-    const propKey = userDeclared?.propertyKey ?? config.name;
-    const colName = userDeclared?.name ?? config.name;
+    const { property: propKey, column: colName, numeric } = this.tenantField(entity);
 
     const supplied =
       (item as any)[propKey] !== undefined
         ? (item as any)[propKey]
         : (item as any)[colName];
 
-    if (supplied !== undefined && supplied !== null && supplied !== tenant) {
+    if (supplied !== undefined && supplied !== null && String(supplied) !== tenant) {
       throw new OrmError(
         OrmErrorCode.TENANT_MISMATCH,
         `Tenant mismatch on INSERT into '${entity.name}': supplied tenant='${supplied}' ` +
@@ -391,9 +370,12 @@ export class TenantScopeManager {
       );
     }
 
-    (item as any)[propKey] = tenant;
+    // `1` for an integer column stays a number. In a text column SQLite would
+    // store the number as "1.0", which is another tenant.
+    const value = numeric ? (supplied ?? tenant) : tenant;
+    (item as any)[propKey] = value;
     if (propKey !== colName) {
-      (item as any)[colName] = tenant;
+      (item as any)[colName] = value;
     }
   }
 
@@ -420,15 +402,22 @@ export class TenantScopeManager {
     const tenant = MetadataContext.getCurrentTenant();
     if (tenant === "public") return;
 
-    const userDeclared = getTenantColumnMetadata(entity);
-    const propKey = userDeclared?.propertyKey ?? config.name;
-    const colName = this.resolveTenantColumnName(entity);
-    const supplied =
-      (item as any)[propKey] !== undefined
-        ? (item as any)[propKey]
-        : (item as any)[colName];
+    const { property: propKey, column: colName } = this.tenantField(entity);
+    const suppliedUnder = (item as any)[propKey] !== undefined ? propKey : colName;
+    const supplied = (item as any)[suppliedUnder];
+    if (supplied === undefined || supplied === null) return;
 
-    if (supplied !== undefined && supplied !== null && supplied !== tenant) {
+    // The property can be the relation that holds the column. Its key is
+    // checked where it is written (see assertSameTenant).
+    if (
+      this.ctx
+        .getResolver()
+        .resolveForeignKeyRelations(entity)
+        .some((rel) => rel.propertyKey === suppliedUnder)
+    ) {
+      return;
+    }
+    if (String(supplied) !== tenant) {
       const shown =
         typeof supplied === "string" || typeof supplied === "number"
           ? `'${supplied}'`
@@ -440,6 +429,26 @@ export class TenantScopeManager {
           `omit the tenant field, or run inside the matching context.`,
       );
     }
+  }
+
+  /**
+   * Rejects a value of another tenant that `source`, a relation or the
+   * property of its key, gives the tenant column. The column can belong to a
+   * relation's foreign key, for example in a key over `(tenant_id, user_id)`.
+   * A write takes its value from the context, never from the relation.
+   * Without a tenant context {@link applyTenantColumnOnInsert} refuses the
+   * INSERT itself.
+   */
+  assertSameTenant<T>(entity: ClazzType<T>, source: string, value: unknown): void {
+    const tenant = MetadataContext.getCurrentTenant();
+    if (tenant === "public" || value === undefined || value === null || String(value) === tenant) return;
+    const shown = typeof value === "object" ? "a SQL expression" : `'${String(value)}'`;
+    throw new OrmError(
+      OrmErrorCode.TENANT_MISMATCH,
+      `Tenant mismatch on a write of '${entity.name}': '${source}' gives the tenant column ${shown} while ` +
+        `MetadataContext tenant='${tenant}'. A write never moves a row between tenants. ` +
+        `Use a related row of the same tenant, or run inside the matching context.`,
+    );
   }
 
   /**
