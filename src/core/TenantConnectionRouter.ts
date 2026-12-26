@@ -179,8 +179,12 @@ export class TenantConnectionRouter {
     }
   }
 
-  /** Releases every tenant entry the router owns. */
+  /**
+   * Releases every tenant entry the router owns. One still being provisioned
+   * has no entry yet, so it is waited for: its pool would stay open.
+   */
   async releaseAll(): Promise<void> {
+    await Promise.allSettled(this.inFlight.values());
     const ids = [...this.entries.keys()];
     await Promise.all(ids.map((id) => this.release(id)));
   }

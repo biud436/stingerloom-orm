@@ -5,11 +5,12 @@ import { OrmErrorCode } from "./OrmErrorCode";
  * Thrown when an operation is attempted without an active database connection.
  */
 export class DatabaseNotConnectedError extends OrmError {
-  constructor() {
+  constructor(connectionName = "default") {
+    const named = connectionName !== "default";
     super(
       OrmErrorCode.NOT_CONNECTED,
-      `Database is not connected.`,
-      `Call entityManager.register(options) or entityManager.connect(options) before executing queries.`,
+      named ? `Connection '${connectionName}' was not found.` : `Database is not connected.`,
+      `Call entityManager.register(options${named ? `, "${connectionName}"` : ""}) or entityManager.connect(options${named ? `, "${connectionName}"` : ""}) before executing queries.`,
     );
     this.name = "DatabaseNotConnectedError";
   }

@@ -108,26 +108,28 @@ export class ConnectionLifecycle {
       this.host.useNamingStrategy(databaseClientOptions.namingStrategy);
     }
     await this.ctx.getManager().connect(databaseClientOptions, connectionName);
-    applyNamingStrategyToEntities(
-      this.ctx.getEntities(),
-      databaseClientOptions.namingStrategy,
-      this.ctx,
-    );
-    // Before any DDL, so a broken relation graph creates no tables. Not on
-    // attach(): an attached scope may be a subset of what another
-    // registration owns.
-    validateRelationGraph(this.ctx.getEntities(), this.ctx.getResolver(), connectionName, {
-      createsForeignKeys:
-        normalizeSynchronizePolicy(databaseClientOptions.synchronize).mode !== false,
-    });
-    await this.host.registerEntities();
+    await this.closingOnFailure(connectionName, async () => {
+      applyNamingStrategyToEntities(
+        this.ctx.getEntities(),
+        databaseClientOptions.namingStrategy,
+        this.ctx,
+      );
+      // Before any DDL, so a broken relation graph creates no tables. Not on
+      // attach(): an attached scope may be a subset of what another
+      // registration owns.
+      validateRelationGraph(this.ctx.getEntities(), this.ctx.getResolver(), connectionName, {
+        createsForeignKeys:
+          normalizeSynchronizePolicy(databaseClientOptions.synchronize).mode !== false,
+      });
+      await this.host.registerEntities();
 
-    // Install plugins (in array order)
-    if (databaseClientOptions.plugins) {
-      for (const plugin of databaseClientOptions.plugins) {
-        this.host.installPlugin(plugin);
+      // Install plugins (in array order)
+      if (databaseClientOptions.plugins) {
+        for (const plugin of databaseClientOptions.plugins) {
+          this.host.installPlugin(plugin);
+        }
       }
-    }
+    });
   }
 
   async connect(
@@ -142,7 +144,53 @@ export class ConnectionLifecycle {
 
     await this.host.getClient().connect(databaseClientOptions, connectionName);
 
-    await this.initializeFromConnection(databaseClientOptions, connectionName);
+    await this.closingOnFailure(connectionName, () =>
+      this.initializeFromConnection(databaseClientOptions, connectionName),
+    );
+  }
+
+  /**
+   * Runs `setup` on the connection just opened under `connectionName`. When
+   * it fails, that connection and the replica pools close before the error
+   * goes on: the caller got no manager to shut down, and an open MySQL pool
+   * keeps the process alive. Listeners, subscribers and plugins stay, so the
+   * same manager can register again.
+   */
+  private async closingOnFailure(
+    connectionName: string,
+    setup: () => Promise<void>,
+  ): Promise<void> {
+    const client = this.host.getClient();
+    const opened = client.getConnection(connectionName);
+    try {
+      await setup();
+    } catch (error) {
+      await this.closeOpened(connectionName, opened);
+      throw error;
+    }
+  }
+
+  /**
+   * Closes what a failed registration opened: the replica pools, and the
+   * connection under `connectionName` unless a later registration has
+   * replaced `opened`, and closed it, already.
+   */
+  async closeOpened(connectionName: string, opened?: unknown): Promise<void> {
+    const client = this.host.getClient();
+    try {
+      releaseNamingStrategyHolds(this.ctx);
+      await this.host.shutdownReplication();
+      if (
+        client.hasConnection(connectionName) &&
+        (opened === undefined || client.getConnection(connectionName) === opened)
+      ) {
+        await client.close(connectionName);
+      }
+    } catch (closeError) {
+      this.ctx
+        .getLogger()
+        .warn(`Error closing connection '${connectionName}' after a failed registration: ${closeError}`);
+    }
   }
 
   /**

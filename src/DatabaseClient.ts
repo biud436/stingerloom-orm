@@ -79,13 +79,35 @@ export class DatabaseClient {
     const connector = await this.createConnector(type);
     this.connectors.set(name, connector);
 
-    if (options.retry) {
-      await this.connectWithRetry(connector, options);
-    } else {
-      await connector.connect(options);
+    try {
+      if (options.retry) {
+        await this.connectWithRetry(connector, options);
+      } else {
+        await connector.connect(options);
+      }
+    } catch (error) {
+      await this.dropFailed(name, connector);
+      throw error;
     }
 
     return connector;
+  }
+
+  /**
+   * Forgets a connection that never opened. It stayed registered, one name
+   * more for each tenant database that could not be reached.
+   */
+  private async dropFailed(name: string, connector: IConnector): Promise<void> {
+    if (this.connectors.get(name) === connector) {
+      this.connectors.delete(name);
+      this.connectionsOptions.delete(name);
+      this.connectionsType.delete(name);
+    }
+    try {
+      await connector.close();
+    } catch {
+      // best effort — the error of connect() is the one to report
+    }
   }
 
   /**
@@ -184,10 +206,7 @@ export class DatabaseClient {
   public getConnection(name = "default"): IConnector {
     const connector = this.connectors.get(name);
     if (!connector) {
-      if (name === "default") {
-        throw new DatabaseNotConnectedError();
-      }
-      throw new Exception(`Connection '${name}' was not found.`, 500);
+      throw new DatabaseNotConnectedError(name);
     }
 
     return connector;
