@@ -8,6 +8,7 @@ import { resolveWhereClause } from "../WhereResolver";
 import sql, { Sql, join, raw, isSqlFragment, type RawValue } from "../../utils/sqlTag";
 import { DeleteResult } from "../../types/DeleteResult";
 import { Conditions } from "../Conditions";
+import { statedRelation } from "../LazyLoader";
 import { ResultTransformerFactory } from "../ResultTransformerFactory";
 import { shapeSingleTableRows } from "../SingleTableRows";
 import { EntityValidator } from "../EntityValidator";
@@ -2605,7 +2606,7 @@ export class WriteExecutor {
     itemFields: EntityFields,
     part = 0,
   ): unknown {
-    const relatedValue = itemFields[rel.propertyKey];
+    const relatedValue = statedRelation(itemFields, rel.propertyKey);
 
     if (relatedValue === null) {
       // A column the primary key or another relation's key also holds keeps

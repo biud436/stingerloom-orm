@@ -16,6 +16,7 @@ import { SchemaQualifiedStrategy, SearchPathStrategy } from "../../TenantQuerySt
 import { InheritanceResolver } from "../../InheritanceResolver";
 import { isTpcPolymorphicRoot } from "../../TpcUnionSource";
 import { rowClassOf } from "../../rowClass";
+import { markUnloaded } from "../../LazyLoader";
 import {
   RelationMetadataResolver,
   isCompositeJoin,
@@ -671,6 +672,7 @@ export class IdentityMapManager {
         get: () => target,
         set: assign,
       });
+      markUnloaded(child, relation);
     }
     this.pointedRelations = [];
   }

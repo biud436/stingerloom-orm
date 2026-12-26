@@ -12,6 +12,7 @@ import {
 import { getScannerInstance } from "../scanner/ScannerContainer";
 import { MetadataLayerRegistry } from "../scanner/MetadataScanner";
 import { cachedClassMetadata } from "./cachedClassMetadata";
+import { statedRelation } from "./LazyLoader";
 import {
   ENTITY_TOKEN,
   MANY_TO_ONE_TOKEN,
@@ -773,7 +774,7 @@ export class RelationMetadataResolver {
     row: Record<string, unknown>,
     part: number,
   ): unknown {
-    const related = row[rel.propertyKey];
+    const related = statedRelation(row, rel.propertyKey);
     if (related === undefined || related === null) return undefined;
     const composite = isCompositeJoin(rel);
     if (typeof related !== "object") return composite ? undefined : related;
