@@ -1683,11 +1683,11 @@ export class AggregationProcessor {
 ```sql
 -- The ORM fetches devices in batches of 500:
 -- Batch 1:
-SELECT * FROM "building_a"."devices" WHERE "isActive" = $1 LIMIT 500 OFFSET 0
+SELECT * FROM "building_a"."devices" WHERE "isActive" = $1 ORDER BY "id" ASC LIMIT 500 OFFSET 0
 -- Batch 2:
-SELECT * FROM "building_a"."devices" WHERE "isActive" = $1 LIMIT 500 OFFSET 500
+SELECT * FROM "building_a"."devices" WHERE "isActive" = $1 ORDER BY "id" ASC LIMIT 500 OFFSET 500
 -- Batch 3:
-SELECT * FROM "building_a"."devices" WHERE "isActive" = $1 LIMIT 500 OFFSET 1000
+SELECT * FROM "building_a"."devices" WHERE "isActive" = $1 ORDER BY "id" ASC LIMIT 500 OFFSET 1000
 -- ...continues until a batch returns fewer than 500 rows
 ```
 
@@ -1976,7 +1976,7 @@ SELECT "alert".*, "rule".*
 FROM "building_a"."alerts" "alert"
 LEFT JOIN "building_a"."alert_rules" "rule" ON "alert"."alert_rule_id" = "rule"."id"
 WHERE "rule"."device_id" = $1 AND "alert"."acknowledged" = $2
-ORDER BY "alert"."firedAt" DESC
+ORDER BY "alert"."firedAt" DESC, "alert"."id" DESC
 LIMIT 50
 -- Parameters: [1, false]
 ```

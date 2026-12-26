@@ -114,6 +114,10 @@ export abstract class SelectQueryBuilderRelationJoins<T> extends SelectQueryBuil
     const builder = new JoinOnBuilder(internalState(this).columnResolver);
     onBuilder(builder);
     const condition = builder.build();
+    const key = metadata.columns
+      .filter((column: ColumnMetadata) => column.options?.primary)
+      .map((column: ColumnMetadata) => `${this.em.wrap(alias)}.${this.em.wrap(column.name)}`);
+    if (type !== "RIGHT" && builder.fixes(key)) internalState(this).toOneAliases.add(alias);
 
     this.joinClauses.push({
       type,

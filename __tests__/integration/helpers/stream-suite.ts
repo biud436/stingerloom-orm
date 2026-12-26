@@ -282,6 +282,19 @@ export function defineStreamSuite(label: string, options: Partial<DatabaseClient
         expect(lines(paged)).toEqual(lines(await em.find<any>(entity(), option() as any)));
       }, 60000);
 
+      it.each<[string, () => any, () => object]>([
+        ["distinct on columns without the key", () => model.Author, () => ({ select: ["name", "grp"], distinct: true, ...byGroup })],
+        ["distinct over a JOINED subclass", () => model.Dog, () => ({ select: ["grp"], distinct: true, ...byGroup })],
+        ["distinct over a TABLE_PER_CLASS root", () => model.Asset, () => ({ select: ["grp"], distinct: true, ...byGroup })],
+        ["grouped", () => model.Author, () => ({ select: ["grp", "name"], groupBy: ["grp", "name"], ...byGroup })],
+        ["distinct on some of its group keys", () => model.Author, () => ({ select: ["name"], distinct: true, groupBy: ["name", "grp"] })],
+      ])("find() %s", async (_name, entity, option) => {
+        const paged = await pages((page) => em.find<any>(entity(), { ...option(), ...windowOf(page) } as any));
+        const read = await em.find<any>(entity(), option() as any);
+        expect(read.length).toBeGreaterThan(SIZE);
+        expect(lines(paged)).toEqual(lines(read));
+      }, 60000);
+
       it.each<[string, (page: number) => Promise<any[]>]>([
         ["find() with skip and take", (page) => em.find(model.Author, { ...byGroup, ...windowOf(page) } as any)],
         // The first page of a caller that only sets `skip` when there is one.
@@ -296,6 +309,24 @@ export function defineStreamSuite(label: string, options: Partial<DatabaseClient
           (await em.createQueryBuilder(model.Author, "a").orderBy({ grp: "ASC" }).paginatePartial({ page, pageSize: SIZE })).data],
       ])("%s", async (_name, read) => {
         expect(sortedIds(await pages(read))).toEqual(sortedIds(await em.find(model.Author)));
+      }, 60000);
+
+      it.each<[string, () => any]>([
+        ["joined to its parent by hand", () =>
+          em.createQueryBuilder(model.Book, "b").leftJoin(model.Author, "a", (j) => j.on("b.author_id", "=", "a.id")).orderBy({ title: "ASC" })],
+        ["joined to its children by hand, one row per child", () =>
+          em.createQueryBuilder(model.Author, "a").leftJoin(model.Book, "b", (j) => j.on("b.author_id", "=", "a.id")).addSelect("b.title", "title").orderBy({ grp: "ASC" })],
+        ["distinct on an alias without quotes", () =>
+          em.createQueryBuilder(model.Author, "a").selectRaw(["UPPER(name) AS upper_name"]).setDistinct()],
+        ["distinct on some of its group keys", () =>
+          em.createQueryBuilder(model.Author, "a").select(["name"]).setDistinct().groupBy(["name", "grp"])],
+        ["with a scalar subquery inside an expression", () =>
+          em.createQueryBuilder(model.Author, "a").orderBy({ grp: "ASC" }).addSelect("COALESCE((SELECT COUNT(*) FROM " + em.wrap(model.tables.book) + "), 0)", "n")],
+      ])("paginatePartial() %s", async (_name, build) => {
+        const paged = await pages(async (page) => (await build().paginatePartial({ page, pageSize: SIZE })).data);
+        const read = await build().getPartialMany();
+        expect(read.length).toBeGreaterThan(SIZE);
+        expect(lines(paged)).toEqual(lines(read));
       }, 60000);
 
       it("paginate() with the children selected, counting root entities", async () => {
@@ -319,6 +350,13 @@ export function defineStreamSuite(label: string, options: Partial<DatabaseClient
         const builder = em.createQueryBuilder(model.Author, "a").orderBy({ grp: "ASC" });
         expect(orderOf(builder.limit(20).offset(20).getSql().text)).toBe("a.grp ASC");
         expect(orderOf((builder as any).pageOf(2, 20).getSql().text)).toBe("a.grp ASC, a.id ASC");
+        // A key that matches one row at most stays out: MariaDB would sort the whole join.
+        const orderOfJoin = (on: (join: any) => any): string =>
+          orderOf((em.createQueryBuilder(model.Book, "b").leftJoin(model.Author, "a", on) as any).pageOf(1, 20).getSql().text);
+        expect(orderOfJoin((j) => j.on("b.author_id", "=", "a.id"))).toBe("b.id ASC");
+        expect(orderOfJoin((j) => j.on("a.id", "=", "b.author_id").onNotNull("a.name"))).toBe("b.id ASC");
+        expect(orderOfJoin((j) => j.on("b.author_id", ">=", "a.id"))).toBe("b.id ASC, a.id ASC");
+        expect(orderOfJoin((j) => j.on("a.grp", "=", "b.id"))).toBe("b.id ASC, a.id ASC");
         if (options.type === "sqlite") return;
         const lock = LockMode.PESSIMISTIC_WRITE;
         expect(find(model.Author, { ...byGroup, take: 20, lock })).toBe("grp ASC");

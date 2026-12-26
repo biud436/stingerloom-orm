@@ -950,7 +950,7 @@ const results = await em.find(Post, {
 SELECT * FROM "post"
 WHERE to_tsvector('english', "title") @@ plainto_tsquery('english', $1)
   AND "isPublished" = $2
-ORDER BY "createdAt" DESC
+ORDER BY "createdAt" DESC, "id" DESC
 LIMIT 20
 -- parameters: ['typescript', true]
 ```

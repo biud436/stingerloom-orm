@@ -1787,8 +1787,10 @@ export class ReadExecutor {
    *
    * The primary key completes the order, with the discriminator for a
    * TABLE_PER_CLASS root, whose tables number their rows independently. A
-   * `groupBy` read is completed with its group keys and a `distinct` one with
-   * its selected columns, which are what sets their rows apart. The added keys
+   * `distinct` read is completed with its selected columns and a `groupBy` one
+   * with its group keys, which are what sets their rows apart. A
+   * TABLE_PER_CLASS root and a JOINED child read every column whatever
+   * `select` says, so the key orders them with `distinct` too. The added keys
    * follow the last direction, so an index on the ordered column still serves
    * the read.
    */
@@ -1796,10 +1798,12 @@ export class ReadExecutor {
     const { orderBy, groupBy, distinct, select } = findOption;
 
     let keys: string[];
-    if (groupBy && groupBy.length > 0) {
-      keys = groupBy as string[];
-    } else if (distinct && select) {
+    const readsEveryColumn =
+      isTpcPolymorphicRoot(this.inheritanceResolver, entity) || isJoinedChild(this.inheritanceResolver, entity);
+    if (distinct && select && !readsEveryColumn) {
       keys = this.ctx.resolveSelectColumns<T>(select);
+    } else if (groupBy && groupBy.length > 0) {
+      keys = groupBy as string[];
     } else {
       keys = (this.resolver.resolveEntityMetadata(entity)?.columns ?? [])
         .filter((column: ColumnMetadata) => column.options?.primary)

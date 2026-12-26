@@ -19,6 +19,7 @@ import { OrmErrorCode } from "../../../errors/OrmErrorCode";
  */
 export class JoinOnBuilder {
   private conditions: Sql[] = [];
+  private readonly equalColumns = new Set<string>();
 
   constructor(
     private readonly columnResolver: (ref: string) => string,
@@ -34,6 +35,9 @@ export class JoinOnBuilder {
     const left = this.columnResolver(leftRef);
     const right = this.columnResolver(rightRef);
     this.conditions.push(Conditions.compareColumns(left, operator, right));
+    if (operator.trim() === "=" && leftRef.split(".")[0] !== rightRef.split(".")[0]) {
+      this.equalColumns.add(left).add(right);
+    }
     return this;
   }
 
@@ -53,6 +57,7 @@ export class JoinOnBuilder {
     const col = this.columnResolver(ref);
     const op = operator.trim().toUpperCase();
     this.conditions.push(sql`${raw(col)} ${raw(op)} ${value}`);
+    if (op === "=") this.equalColumns.add(col);
     return this;
   }
 
@@ -142,6 +147,15 @@ export class JoinOnBuilder {
     }
     this.conditions.push(Conditions.in(col, values as any[]));
     return this;
+  }
+
+  /**
+   * @internal Whether every one of `columns`, as the resolver writes them,
+   * has to equal a value or a column of another table. The conditions are all
+   * joined by AND, so a key fixed this way matches one row at most.
+   */
+  fixes(columns: readonly string[]): boolean {
+    return columns.length > 0 && columns.every((column) => this.equalColumns.has(column));
   }
 
   /** @internal Build the combined ON condition. */
