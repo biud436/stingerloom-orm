@@ -235,7 +235,7 @@ This holds for `save()`, `saveMany()`, `insertMany()`, `insertManyAndReturn()`, 
 - **A plain object** has no class to go by. It is written as the class you name, so `em.save(Payment, { amount: 50 })` stores a `Payment`.
 - **A list with several classes** is written in its order. Each run of rows of one class takes the statements a list of that class would take. Put rows of the same class next to each other to keep the number of statements low.
 - **An object of a JOINED (TPT) subclass** is refused by `insertMany()`, `insertManyAndReturn()`, `upsert()`, `insertIgnore()` and `batchUpsert()`, as the subclass itself is. They write a single table. Use `save()` or `saveMany()` there.
-- **`createInsertBuilder(Payment)`** is the exception: it builds an INSERT for the class you name, whatever `values()` holds.
+- **`createInsertBuilder(Payment)`** does not look at the class of the object: it builds an INSERT for the class you name, whatever `values()` holds.
 - **Events** carry the class of the object. A subscriber whose `listenTo()` returns `Payment` is not called for a `CreditCardPayment`.
 - **A key of a row of another class** is not taken over: with STI and TPT, `save()` throws for a `CreditCardPayment` whose key belongs to a `Payment` or a `BankTransferPayment`.
 - **A TPC root** holds only its own rows, so a foreign key or join table that references it refuses a subclass row. See [Relations on the Root](./inheritance-tpc.md#relations-on-the-root).

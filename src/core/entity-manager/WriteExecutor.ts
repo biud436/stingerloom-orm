@@ -1764,7 +1764,7 @@ export class WriteExecutor {
         entity.name,
         parentAffected === null
           ? "save() attempted an UPDATE but no row matched the primary key."
-          : `save() attempted an UPDATE but the row with this primary key is not a ${entity.name}.`,
+          : `save() attempted an UPDATE but the row with this primary key has no part in the table of ${entity.name}: it is a row of another class.`,
       );
     };
 
@@ -1959,7 +1959,7 @@ export class WriteExecutor {
     const runs = rowRunsOf(entity, items);
     if (runs.length === 0) return [];
     if (runs.length === 1) return this.saveRun(runs[0].rowClass, items);
-    const saved = await this.cascadeHandler.collectingStored((add) =>
+    const saved = await this.cascadeHandler.collectingStored(items, (add) =>
       this.writeRuns(runs, async (run, session) => {
         const rows = await this.saveRun(run.rowClass, run.rows, session);
         add(run.rows, rows);

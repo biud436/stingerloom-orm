@@ -291,16 +291,19 @@ export class CascadeProcessor {
         if (!hasCascade(rel.cascade, "insert") && !hasCascade(rel.cascade, "update")) continue;
         const children = readLoadedRelationValue(instance, rel.propertyKey);
         if (!Array.isArray(children)) continue;
-        const childEntity = rel.getRelatedEntity();
-        if (this.keyFieldsOf(childEntity, rel.mappedBy).length === 0) continue;
+        const relatedEntity = rel.getRelatedEntity();
         for (const child of children) {
-          if (queued.has(child)) yield { child, childEntity, relation: rel.mappedBy, parent: instance };
+          if (!queued.has(child)) continue;
+          const childEntity = rowClassOf(relatedEntity, child);
+          if (this.keyFieldsOf(childEntity, rel.mappedBy).length === 0) continue;
+          yield { child, childEntity, relation: rel.mappedBy, parent: instance };
         }
       }
       for (const rel of this.savedCounterparts(entity)) {
         const child = readLoadedRelationValue(instance, rel.property);
         if (queued.has(child)) {
-          yield { child, childEntity: rel.relatedEntity, relation: rel.relation, parent: instance };
+          const childEntity = rowClassOf(rel.relatedEntity, child);
+          yield { child, childEntity, relation: rel.relation, parent: instance };
         }
       }
     }

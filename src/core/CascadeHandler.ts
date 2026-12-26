@@ -94,22 +94,43 @@ const cascadeChain = new AsyncLocalStorage<ReadonlySet<object>>();
  */
 const storedBatch = new AsyncLocalStorage<StoredRows>();
 
-/** The rows a `saveMany()` stored so far, by the object each was given as, with those of the calls around it. */
+/**
+ * The rows a `saveMany()` of `items` stored so far, by the object each was
+ * given as, with those of the calls around it.
+ *
+ * Only a cascade of the items takes them for stored. A hook or subscriber
+ * that changes one of them and saves it, or a row that refers to it, on its
+ * own starts another cascade, and that one writes the change.
+ */
 class StoredRows {
   private readonly rows = new Map<object, unknown>();
+  private readonly items: ReadonlySet<unknown>;
 
-  constructor(private readonly outer?: StoredRows) {}
+  constructor(
+    items: readonly unknown[],
+    private readonly outer?: StoredRows,
+  ) {
+    this.items = new Set(items);
+  }
 
   add(items: readonly unknown[], rows: readonly unknown[]): void {
     items.forEach((item, i) => this.rows.set(item as object, rows[i]));
   }
 
   has(item: object): boolean {
-    return this.rows.has(item) || this.outer?.has(item) === true;
+    return this.holds(item) || this.outer?.has(item) === true;
   }
 
   get(item: object): unknown {
-    return this.rows.has(item) ? this.rows.get(item) : this.outer?.get(item);
+    return this.holds(item) ? this.rows.get(item) : this.outer?.get(item);
+  }
+
+  private holds(item: object): boolean {
+    if (!this.rows.has(item)) return false;
+    for (const saved of cascadeChain.getStore() ?? []) {
+      if (this.items.has(saved)) return true;
+    }
+    return false;
   }
 
   clear(): void {
@@ -340,20 +361,21 @@ export class CascadeHandler {
     run: () => Promise<R>,
   ): Promise<R> {
     if (!this.savesDependentRows(entity)) return run();
-    return this.collectingStored((add) => {
+    return this.collectingStored(items, (add) => {
       add(items, rows);
       return run();
     });
   }
 
   /**
-   * Runs `run`, which reports the rows it stores as it goes. A cascade that
-   * reaches one of them later on leaves it alone.
+   * Runs `run`, a save of `items` that reports the rows it stores as it
+   * goes. A cascade of a later item that reaches one of them leaves it alone.
    */
   async collectingStored<R>(
+    items: readonly unknown[],
     run: (add: (items: readonly unknown[], rows: readonly unknown[]) => void) => Promise<R>,
   ): Promise<R> {
-    const stored = new StoredRows(storedBatch.getStore());
+    const stored = new StoredRows(items, storedBatch.getStore());
     try {
       return await storedBatch.run(stored, () => run((items, rows) => stored.add(items, rows)));
     } finally {

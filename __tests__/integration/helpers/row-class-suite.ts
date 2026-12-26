@@ -300,6 +300,26 @@ export function defineRowClassSuite(
         expect(seen(await em.save(fixture.Animal, Object.assign(saved, { barks: 4 })))).toMatchObject({ barks: 4 });
       });
 
+      it("write a row of the list again when a subscriber changes it", async () => {
+        await connect({ generatedKeys: true });
+        const dog = make(fixture.Dog, { name: "rex", barks: 3 });
+        const subscriber = {
+          listenTo: () => fixture.Cat,
+          afterInsert: async () => {
+            dog.name = "max";
+            await em.save(fixture.Owner, { id: 1, best: dog });
+          },
+        };
+        em.addSubscriber(subscriber);
+        try {
+          // The subscriber joins the transaction of the caller.
+          await em.transaction(() => em.saveMany(fixture.Animal, [dog, make(fixture.Cat, { name: "tom", lives: 9 })]));
+        } finally {
+          em.removeSubscriber(subscriber);
+        }
+        expect((await stored()).map((row: any) => row.name).sort()).toEqual(["max", "tom"]);
+      });
+
       it("apply the validation and the subscribers of the class", async () => {
         await connect();
         const heard: string[] = [];
@@ -322,8 +342,8 @@ export function defineRowClassSuite(
         await connect({ generatedKeys: true });
         const animal = await em.save(fixture.Animal, { name: "rex" });
         const id = Number(animal.id);
-        await expect(em.save(fixture.Animal, rex({ id, name: "changed" }))).rejects.toThrow(/no row|is not a Dog/);
-        await expect(em.save(fixture.Dog, { id, name: "changed" })).rejects.toThrow(/no row|is not a Dog/);
+        await expect(em.save(fixture.Animal, rex({ id, name: "changed" }))).rejects.toThrow(/no row|row of another class/);
+        await expect(em.save(fixture.Dog, { id, name: "changed" })).rejects.toThrow(/no row|row of another class/);
         expect(await stored()).toEqual([{ as: "Animal", id, name: "rex" }]);
       });
 
@@ -457,6 +477,21 @@ export function defineRowClassSuite(
     // JOINED its table would get a column of that name next to the root's.
     const describeSharedColumn = strategy === "JOINED" ? describe.skip : describe;
     describeSharedColumn("a subclass that declares the join column", () => {
+      it("is listed by preview() with the key when both are persisted", async () => {
+        await connect({ declaresKey: true });
+        const dog = rex();
+        const buffer = em.buffer();
+        buffer.persist(make(fixture.Owner, { id: 4, pets: [dog] }));
+        buffer.persist(dog);
+        const [listed] = buffer.preview().filter((entry: any) => entry.entity === "Dog");
+        expect(listed.data).toMatchObject({ ownerKey: 4 });
+        expect(listed.data).not.toHaveProperty("ownerId");
+        await buffer.flush();
+        expect(await em.query(`SELECT owner_id FROM ${strategy === "SINGLE_TABLE" ? ANIMAL : DOG}`)).toEqual([
+          expect.objectContaining({ owner_id: 4 }),
+        ]);
+      });
+
       it.each(["save()", "the write buffer"])("is stored with the key of its parent by %s", async (writer) => {
         await connect({ declaresKey: true });
         const owner = make(fixture.Owner, { id: 4, pets: [rex(), tom()] });
