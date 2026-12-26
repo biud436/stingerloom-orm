@@ -249,14 +249,14 @@ author!: User;
 
 ```typescript
 @Column({ type: "int", name: "author_id" })
-authorId!: number;          // Direct FK access: post.authorId = 5
+authorId!: number | null;   // Direct FK access: post.authorId = 5
 
 @ManyToOne(() => User, (user) => user.posts)
 @RelationColumn({ name: "author_id" })
-author!: User;
+author?: User | null;
 ```
 
-When a row states both, every write stores the key of the relation: `save()`, `insertMany()`, `upsert()` and the other bulk writes. A post that was read with its `author` keeps that author when you change only `post.authorId`. To change it through `authorId`, read the post without the relation, or set `post.author = undefined`.
+When a row holds both, every write that takes a row stores the key of the related row: `save()`, `upsert()`, `insertMany()` and the others. A post that was read with its `author` keeps that author when you change only `post.authorId`. To change it through `authorId`, read the post without the relation, or set `post.author = undefined`. To clear the key, set both `post.author` and `post.authorId` to `null`.
 
 ### Legacy: the joinColumn Option
 

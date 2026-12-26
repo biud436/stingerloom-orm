@@ -9,6 +9,7 @@
  * related row had no effect on those paths.
  */
 import "reflect-metadata";
+import { randomUUID } from "node:crypto";
 import {
   Column,
   Entity,
@@ -23,7 +24,7 @@ import { WriteExecutor } from "../../../src/core/entity-manager/WriteExecutor";
 import { TransactionSessionManager } from "../../../src/dialects/TransactionSessionManager";
 import { createTestConnection } from "./test-connection";
 
-const TABLES = ["sk_ticket", "sk_seat", "sk_pass", "sk_plot", "sk_club", "sk_zone"];
+const TABLES = ["sk_badge", "sk_guest", "sk_ticket", "sk_seat", "sk_pass", "sk_plot", "sk_club", "sk_zone"];
 
 function define() {
   @Entity({ name: "sk_club" })
@@ -85,7 +86,21 @@ function define() {
     club!: any;
   }
 
-  return { Club, Zone, Seat, Pass, Plot, Ticket };
+  @Entity({ name: "sk_guest" })
+  class Guest {
+    @PrimaryGeneratedColumn("uuid") id!: string;
+  }
+
+  /** A generated key that is also the key of the related row. */
+  @Entity({ name: "sk_badge" })
+  class Badge {
+    @PrimaryGeneratedColumn("uuid") id!: string;
+    @OneToOne(() => Guest)
+    @RelationColumn({ name: "id" })
+    guest!: any;
+  }
+
+  return { Club, Zone, Seat, Pass, Plot, Ticket, Guest, Badge };
 }
 
 export function defineStatedKeySuite(label: string, options: () => Record<string, any>): void {
@@ -111,7 +126,7 @@ export function defineStatedKeySuite(label: string, options: () => Record<string
     }, 60000);
 
     beforeEach(async () => {
-      for (const Target of [e.Seat, e.Pass, e.Plot, e.Ticket]) await em.clear(Target);
+      for (const Target of [e.Seat, e.Pass, e.Plot, e.Ticket, e.Badge, e.Guest]) await em.clear(Target);
     });
     afterEach(() => jest.restoreAllMocks());
 
@@ -130,18 +145,36 @@ export function defineStatedKeySuite(label: string, options: () => Record<string
         await buffer.flush();
       }],
     ];
-    const keyed = (Target: any, row: any, i: number) => (Target === e.Pass ? row : { id: 100 + i, ...row });
+    const keyed = (Target: any, row: any, i: number) => (Target === e.Pass || Target === e.Badge ? row : { id: 100 + i, ...row });
 
-    describe.each(inserts)("%s", (_name, insert) => {
+    describe.each(inserts)("%s", (name, insert) => {
       it("takes the key of the relation, whatever form it has", async () => {
         await insert(e.Seat, [
           { clubRef: 7, club: { id: 8 }, guestId: 7, guest: { id: 9 } },
-          { clubRef: 7, club: 8, guestId: 9, guest: null },
+          { clubRef: 7, club: 8, guestId: null, guest: null },
           { clubRef: 7 },
           { club: { id: 9 } },
         ]);
         const seats = await em.find(e.Seat, { orderBy: { id: "ASC" } });
         expect(seats.map((seat: any) => [seat.clubRef, seat.guestId])).toEqual([[8, 9], [8, null], [7, null], [9, null]]);
+      });
+
+      // A read leaves `null` beside the key when the related row is
+      // soft-deleted. save() and a buffer take it for a cleared relation.
+      it("does with an empty relation beside a key what it did before", async () => {
+        const clears = name === "save()" || name === "a write buffer";
+        await insert(e.Seat, [{ clubRef: 7, club: null }]);
+        expect((await em.findOne(e.Seat, { where: {} })).clubRef).toBe(clears ? null : 7);
+        await insert(e.Plot, [{ zoneRegion: 1, zoneNo: 1, zone: null }]);
+        const [plot] = await em.find(e.Plot, {});
+        expect([plot.zoneRegion, plot.zoneNo]).toEqual(clears ? [null, null] : [1, 1]);
+      });
+
+      it("takes a primary key that a relation holds too from the related row", async () => {
+        const [guest, other] = [randomUUID(), randomUUID()];
+        await em.insertMany(e.Guest, [{ id: guest }, { id: other }]);
+        await insert(e.Badge, [{ guest: { id: guest } }, { guest: { id: other } }]);
+        expect((await em.find(e.Badge, {})).map((badge: any) => badge.id).sort()).toEqual([guest, other].sort());
       });
 
       it("keeps the declared key when the relation states none", async () => {
@@ -153,7 +186,7 @@ export function defineStatedKeySuite(label: string, options: () => Record<string
       it("takes each column of a key over several columns", async () => {
         await insert(e.Plot, [
           { zoneRegion: 1, zoneNo: 1, zone: { region: 2, no: 2 } },
-          { zoneRegion: 1, zoneNo: 1, zone: null },
+          { zoneRegion: null, zoneNo: null, zone: null },
           { zoneRegion: 1, zoneNo: 1 },
         ]);
         const plots = await em.find(e.Plot, { orderBy: { id: "ASC" } });

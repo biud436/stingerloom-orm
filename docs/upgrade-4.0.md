@@ -222,6 +222,7 @@ An index on the ordered column still serves these reads ([Rows With Equal Values
 - A row of a multi-row INSERT that leaves out a column other rows set gets the column's default, not NULL.
 - `save()` with an assigned or composite key updates an existing row and inserts a new one, instead of choosing by how the key is generated.
 - `@UniqueIndex`, `@Index` and conflict targets accept a relation's property name and use its join column.
+- `insertMany()`, `upsert()` and the other methods that write row objects store the key of the related row when a row holds both the relation and its key property, as `save()` does. 3.x stored the property ([@RelationColumn Decorator](./relations.md#relationcolumn-decorator)).
 - On MySQL / MariaDB, `upsert()`, `batchUpsert()` and `insertIgnore()` log a warning once per entity when another unique key can decide the conflict.
 - `save()`, the bulk writes, cascades and the write buffer write an object of an `@Inheritance` subclass as its own class, also where you name the root. The bulk writes refuse an object of a `JOINED` subclass ([Saving a Subclass Through the Root](./inheritance-mapping.md#saving-a-subclass-through-the-root)).
 - The write buffer writes the foreign key of a `@ManyToOne` / owning `@OneToOne`, runs the entity's lifecycle hooks on flush, and checks the tenant of both rows before it links a `@ManyToMany` collection.

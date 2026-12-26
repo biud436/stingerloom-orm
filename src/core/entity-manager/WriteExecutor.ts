@@ -159,12 +159,15 @@ function shadowField(rel: ForeignKeyRelation, itemFields: EntityFields, part: nu
 
 /**
  * Whether a bulk write takes the key of `rel` from the relation rather than
- * from `property`, which declares the join column. A stated relation wins,
- * as in save(): a row that was read holds the old key under the property and
- * the new one in the relation.
+ * from `property`, which declares the join column. A related row wins, as in
+ * save(): a row that was read holds the old key under the property and the
+ * new one in the relation. `null` does not: a read leaves it there, beside
+ * the key, when the related row is soft-deleted or otherwise out of sight.
  */
 function takesRelatedKey(rel: ForeignKeyRelation, itemFields: EntityFields, property: string): boolean {
-  return itemFields[property] === undefined || statedRelation(itemFields, rel.propertyKey) !== undefined;
+  if (itemFields[property] === undefined) return true;
+  const related = statedRelation(itemFields, rel.propertyKey);
+  return related !== undefined && related !== null;
 }
 
 /** The value a row holds under `property`, which may be a declared column, as a statement binds it. */
@@ -2904,6 +2907,12 @@ export class WriteExecutor {
         const strategy = col.options?.generationStrategy;
         if (!strategy || strategy === "increment") continue;
         if (itemFields[this.ctx.propKey(col)] != null) continue;
+        // A key that a relation holds too is the related row's.
+        const related = this.relatedKey(entity, col.name, this.ctx.propKey(col), itemFields);
+        if (related !== undefined && !isSqlFragment(related)) {
+          itemFields[this.ctx.propKey(col)] = carriedKeyValue(entity, col, related);
+          continue;
+        }
         if (strategy === "uuid") {
           itemFields[this.ctx.propKey(col)] = randomUUID();
         } else if (strategy === "uuid-v7") {
@@ -4152,8 +4161,8 @@ export class WriteExecutor {
     const values = fieldsOf(row);
     return readBack.keyProperties.map((property) => {
       const columnName = this.columnNameForProperty(metadata, property);
-      const related = this.relatedKey(entity, columnName, values);
-      if (related !== undefined && related !== null && !isSqlFragment(related)) {
+      const related = this.relatedKey(entity, columnName, property, values);
+      if (related !== undefined && !isSqlFragment(related)) {
         return Conditions.equals(this.ctx.wrap(columnName), related);
       }
       const value = values[property];
@@ -4171,11 +4180,18 @@ export class WriteExecutor {
     });
   }
 
-  /** The key a relation of the row gives `columnName`, or undefined when no stated relation holds that column. */
-  private relatedKey<T>(entity: ClazzType<T>, columnName: string, itemFields: EntityFields): unknown {
+  /** The key a bulk write takes for `columnName` from a relation of the row, if any (see {@link takesRelatedKey}). */
+  private relatedKey<T>(
+    entity: ClazzType<T>,
+    columnName: string,
+    property: string,
+    itemFields: EntityFields,
+  ): RawValue | undefined {
     for (const rel of this.resolver.resolveForeignKeyRelations(entity)) {
       const at = fkParts(rel).find(({ joinColumn }) => joinColumn === columnName);
-      if (at && statedRelation(itemFields, rel.propertyKey) !== undefined) return this.resolveFkValue(rel, itemFields, at.part);
+      if (!at || !takesRelatedKey(rel, itemFields, property)) continue;
+      const key = this.resolveFkValue(rel, itemFields, at.part);
+      if (key !== undefined && key !== null) return key as RawValue;
     }
     return undefined;
   }
