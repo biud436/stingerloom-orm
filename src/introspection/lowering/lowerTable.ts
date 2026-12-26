@@ -123,13 +123,9 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
   const classIndexes: ModelIndex[] = [];
   const propertyIndexed = new Set<string>();
   for (const idx of table.indexes) {
-    if (
-      idx.columns.length === table.primaryKey.length &&
-      idx.columns.every((c) => primaryKey.has(c)) &&
-      idx.unsupported.length === 0
-    ) {
-      continue;
-    }
+    // The primary key's own index. One over the same columns in another order
+    // is a separate index, which join tables often have.
+    if (sameList(idx.columns, table.primaryKey) && idx.unsupported.length === 0) continue;
     if (idx.unsupported.length > 0) {
       notes.push(
         `Index "${idx.name}" is not declared: ${idx.unsupported.join("; ")} ` +
@@ -162,7 +158,7 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
 
   // ── Fields ──────────────────────────────────────────────────────────────
   const fields: EntityModelField[] = [];
-  for (const col of table.columns) {
+  for (const col of keyInOrder(table, columnByName)) {
     if (relationOnly.has(col.name)) continue;
     fields.push(
       lowerColumn(col, table, ctx, {
@@ -188,6 +184,17 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
     referencedClasses: [...referencedClasses].sort(),
     notes,
   };
+}
+
+/**
+ * The table's columns, with those of the primary key in the key's own order:
+ * the ORM creates a key over several columns in the order they are declared.
+ */
+function keyInOrder(table: TableIR, columnByName: ReadonlyMap<string, ColumnIR>): ColumnIR[] {
+  const key = [...table.primaryKey];
+  return table.columns.map((col) =>
+    table.primaryKey.includes(col.name) ? columnByName.get(key.shift()!)! : col,
+  );
 }
 
 /**

@@ -53,6 +53,7 @@ const TABLES = [
   `${P}cities`,
   `${P}streets`,
   `${P}twins`,
+  `${P}tag_links`,
 ];
 
 function sourceDdl(type: TestDriverConfig["type"]): string[] {
@@ -151,6 +152,15 @@ function sourceDdl(type: TestDriverConfig["type"]): string[] {
          city_country_code VARCHAR(2) NOT NULL REFERENCES "${P}cities"(country_code)
        )`,
       // Join columns named like their properties.
+      // The primary key names its columns in another order than the table, and
+      // an index holds them the other way around.
+      `CREATE TABLE "${P}tag_links" (
+         tag_id INTEGER NOT NULL,
+         link_id INTEGER NOT NULL,
+         weight INTEGER,
+         PRIMARY KEY (link_id, tag_id)
+       )`,
+      `CREATE INDEX "${P}idx_tag_links_reverse" ON "${P}tag_links" (tag_id, link_id)`,
       `CREATE TABLE "${P}twins" (
          id SERIAL PRIMARY KEY,
          status "${P}status" REFERENCES "${P}countries"(status),
@@ -251,6 +261,13 @@ function sourceDdl(type: TestDriverConfig["type"]): string[] {
        CONSTRAINT \`${P}fk_streets_city\` FOREIGN KEY (city_country_code) REFERENCES \`${P}cities\` (country_code)
      ) ENGINE=InnoDB`,
     // Join columns named like their properties.
+    `CREATE TABLE \`${P}tag_links\` (
+       tag_id INT NOT NULL,
+       link_id INT NOT NULL,
+       weight INT,
+       PRIMARY KEY (link_id, tag_id),
+       KEY \`${P}idx_tag_links_reverse\` (tag_id, link_id)
+     ) ENGINE=InnoDB`,
     `CREATE TABLE \`${P}twins\` (
        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
        status ENUM('draft','live') NULL,
@@ -423,6 +440,8 @@ describe.each(drivers)(
           [["reviewer_id"], "SET NULL", "CASCADE"],
         ]);
         expect(table("post_tags").primaryKey).toEqual(["post_id", "tag"]);
+        expect(table("tag_links").primaryKey).toEqual(["link_id", "tag_id"]);
+        expect(table("tag_links").indexes.map((idx) => idx.columns)).toEqual([["tag_id", "link_id"]]);
         // Nothing in this schema is beyond the ORM, so nothing is flagged.
         expect(first.entities.flatMap((e) => e.notes)).toEqual([]);
 
