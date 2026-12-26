@@ -833,11 +833,12 @@ export class CascadeHandler {
   async cascadeDeleteOneToMany<T>(
     entity: ClazzType<T>,
     criteria: WhereClause<T>,
+    ownTable = false,
   ): Promise<AfterParentDelete | undefined> {
     // Scope-exempt — see cascadeSaveOneToMany.
     return runScopeExempt(async () => {
-      await this.cascadeRemoveOneToMany(entity, criteria, "delete");
-      const owned = await this.collectOwnedTargets(entity, criteria, "delete");
+      await this.cascadeRemoveOneToMany(entity, criteria, "delete", ownTable);
+      const owned = await this.collectOwnedTargets(entity, criteria, "delete", ownTable);
       if (owned.length === 0) return undefined;
       return () =>
         runScopeExempt(async () => {
@@ -894,6 +895,7 @@ export class CascadeHandler {
     entity: ClazzType<T>,
     criteria: WhereClause<T>,
     mode: "delete" | "softDelete" | "restore",
+    ownTable = false,
   ): Promise<void> {
     // A soft-delete cascade needs a soft-deletable dependent.
     const dependents = this.cascadingDependents(entity).filter(
@@ -906,7 +908,7 @@ export class CascadeHandler {
     const keyColumns = dependents
       .flatMap((dep) => (dep.pairs ? dep.pairs.map((pair) => pair.referenced) : [dep.parentKey]))
       .filter((col): col is ColumnMetadata => !!col);
-    const removed = await this.removedParentKeys(entity, criteria, mode, keyColumns);
+    const removed = await this.removedParentKeys(entity, criteria, mode, keyColumns, ownTable);
     if (removed.length === 0) return;
 
     for (const { RelatedEntity, fkColumn, parentKey, pairs } of dependents) {
@@ -1106,6 +1108,7 @@ export class CascadeHandler {
     criteria: WhereClause<T>,
     mode: "delete" | "softDelete" | "restore",
     keyColumns: readonly ColumnMetadata[] = [],
+    ownTable = false,
   ): Promise<Array<Record<string, unknown>>> {
     const parentMetadata = this.resolver.resolveEntityMetadata(entity);
     const pk = parentMetadata?.columns.find((col: any) => col.options?.primary);
@@ -1117,7 +1120,7 @@ export class CascadeHandler {
 
     // SELECT only the PK (and, for restore, the soft-delete stamp) to
     // conserve memory.
-    const parents = await this.ctx.find(entity, {
+    const parentArray = await this.removedRows(entity, ownTable, {
       where: criteria,
       select: {
         [pk.name]: true,
@@ -1125,10 +1128,7 @@ export class CascadeHandler {
         ...(parentDeletedAt ? { [parentDeletedAt]: true } : {}),
       },
       ...(CascadeHandler.readsTrashedParents(mode) ? { withDeleted: true } : {}),
-    } as any);
-    if (!parents) return [];
-
-    const parentArray = Array.isArray(parents) ? parents : [parents];
+    });
     return parentArray
       .filter(
         (p: any) =>
@@ -1147,6 +1147,21 @@ export class CascadeHandler {
   }
 
   /**
+   * The rows a removal on `entity` acts on. One that writes the table of the
+   * class alone (`ownTable`) leaves out the subclass rows, which a read of a
+   * TABLE_PER_CLASS root finds by the same criteria.
+   */
+  private async removedRows(
+    entity: ClazzType<any>,
+    ownTable: boolean,
+    option: object,
+  ): Promise<any[]> {
+    const found = await this.ctx.find(entity, option as any);
+    const rows = Array.isArray(found) ? found : found ? [found] : [];
+    return ownTable ? rows.filter((row) => rowClassOf(entity, row) === entity) : rows;
+  }
+
+  /**
    * The targets of the cascading owning-side OneToOne relations of the rows
    * a removal acts on, by relation: the criteria naming the keys those rows
    * hold in each relation's join columns. A soft-delete cascade only reaches
@@ -1156,6 +1171,7 @@ export class CascadeHandler {
     entity: ClazzType<T>,
     criteria: WhereClause<T>,
     mode: "delete" | "softDelete" | "restore",
+    ownTable = false,
   ): Promise<Array<{ RelatedEntity: ClazzType<any>; criteria: WhereClause<any> }>> {
     const owning = this.resolver.resolveOneToOneMetadata(entity).filter((rel) => {
       if (!rel.joinColumn || !hasCascade(rel.option?.cascade, "delete")) return false;
@@ -1181,12 +1197,12 @@ export class CascadeHandler {
       }
     }
     if (parentDeletedAt) select[parentDeletedAt] = true;
-    const rows = await this.ctx.find(entity, {
+    const rows = await this.removedRows(entity, ownTable, {
       where: criteria,
       select,
       ...(CascadeHandler.readsTrashedParents(mode) ? { withDeleted: true } : {}),
-    } as any);
-    const rowArray = (Array.isArray(rows) ? rows : rows ? [rows] : []).filter(
+    });
+    const rowArray = rows.filter(
       (row: any) =>
         !parentDeletedAt ||
         (row[parentDeletedAt] !== undefined && row[parentDeletedAt] !== null),

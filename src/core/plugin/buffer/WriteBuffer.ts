@@ -1591,7 +1591,7 @@ export class WriteBuffer {
         const cascadeDeletes: DeleteEntry[] = [];
         if (this.options.cascade.remove) {
           for (const del of deletesCopy) {
-            await this.cascade.collectCascadeDeletes(txEm, del.entity, del.criteria, cascadeDeletes, new Set());
+            await this.cascade.collectCascadeDeletes(txEm, del.entity, del.criteria, cascadeDeletes, new Set(), del.ownRow);
           }
         }
 

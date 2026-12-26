@@ -1277,6 +1277,7 @@ export class CascadeProcessor {
     criteria: ColumnValueMap,
     out: DeleteEntry[],
     visited: Set<string>,
+    ownRow = false,
   ): Promise<void> {
     const key = `${entityClass.name}:${renderCriteria(criteria)}`;
     if (visited.has(key)) return;
@@ -1294,7 +1295,7 @@ export class CascadeProcessor {
       // criteria match, by every column of its key.
       const parts = this.idMap.oneToManyKeyParts(entityClass, ChildEntity, rel.mappedBy);
       if (parts) {
-        for (const childCriteria of await this.compositeChildCriteria(txEm, entityClass, parts, criteria)) {
+        for (const childCriteria of await this.compositeChildCriteria(txEm, entityClass, parts, criteria, ownRow)) {
           await this.collectChildDeletes(txEm, ChildEntity, childCriteria, out, visited);
         }
         continue;
@@ -1325,7 +1326,7 @@ export class CascadeProcessor {
       // read from the parent rows.
       if (criteria[referencedCol] == null && parentPks.includes(referencedCol)) continue;
       const convert = this.idMap.keyConversion(entityClass, referencedCol, ChildEntity, fkColumn);
-      const keys = await this.matchedKeys(txEm, entityClass, criteria, referencedCol, referencedCol, convert);
+      const keys = await this.matchedKeys(txEm, entityClass, criteria, referencedCol, referencedCol, convert, ownRow);
       if (keys != null) await this.collectChildDeletes(txEm, ChildEntity, { [fkColumn]: keys }, out, visited);
     }
 
@@ -1347,7 +1348,7 @@ export class CascadeProcessor {
         if (relatedPkCols.length === 1) {
           const convert = this.idMap.keyConversion(entityClass, stated, RelatedEntity, relatedPkCols[0]);
           const property = field?.property ?? stated;
-          const keys = await this.matchedKeys(txEm, entityClass, criteria, stated, property, convert);
+          const keys = await this.matchedKeys(txEm, entityClass, criteria, stated, property, convert, ownRow);
           if (keys != null) relCriteria[relatedPkCols[0]] = keys;
         }
         if (Object.keys(relCriteria).length > 0) {
@@ -1356,6 +1357,17 @@ export class CascadeProcessor {
         }
       }
     }
+  }
+
+  /** The rows a delete by `criteria` removes, or for `ownRow` the one of `entityClass` itself. */
+  private async matchedRows(
+    txEm: EntityManager,
+    entityClass: ClazzType<any>,
+    criteria: ColumnValueMap,
+    ownRow: boolean,
+  ): Promise<EntityInstance[]> {
+    const option = { where: criteria, withDeleted: true } as any;
+    return ownRow ? this.idMap.ownRows(txEm, entityClass, option) : txEm.find(entityClass, option);
   }
 
   /**
@@ -1372,11 +1384,12 @@ export class CascadeProcessor {
     field: string,
     property: string,
     convert: ((value: unknown) => unknown) | undefined,
+    ownRow: boolean,
   ): Promise<unknown> {
     const stated = criteria[field];
     if (stated != null && !(convert && isOperatorObject(stated))) return convertKeys(stated, convert);
-    const rows = await txEm.find(entityClass, { where: criteria, withDeleted: true } as any);
-    const held = (rows as EntityInstance[]).map((row) => row[property]).filter((key) => key != null);
+    const rows = await this.matchedRows(txEm, entityClass, criteria, ownRow);
+    const held = rows.map((row) => row[property]).filter((key) => key != null);
     const keys = [...new Set(held)];
     return keys.length === 0 ? undefined : convertKeys(keys.length === 1 ? keys[0] : keys, convert);
   }
@@ -1462,13 +1475,13 @@ export class CascadeProcessor {
     entityClass: ClazzType<any>,
     parts: readonly OneToManyKeyPart[],
     criteria: ColumnValueMap,
+    ownRow: boolean,
   ): Promise<ColumnValueMap[]> {
     const readable = parts.every((part) => !part.convert || isKeyValue(criteria[part.parentProperty]));
     const stated = readable ? this.idMap.oneToManyCompositeKey(criteria, parts) : undefined;
     if (stated) return [stated];
-    const parents = await txEm.find(entityClass, { where: criteria as any, withDeleted: true } as any);
     const keys = new Map<string, ColumnValueMap>();
-    for (const parent of parents as EntityInstance[]) {
+    for (const parent of await this.matchedRows(txEm, entityClass, criteria, ownRow)) {
       const key = this.idMap.oneToManyCompositeKey(parent, parts);
       const id = key && compositeKeyOf(Object.values(key));
       if (id !== undefined && !keys.has(id)) keys.set(id, key!);

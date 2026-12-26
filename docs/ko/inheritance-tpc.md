@@ -618,7 +618,7 @@ TPC는 서브타입 사이에서 기본 키가 고유하다고 보장하지 않�
 
 - `findOne(Payment, { where: { id: 1 } })`은 처음 매치된 서브타입의 행을 반환합니다. 둘 이상의 서브타입이 매치되면 ORM은 루트 엔티티마다 한 번 경고를 남깁니다. 그리고 이때도 첫 행을 반환합니다.
 - `count(Payment, { id: 1 })`은 매치되는 서브타입마다 한 행씩 셉니다.
-- `delete(Payment, { id: 1 })`과 `deleteMany(Payment, [1])`은 그 키를 가진 모든 구체 테이블에서 행을 삭제합니다. 반면 쓰기 버퍼의 `remove(payment)`와 `orphanRemoval`은 삭제할 객체의 클래스에 해당하는 테이블에서만 삭제합니다.
+- `delete(Payment, { id: 1 })`과 `deleteMany(Payment, [1])`은 그 키를 가진 모든 구체 테이블에서 행을 삭제합니다. 반면 쓰기 버퍼의 `remove(payment)`와 `orphanRemoval`은 객체를 기준으로 삭제합니다. 그래서 그 객체의 클래스에 해당하는 테이블에서만 행을 삭제합니다.
 
 키만으로 행 하나를 특정해야 한다면 구체 서브클래스로 조회하세요.
 

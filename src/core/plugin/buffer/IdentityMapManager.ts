@@ -812,8 +812,18 @@ export class IdentityMapManager {
     option: FindOption<any>,
   ): Promise<EntityInstance | null> {
     if (!isTpcPolymorphicRoot(this.inheritance, entityClass)) return em.findOne(entityClass, option);
+    return (await this.ownRows(em, entityClass, option))[0] ?? null;
+  }
+
+  /** The rows `option` finds that are of `entityClass` itself, see {@link ownRow}. */
+  async ownRows(
+    em: EntityManager,
+    entityClass: ClazzType<any>,
+    option: FindOption<any>,
+  ): Promise<EntityInstance[]> {
     const rows = (await em.find(entityClass, option)) as EntityInstance[];
-    return rows.find((row) => rowClassOf(entityClass, row) === entityClass) ?? null;
+    if (!isTpcPolymorphicRoot(this.inheritance, entityClass)) return rows;
+    return rows.filter((row) => rowClassOf(entityClass, row) === entityClass);
   }
 
   /**
@@ -825,9 +835,32 @@ export class IdentityMapManager {
     return this.resolveIdentityKeyClass(rowClassOf(entity, row));
   }
 
-  /** Whether a write on `entity` by criteria covers the row of `entry`: one of its own or of a subclass. */
-  coveredBy(entity: ClazzType<any>, entry: TrackedEntry): boolean {
-    return entry.entity === entity || rowClassOf(entity, entry.instance) !== entity;
+  /**
+   * Whether a write on `entity` by criteria can reach the row of `entry`: one
+   * of its own, or one of a subclass when `entity` is the root of its
+   * hierarchy. A class between the two is written alone. A write of `ownRow`,
+   * the row of one instance, leaves out the subclass rows of a
+   * TABLE_PER_CLASS root, which have keys of their own.
+   */
+  coveredBy(entity: ClazzType<any>, entry: TrackedEntry, ownRow = false): boolean {
+    if (entry.entity === entity) return true;
+    if (!this.inheritance.isRootEntity(entity) || rowClassOf(entity, entry.instance) === entity) return false;
+    return !ownRow || !isTpcPolymorphicRoot(this.inheritance, entity);
+  }
+
+  /**
+   * Whether instances of `rowClass`, a subclass of `entity`, hold the values
+   * `named` states by the properties of `entity` under the same names. A
+   * subclass that declares a join column as a property of its own does not.
+   */
+  sharesProperties(entity: ClazzType<any>, rowClass: ClazzType<any>, named: ColumnValueMap): boolean {
+    if (rowClass === entity) return true;
+    const own = this.foreignKeyFields(rowClass);
+    return this.foreignKeyFields(entity).every(
+      ({ relation, column, property }) =>
+        !(property in named) ||
+        own.some((f) => f.relation === relation && f.column === column && f.property === property),
+    );
   }
 
   /**

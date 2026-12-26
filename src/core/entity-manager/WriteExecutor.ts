@@ -4625,9 +4625,10 @@ export class WriteExecutor {
 
     this.ctx.validateCriteriaKeys(metadata, criteria, entity.name);
     this.assertCriteriaHasPredicate(metadata, criteria, "Delete");
-    const tables = takesOwnTable(entity)
-      ? [metadata.name]
-      : this.resolveWriteTables(entity, metadata);
+    const strategy = this.inheritanceResolver.getStrategy(entity);
+    // A row of a SINGLE_TABLE or JOINED hierarchy is in the tables its root names.
+    const ownTable = takesOwnTable(entity) && strategy === "TABLE_PER_CLASS";
+    const tables = ownTable ? [metadata.name] : this.resolveWriteTables(entity, metadata);
 
     return this.ctx.executeInTransaction(async (session) => {
       await this.emitBeforeDelete(entity, criteria);
@@ -4639,11 +4640,10 @@ export class WriteExecutor {
       // SQLite's single shared connection, and on pooled drivers the children
       // would commit independently of the parent delete (#414).
       const afterParentDelete = await runInSession(session, () =>
-        this.cascadeHandler.cascadeDeleteOneToMany(entity, criteria),
+        this.cascadeHandler.cascadeDeleteOneToMany(entity, criteria, ownTable),
       );
 
-      const deleteStrategy = this.inheritanceResolver.getStrategy(entity);
-      const joinedAffected = this.isJoinedHierarchyDelete(entity, deleteStrategy)
+      const joinedAffected = this.isJoinedHierarchyDelete(entity, strategy)
         ? await this.deleteJoinedRows(entity, metadata, criteria, session)
         : null;
 
@@ -4652,7 +4652,7 @@ export class WriteExecutor {
         (await this.executeDelete(
           entity,
           tables,
-          this.buildDeleteWhereSql(entity, metadata, criteria, deleteStrategy),
+          this.buildDeleteWhereSql(entity, metadata, criteria, strategy),
           session,
         ));
 

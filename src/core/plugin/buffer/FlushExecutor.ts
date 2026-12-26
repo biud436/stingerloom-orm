@@ -580,8 +580,12 @@ export class FlushExecutor {
       return;
     }
     const synced: TrackedEntry[] = [];
-    for (const tracked of trackedEntries.values()) {
+    for (const tracked of [...trackedEntries.values()]) {
       if (!this.idMap.coveredBy(entry.entity, tracked)) continue;
+      if (!this.idMap.sharesProperties(entry.entity, tracked.entity, { ...entry.where, ...entry.set })) {
+        this.idMap.detachTracked(tracked.instance, trackedEntries);
+        continue;
+      }
       if (!this.idMap.matchesWhere(tracked.instance, entry.where, tracked.entity)) continue;
       for (const [col, val] of Object.entries(entry.set)) {
         tracked.instance[col] = val;
@@ -654,7 +658,7 @@ export class FlushExecutor {
    * first-level cache consistent with the database.
    *
    * `ownRow` says that the DELETE removed the row of one instance of
-   * `entity`, and no row of a subclass.
+   * `entity` (see {@link IdentityMapManager.coveredBy}).
    */
   evictTrackedMatching(
     entity: ClazzType<any>,
@@ -668,8 +672,13 @@ export class FlushExecutor {
     }
     const toEvict: EntityInstance[] = [];
     for (const tracked of trackedEntries.values()) {
-      if (ownRow ? tracked.entity !== entity : !this.idMap.coveredBy(entity, tracked)) continue;
-      if (!this.idMap.matchesWhere(tracked.instance, where, tracked.entity)) continue;
+      if (!this.idMap.coveredBy(entity, tracked, ownRow)) continue;
+      if (
+        this.idMap.sharesProperties(entity, tracked.entity, where) &&
+        !this.idMap.matchesWhere(tracked.instance, where, tracked.entity)
+      ) {
+        continue;
+      }
       toEvict.push(tracked.instance);
     }
     for (const instance of toEvict) {
@@ -689,7 +698,7 @@ export class FlushExecutor {
   ): Promise<void> {
     for (const entity of classes) {
       const candidates = [...trackedEntries.values()].filter((entry) => {
-        if (entry.entity !== entity && !(entry.entity.prototype instanceof entity)) return false;
+        if (!this.idMap.coveredBy(entity, entry)) return false;
         // Another tenant's schema is not visible from here.
         const key = this.idMap.buildIdentityKey(entry.entity, entry.instance, entry.pkColumns);
         return this.idMap.identityMap.get(key) === entry.instance;
