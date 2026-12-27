@@ -980,7 +980,7 @@ When a relation references another table, a constraint to the old table would st
 - The values already in the column have to exist in the new table. If they do not, the database refuses the new constraint. Add the statements that change them to the migration, between the drop and the new constraint. On SQLite, which recreates the table, add them before `PRAGMA foreign_key_check`.
 - MySQL / MariaDB commit each of these statements at once, so there the old constraint is gone already when the new one is refused.
 - An earlier version left the old constraint in place. The next generated migration drops it if it still has the name the strategy gives its columns. It does not after an earlier version renamed the join column, or on SQLite after a migration recreated the table and the name was lost. Drop such a constraint in the migration yourself.
-- On PostgreSQL, a referenced table that moved to another schema under the same name is not compared.
+- On PostgreSQL, a relation that now references a table of the same name in another schema is not noticed. The constraint to the old table stays.
 
 `synchronize` keeps the old constraint in every mode. After such a change, generate a migration instead.
 

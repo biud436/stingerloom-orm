@@ -1787,9 +1787,12 @@ export class SchemaDiff {
           .declaredForeignKeys(entity)
           .map((key) => ({ ...key, change: { tableName, ...pin, entity } })),
       );
-      // SQLite: the entity the table is recreated from. A key it does not
-      // declare is not in the new table, so it replaces none.
-      const rebuiltFrom = mapped[mapped.length - 1].entity;
+      // SQLite recreates the table from the last entity: a key only another
+      // one declares is not in the new table, so it replaces none.
+      const added =
+        dialect === "sqlite"
+          ? declared.filter((key) => key.change.entity === mapped[mapped.length - 1].entity)
+          : declared;
       let createTable: string | undefined;
       for (const { name, columns, referencedTable, referencedColumns, definition } of keys) {
         if (!columns || !referencedTable) continue;
@@ -1802,21 +1805,21 @@ export class SchemaDiff {
         const isNamed = (other: string) =>
           catalogName(other, dialect) === catalogName(constraintName, dialect);
         // A naming strategy may leave the referenced table out of the name.
-        const current = declared.find((key) => isNamed(key.name));
-        const isCurrent =
-          current &&
-          same(referencedTable, current.referencedTable) &&
-          (!referencedColumns ||
-            sameColumns(renamed(referencedTable, referencedColumns), current.referencedColumns));
-        if (isCurrent) continue;
+        const isDeclared = declared.some(
+          (key) =>
+            isNamed(key.name) &&
+            same(referencedTable, key.referencedTable) &&
+            (!referencedColumns ||
+              sameColumns(renamed(referencedTable, referencedColumns), key.referencedColumns)),
+        );
+        if (isDeclared) continue;
+        const current = added.find((key) => isNamed(key.name));
         const replacement =
-          current ??
-          declared.find((key) => sameColumns(renamed(tableName, columns), key.columns));
-        if (!replacement || !isNamed(byStrategy)) continue;
+          current ?? added.find((key) => sameColumns(renamed(tableName, columns), key.columns));
+        if (!replacement || !(current || isNamed(byStrategy))) continue;
         if (dialect === "sqlite") {
-          if (replacement.change.entity !== rebuiltFrom) continue;
           createTable ??= await this.sqliteCreateTable(queryRunner, tableName);
-          const clause = `CONSTRAINT ${sqliteQuote(constraintName)} FOREIGN KEY`;
+          const clause = `CONSTRAINT ${sqliteQuote(constraintName)} FOREIGN KEY (${columns.map(sqliteQuote).join(", ")}) REFERENCES ${sqliteQuote(referencedTable)}`;
           if (!createTable.toLowerCase().includes(clause.toLowerCase())) continue;
         }
 

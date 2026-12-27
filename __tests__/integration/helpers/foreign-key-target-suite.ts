@@ -208,6 +208,26 @@ export function defineForeignKeyTargetSuite(
       return migration;
     }
 
+    /** The post table with a constraint to each of `keys`, by the name given. */
+    async function postTableWith(keys: Array<[name: string, table: string]>): Promise<void> {
+      await synchronize(posts("member"));
+      const id =
+        type() === "postgres"
+          ? "SERIAL PRIMARY KEY"
+          : type() === "mysql"
+            ? "INT AUTO_INCREMENT PRIMARY KEY"
+            : "INTEGER PRIMARY KEY AUTOINCREMENT";
+      await run([
+        `DROP TABLE ${q("fktg_post")}`,
+        `CREATE TABLE ${q("fktg_post")} (${q("id")} ${id}, ${q("owner_id")} INTEGER NULL, ${keys
+          .map(
+            ([name, table]) =>
+              `CONSTRAINT ${q(name)} FOREIGN KEY (${q("owner_id")}) REFERENCES ${q(table)} (${q("id")})`,
+          )
+          .join(", ")})`,
+      ]);
+    }
+
     it("another table", async () => {
       const { up, file } = await changes(
         posts("user"),
@@ -273,26 +293,6 @@ export function defineForeignKeyTargetSuite(
       );
     }, 120000);
 
-    /** The post table with a constraint to each of `keys`, by the name given. */
-    async function postTableWith(keys: Array<[name: string, table: string]>): Promise<void> {
-      await synchronize(posts("member"));
-      const id =
-        type() === "postgres"
-          ? "SERIAL PRIMARY KEY"
-          : type() === "mysql"
-            ? "INT AUTO_INCREMENT PRIMARY KEY"
-            : "INTEGER PRIMARY KEY AUTOINCREMENT";
-      await run([
-        `DROP TABLE ${q("fktg_post")}`,
-        `CREATE TABLE ${q("fktg_post")} (${q("id")} ${id}, ${q("owner_id")} INTEGER NULL, ${keys
-          .map(
-            ([name, table]) =>
-              `CONSTRAINT ${q(name)} FOREIGN KEY (${q("owner_id")}) REFERENCES ${q(table)} (${q("id")})`,
-          )
-          .join(", ")})`,
-      ]);
-    }
-
     it("drops a constraint an earlier migration left next to the declared one", async () => {
       await postTableWith([
         [nameOf("owner_id", "fktg_user"), "fktg_user"],
@@ -355,6 +355,28 @@ export function defineForeignKeyTargetSuite(
       120000,
     );
 
+    it("another table, by the same relation of two entities", async () => {
+      const both = (target: Target) => () => {
+        const [User, Member, Badge, Post] = posts(target)();
+        const Target = { user: User, member: Member, badge: Badge }[target];
+        @Entity({ name: "fktg_post" })
+        class PostSummary {
+          @PrimaryGeneratedColumn() id!: number;
+          @ManyToOne(() => Target, () => undefined)
+          @RelationColumn({ name: "owner_id" })
+          owner!: any;
+        }
+        return [User, Member, Badge, Post, PostSummary];
+      };
+      await synchronize(both("user"));
+
+      const { up } = await generate(both("member"));
+
+      // Both entities list the new constraint; one statement adds it.
+      await run([...new Set(up)]);
+      expect(await foreignKeys()).toEqual(["owner_id -> fktg_member(id)"]);
+    }, 120000);
+
     describe("with a naming strategy that leaves the referenced table out", () => {
       class ShortNames extends DefaultNamingStrategy {
         foreignKeyName(table: string, column: string): string {
@@ -376,6 +398,24 @@ export function defineForeignKeyTargetSuite(
           "owner_id -> fktg_member(id)",
         );
       }, 120000);
+
+      it("leaves the constraint of another relation on the same column", async () => {
+        await postTableWith([["fk_fktg_post_owner_id", "fktg_member"]]);
+        const both = () => {
+          const [User, Member, Badge, Post] = posts("member")();
+          @Entity({ name: "fktg_post" })
+          class UserPost {
+            @PrimaryGeneratedColumn() id!: number;
+            @ManyToOne(() => User, () => undefined)
+            @RelationColumn({ name: "owner_id" })
+            owner!: any;
+          }
+          return [User, Member, Badge, UserPost, Post];
+        };
+
+        const { up } = await generate(both);
+        expect(up.filter((statement) => /DROP (CONSTRAINT|FOREIGN KEY)/.test(statement))).toEqual([]);
+      }, 60000);
     });
 
     it("leaves a constraint another entity of the table declares", async () => {
