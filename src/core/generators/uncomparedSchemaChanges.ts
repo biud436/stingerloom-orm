@@ -33,15 +33,17 @@ const GENERATE_INDEX_GAPS =
  *   when some column declares a default: `synchronize` compares none, while
  *   `migrate:generate` writes a declared default but leaves one the entity
  *   stopped declaring (see `SchemaDiffOptions.detectDefaults`).
- * @param foreignKeyActions Whether the caller leaves changed `onDelete` /
- *   `onUpdate` out, listed when some relation declares one: `synchronize`
- *   does, and `migrate:generate` does on SQLite only.
+ * @param foreignKeys Whether the caller leaves the foreign keys a table has
+ *   as they are, as `synchronize` does: changed `onDelete` / `onUpdate`,
+ *   listed when some relation declares one, and the constraint a relation had
+ *   before it referenced another table, listed when some relation declares a
+ *   constraint.
  */
 function uncomparedKinds(
   entities: ClazzType<unknown>[],
   indexes: string,
   defaults: string,
-  foreignKeyActions: boolean,
+  foreignKeys: boolean,
 ): string[] {
   const columns = entities.flatMap((entity) => collectEntityColumns(entity));
   const relations = entities.flatMap(owningRelations);
@@ -51,13 +53,19 @@ function uncomparedKinds(
     kinds.push(defaults);
   }
   if (
-    foreignKeyActions &&
+    foreignKeys &&
     relations.some(
       (rel) =>
         rel.option?.onDelete !== undefined || rel.option?.onUpdate !== undefined,
     )
   ) {
     kinds.push("changed foreign key onDelete/onUpdate");
+  }
+  if (
+    foreignKeys &&
+    relations.some((rel) => rel.option?.createForeignKeyConstraints !== false)
+  ) {
+    kinds.push("the old foreign key of a relation that references another table now");
   }
   kinds.push(indexes);
   if (
