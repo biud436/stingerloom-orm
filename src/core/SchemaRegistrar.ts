@@ -675,13 +675,15 @@ export class SchemaRegistrar {
         // PostgreSQL: an enum column is a reference to a named type, so that
         // type has to exist before any statement naming it runs. The types of
         // an existing table are part of its diff (applyEnumChange).
-        const others = (entitiesByTable.get(this.tableKey(TargetEntity, tableName)) ?? []).filter(
-          (other) => other !== TargetEntity,
-        );
+        const dialect = this.ctx.getDialect();
+        const mapped = entitiesByTable.get(this.tableKey(TargetEntity, tableName)) ?? [TargetEntity];
+        /** `columns` of this entity with those the table's other entities declare. */
         const withOthers = <T>(columns: T[]): T[] =>
           mergeTableColumns(
-            [columns as any, ...others.map((other) => collectTableColumns(other, this.ctx.getDialect()))],
-            this.ctx.getDialect(),
+            mapped.map((one) =>
+              one === TargetEntity ? (columns as any) : collectTableColumns(one, dialect),
+            ),
+            dialect,
           ) as T[];
         await this.syncEnumTypes(
           withOthers(metadata.columns),
@@ -720,16 +722,15 @@ export class SchemaRegistrar {
               if (!this.driverSupportsAlterAddFk()) {
                 inlineFks = collected.foreignKeys;
               }
-              for (const other of others) {
-                inlineFks?.push(
-                  ...this.collectInlineForeignKeys(
-                    other,
-                    tableName,
-                    collectTableColumns(other, this.ctx.getDialect()),
-                  ).foreignKeys.filter(
-                    (fk) => !inlineFks!.some((held) => sameForeignKey(held, fk)),
-                  ),
-                );
+              if (inlineFks && mapped.length > 1) {
+                inlineFks = mapped
+                  .flatMap((one) =>
+                    one === TargetEntity
+                      ? collected.foreignKeys
+                      : this.collectInlineForeignKeys(one, tableName, collectTableColumns(one, dialect))
+                          .foreignKeys,
+                  )
+                  .filter((fk, i, all) => all.findIndex((other) => sameForeignKey(other, fk)) === i);
               }
               createColumns = withOthers(createColumns);
               // @ComputedColumn metadata lives outside metadata.columns —
@@ -737,7 +738,7 @@ export class SchemaRegistrar {
               // CREATE TABLE statement. An inheritance table takes the
               // generated columns its own columns hold: a SINGLE_TABLE root
               // its children's too, a JOINED child only its own.
-              const computedColumns = mergeComputedColumns([TargetEntity, ...others]);
+              const computedColumns = mergeComputedColumns(mapped);
               await driver?.createTable(
                 tableName,
                 createColumns,
@@ -764,7 +765,11 @@ export class SchemaRegistrar {
       // compared too: its columns are not left over for the others.
       const keyOf = (e: (typeof entityList)[number]) => this.tableKey(e.TargetEntity, e.tableName);
       const existingTables = new Set(entityList.filter((e) => e.tableExisted).map(keyOf));
-      const existingEntities = entityList.filter((e) => existingTables.has(keyOf(e)));
+      const existingEntities = [...existingTables].flatMap((key) =>
+        entitiesByTable
+          .get(key)!
+          .flatMap((entity) => entityList.filter((e) => e.TargetEntity === entity)),
+      );
       if (existingEntities.length > 0) {
         const existing = existingEntities.map((e) => e.TargetEntity);
         // Compared as part of the root's table; the join tables of their
@@ -1098,7 +1103,10 @@ export class SchemaRegistrar {
       : tableName.toLowerCase();
   }
 
-  /** The entities of this connection that own a table, by {@link tableKey}. */
+  /**
+   * The entities of this connection that own a table, by {@link tableKey},
+   * in the order `entities` lists them, as migrate:generate has them.
+   */
   private entitiesByTable(
     entities: IterableIterator<EntityScannerMetadata>,
   ): Map<string, ClazzType<any>[]> {
@@ -1110,6 +1118,9 @@ export class SchemaRegistrar {
       if (tableOwnerEntity(entity) !== entity) continue;
       const key = this.tableKey(entity, name || this.ctx.getNameStrategy(entity));
       tables.set(key, [...(tables.get(key) ?? []), entity]);
+    }
+    for (const mapped of tables.values()) {
+      mapped.sort((a, b) => scoped.indexOf(a) - scoped.indexOf(b));
     }
     return tables;
   }

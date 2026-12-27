@@ -222,6 +222,14 @@ INFO [SchemaRegistrar] [dry-run] Would ALTER TYPE post_status_enum ADD VALUE IF 
 
 MySQL and SQLite need none of this -- MySQL carries the values in the column's own `ENUM(...)` type and SQLite stores the column as `TEXT`. On MySQL / MariaDB a changed value list is a change to the column: full sync applies it with `MODIFY COLUMN`, `"safe"` skips it like any other ALTER, and a removed value counts as a narrowing ALTER for `failOnDestructiveChange`. See [ENUM Value Synchronization](./migrations.md#enum-value-synchronization-postgresql).
 
+### Several entities on one table
+
+Several entities may name the same table, each with some of its columns. synchronize and `migrate:generate` treat it as one table. It gets the columns, indexes and foreign keys of all of them, and a column is left over only when none of them declares it.
+
+- When two entities declare the same column differently, the one that comes first in `entities` counts. An `enum` column takes the values of both.
+- The primary key is the one the first entity declares.
+- List all of them in the `entities` of one connection. Full sync drops the columns of an entity it does not know about.
+
 ### What synchronize leaves alone
 
 On a table that already exists, synchronize compares columns and creates the indexes and foreign keys an entity adds. It does not compare column defaults, `onDelete` / `onUpdate`, removed or redefined indexes, or `@ComputedColumn` expressions, so an edit to one of those is not applied. When a relation references another table, the constraint to the old one stays too, and rows have to satisfy both. On SQLite only the old one is there. A constraint whose relation references another column of the same table stays as it was. When a table already existed, each boot logs one line naming the kinds your entities use:

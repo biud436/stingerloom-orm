@@ -14,6 +14,7 @@ import {
   Entity,
   Index,
   ManyToOne,
+  PrimaryColumn,
   PrimaryGeneratedColumn,
   RelationColumn,
   UniqueIndex,
@@ -72,7 +73,11 @@ export function defineSharedTableSuite(
         await client.close();
       }
     }
-    const dropAll = () => run(TABLES.map((table) => `DROP TABLE IF EXISTS ${q(table)}`));
+    const dropAll = () =>
+      run([
+        ...TABLES.map((table) => `DROP TABLE IF EXISTS ${q(table)}`),
+        ...(options().type === "postgres" ? [`DROP TYPE IF EXISTS "sht_user_state_enum"`] : []),
+      ]);
 
     /** Boots with the entities `declared` declares, and closes after `work`. */
     async function boot(
@@ -247,17 +252,49 @@ export function defineSharedTableSuite(
       expect(await generate(longer)).toEqual([]);
     }, 60000);
 
-    it("takes the first declaration of a column that two entities declare differently", async () => {
+    it("creates an enum column with the values of both entities, and the key of the first", async () => {
       const declared = () => {
         @Entity({ name: "sht_user" })
         class Account {
           @PrimaryGeneratedColumn() id!: number;
-          @Column({ type: "varchar", length: 40 }) code!: string;
+          @Column({ type: "varchar", length: 20 }) code!: string;
+          @Column({ type: "enum", enumValues: ["new", "active"] }) state!: string;
         }
+        @Entity({ name: "sht_user" })
+        class Profile {
+          @PrimaryColumn({ type: "varchar", length: 20 }) code!: string;
+          @Column({ type: "enum", enumValues: ["active", "hidden"] }) state!: string;
+        }
+        return [Account, Profile];
+      };
+
+      await boot(declared, true, async (em, [Account]) => {
+        for (const state of ["new", "active", "hidden"]) await em.save(Account, { code: "a", state });
+        expect(await em.count(Account)).toBe(3);
+      });
+      expect(await generate(declared)).toEqual([]);
+
+      await dropAll();
+      const up = await generate(declared);
+      await run(up);
+      await boot(declared, false, async (em, [Account]) => {
+        for (const state of ["new", "active", "hidden"]) await em.save(Account, { code: "a", state });
+        expect(await em.count(Account)).toBe(3);
+      });
+    }, 60000);
+
+    it("takes a column that two entities declare differently from the first in `entities`", async () => {
+      const declared = () => {
+        // Defined the other way round: the order of the classes does not count.
         @Entity({ name: "sht_user" })
         class Profile {
           @PrimaryGeneratedColumn() id!: number;
           @Column({ type: "varchar", length: 10, nullable: true }) code!: string | null;
+        }
+        @Entity({ name: "sht_user" })
+        class Account {
+          @PrimaryGeneratedColumn() id!: number;
+          @Column({ type: "varchar", length: 40 }) code!: string;
         }
         return [Account, Profile];
       };
