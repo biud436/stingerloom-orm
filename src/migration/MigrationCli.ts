@@ -440,7 +440,7 @@ export class MigrationCli {
         ? `SELECT table_name AS name FROM information_schema.tables WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'`
         : this.dialect() === "mysql"
           ? `SELECT table_name AS name FROM information_schema.tables WHERE table_schema = DATABASE() AND table_type = 'BASE TABLE'`
-          : `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'`;
+          : `SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'`;
     const connection = await DatabaseClient.getInstance().getConnection();
     const result: any = await connection.query(query);
     const rows: any[] = Array.isArray(result) ? result : (result?.results ?? result?.rows ?? []);
