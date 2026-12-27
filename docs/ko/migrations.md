@@ -943,6 +943,7 @@ export class AutoMigration_1797075309436 extends Migration {
 | 관계가 참조하는 컬럼을 같은 테이블의 다른 컬럼으로 변경 | 제약 조건이 그대로 남음 | 제약 조건을 삭제한 뒤 다시 추가. SQLite는 테이블을 다시 생성 |
 | 엔티티에서 `decimal` 컬럼의 `precision`이나 `scale` 제거 | 비교 안 함 | 비교 안 함 |
 | `@ComputedColumn` 표현식 변경 | 비교 안 함 | 비교 안 함 |
+| 기본 키의 컬럼 변경, 기본 키를 자동 증가로 변경 | 그대로 두고 경고 | 그대로 두고 경고 |
 | 엔티티 제거 | 테이블 유지 | 테이블 유지 |
 
 MariaDB는 JSON 컬럼을 `json_valid()` CHECK 제약 조건이 있는 `longtext`로 저장합니다. diff는 이런 컬럼을 JSON으로 읽습니다. 그래서 엔티티가 이 컬럼을 `text`나 `longtext`로 선언하면 MySQL에서처럼 타입이 바뀐 것으로 봅니다. 이 변경을 적용하면 CHECK 제약 조건도 사라집니다. `synchronize.failOnDestructiveChange`는 이 변경을 거부하지 않습니다.
@@ -1015,6 +1016,15 @@ diff는 인덱스와 제약 조건이 이미 있는지를 이름으로 판단합
 `synchronize`는 어떤 모드에서도 옛 제약 조건을 삭제하지 않습니다. 참조하는 테이블을 바꿨다면 마이그레이션을 생성하세요.
 
 MySQL / MariaDB의 외래 키 제약 조건은 컬럼에 인덱스가 있어야 합니다. 테이블에 그 컬럼으로 시작하는 인덱스가 없으면 서버가 인덱스를 자동으로 생성합니다. 기존 제약 조건의 컬럼으로 시작하는 인덱스를 마이그레이션이 추가하면 서버는 그 인덱스를 제약 조건에 사용합니다. 예를 들어 `author_id` 컬럼에 외래 키 제약 조건이 걸린 테이블에 `(author_id, created_at)` 인덱스를 추가하는 경우입니다. 서버는 제약 조건이 사용하는 인덱스의 삭제를 거부합니다. 그래서 생성된 `down()`은 인덱스를 삭제하기 전에 제약 조건을 삭제합니다. 인덱스를 삭제한 뒤에는 제약 조건을 다시 추가합니다. 이때 서버가 제약 조건의 인덱스를 새로 생성합니다. 제약 조건이 사용하는 인덱스를 마이그레이션이 삭제할 때도 마찬가지입니다. 생성된 `up()`은 인덱스를 삭제하기 전에 제약 조건을 삭제합니다. 그리고 인덱스를 삭제한 뒤에 제약 조건을 다시 추가합니다.
+
+`synchronize`와 `migrate:generate`는 이미 있는 테이블의 기본 키를 바꾸지 않습니다. 기본 키를 바꾸려면 그 키를 참조하는 외래 키를 먼저 모두 삭제해야 합니다. 새 기본 키에 맞지 않는 값이 행에 있을 수도 있습니다. 대신 기본 키를 비교해서 엔티티의 선언과 다르면 경고를 남깁니다.
+
+```
+WARN [SchemaRegistrar] [sync] The primary key of "orders" is on (id) in the database, and Order declares it on (id, region). Neither synchronize nor migrate:generate changes a primary key. Write a migration for it (see docs/migrations.md#what-the-schema-diff-does-not-compare).
+```
+
+- 엔티티가 자동 증가로 선언한 키를 데이터베이스가 생성하지 않을 때도 경고합니다. 이런 테이블에서는 키 값이 없는 INSERT가 실패합니다.
+- 기본 키가 없는 테이블은 경고하지 않습니다. 엔티티를 뷰에 매핑했을 수 있기 때문입니다.
 
 기존 테이블에 추가되는 컬럼은 CREATE TABLE에서처럼 선언한 `default`를 갖고 추가됩니다. 그래서 이미 있던 행에도 그 값이 들어갑니다. 선언한 기본값이 없으면 NOT NULL 텍스트·숫자·불리언 컬럼은 각각 `''`, `0`, `FALSE`로 채웁니다. 날짜, enum, JSON 같은 그 밖의 NOT NULL 컬럼은 경고와 함께 nullable로 추가합니다. SQLite는 `"(CURRENT_TIMESTAMP)"` 같은 표현식 기본값으로 컬럼을 추가하지 못합니다. 그래서 그 컬럼은 기본값 없이 추가하고 경고에 컬럼 이름을 남깁니다.
 
