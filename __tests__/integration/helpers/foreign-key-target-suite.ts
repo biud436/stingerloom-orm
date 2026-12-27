@@ -342,13 +342,7 @@ export function defineForeignKeyTargetSuite(
 
         const { up, down } = await generate(both);
         await run(up);
-        // SQLite recreates the table from the last entity, which declares no
-        // foreign key: the one the table had comes along.
-        expect(await foreignKeys()).toEqual([
-          type() === "sqlite" && place === "last"
-            ? "owner_id -> fktg_user(id)"
-            : "owner_id -> fktg_member(id)",
-        ]);
+        expect(await foreignKeys()).toEqual(["owner_id -> fktg_member(id)"]);
         await run(down);
         expect(await foreignKeys()).toEqual(["owner_id -> fktg_user(id)"]);
       },

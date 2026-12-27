@@ -178,7 +178,11 @@ export function defineSharedTableSuite(
         await em.save(Profile, { nick: "neo" });
         expect(await em.find(Profile)).toMatchObject([{ nick: "neo" }]);
         expect(await em.find(Account)).toMatchObject([{ email: null }]);
-        await expect(em.save(Account, { email: "a@x" })).rejects.toThrow();
+        // By its message: Jest does not take an error of better-sqlite3 for an
+        // Error once another file ran in the same worker.
+        await expect(em.save(Account, { email: "a@x" })).rejects.toMatchObject({
+          message: expect.stringContaining("nick"),
+        });
       });
     }, 60000);
 
