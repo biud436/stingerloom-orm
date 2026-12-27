@@ -131,6 +131,17 @@ describe("[Integration] SQLite: migrate:check", () => {
     expect(tables).toEqual(["__migrations", "chk_author"]);
   });
 
+  it("sees a table whose name begins with sqlite", async () => {
+    const { up, down } = await generated();
+
+    const { result } = await check([
+      migration("create_authors", [...up, "CREATE TABLE sqlitejobs (id INTEGER PRIMARY KEY)"], down),
+    ]);
+
+    expect(result.ok).toBe(false);
+    expect(result.remainingTables).toEqual(["sqlitejobs"]);
+  });
+
   it("stops at a failed migration and reverts the ones before it", async () => {
     const { up, down } = await generated();
     const broken = migration("broken", ["SELECT * FROM missing_table"], []);

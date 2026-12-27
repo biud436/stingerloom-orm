@@ -368,7 +368,7 @@ export interface SqliteColumn {
   defaultValue: string | null;
   /** The column's position in the primary key, or 0. */
   primaryKey: number;
-  /** 0 for a plain column, 2 or 3 for a generated one. */
+  /** 0 for a plain column, 1 for one a virtual table adds by itself, 2 or 3 for a generated one. */
   hidden: number;
 }
 
@@ -870,6 +870,11 @@ function stripTypeArguments(type: string): string {
   return base.replace(/\[\s*\]\s*$/, "").trim().toUpperCase();
 }
 
+/** Whether a virtual table such as FTS5 has the column by itself (`rank`). It cannot be changed. */
+function isAddedByModule(column: DbColumnInfo): boolean {
+  return column.sqlite?.hidden === 1;
+}
+
 /**
  * SQLite stores by affinity, so a column declared `VARCHAR(36)` is reported by
  * `PRAGMA table_xinfo` exactly as written and is the same storage as `TEXT`.
@@ -1347,7 +1352,7 @@ export class SchemaDiff {
         entityColumnNames.add(nameKey(colName));
         const dbCol = dbColumnMap.get(nameKey(colName));
         if (dbCol) {
-          await compareColumn(col, dbCol);
+          if (!isAddedByModule(dbCol)) await compareColumn(col, dbCol);
           continue;
         }
         // Column exists in entity but not in DB — needs to be added
@@ -1392,7 +1397,7 @@ export class SchemaDiff {
 
       // Check for columns in DB that are not in entity — candidates for drop
       for (const [dbColName, dbCol] of dbColumnMap) {
-        if (!entityColumnNames.has(dbColName)) {
+        if (!entityColumnNames.has(dbColName) && !isAddedByModule(dbCol)) {
           result.dropColumns.push({
             tableName,
             ...pin,
@@ -2274,9 +2279,19 @@ export class SchemaDiff {
     let rawResult: any;
 
     if (dialect === "sqlite") {
-      rawResult = await queryRunner.query(
-        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+      // The tables a virtual table such as FTS5 keeps its data in go with it,
+      // and SQLite refuses to drop them. Before 3.37 there is no table_list.
+      const shadow = new Set(
+        this.normalizeRows(await queryRunner.query("PRAGMA table_list"))
+          .filter((row: any) => row.schema === "main" && row.type === "shadow")
+          .map((row: any) => row.name),
       );
+      rawResult = await queryRunner.query(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'",
+      );
+      return this.normalizeRows(rawResult)
+        .map((row: any) => row.name)
+        .filter((name: string) => !shadow.has(name));
     } else if (dialect === "mysql") {
       rawResult = await queryRunner.query(
         "SELECT TABLE_NAME as name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()",
