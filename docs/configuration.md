@@ -227,8 +227,9 @@ MySQL and SQLite need none of this -- MySQL carries the values in the column's o
 Several entities may name the same table, each with some of its columns. synchronize and `migrate:generate` treat it as one table. It gets the columns, indexes and foreign keys of all of them, and a column is left over only when none of them declares it.
 
 - When two entities declare the same column differently, the one that comes first in `entities` counts. An `enum` column takes the values of both.
+- A column that one of them declares with `@ComputedColumn` is generated, whatever the order.
 - The primary key is the one the first entity declares.
-- When you insert through several of them, a column that only one declares has to be nullable or have a default.
+- When you insert through several of them, a column that only some declare has to be nullable or have a default.
 - List all of them in the `entities` of one connection. Full sync drops the columns of an entity it does not know about.
 
 ### What synchronize leaves alone

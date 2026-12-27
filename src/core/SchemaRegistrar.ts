@@ -786,11 +786,25 @@ export class SchemaRegistrar {
       }
     }
 
+    // The entities of one table in the order of `entities`, so that of an
+    // index or a key that two of them declare the first one's is created.
+    const byTable = new Map<string, typeof entityList>();
+    for (const e of entityList) {
+      const key = this.tableKey(e.TargetEntity, e.tableName);
+      const mapped = entitiesByTable.get(key) ?? [];
+      const entries = [...(byTable.get(key) ?? []), e];
+      byTable.set(
+        key,
+        entries.sort((a, b) => mapped.indexOf(a.TargetEntity) - mapped.indexOf(b.TargetEntity)),
+      );
+    }
+    const inOrder = [...byTable.values()].flat();
+
     // Pass 2: after every table is created, register the indexes, then the FKs.
     // A FK may reference a column that only a unique index makes a key, on its
     // own table or on one that comes later.
     if (synchronize && !isDryRun) {
-      for (const { TargetEntity, tableName } of entityList) {
+      for (const { TargetEntity, tableName } of inOrder) {
         await this.registerJoinColumns(TargetEntity, tableName);
       }
 
@@ -798,7 +812,7 @@ export class SchemaRegistrar {
       // pass 1 created (or pass 1.5 extended with the children's columns).
       // An index a child inherits from the root resolves to the same name
       // and is skipped as already present.
-      for (const { TargetEntity, tableName } of [...entityList, ...stiChildren]) {
+      for (const { TargetEntity, tableName } of [...inOrder, ...stiChildren]) {
         await this.registerIndex(TargetEntity, tableName);
 
         // Create composite unique indexes.
@@ -814,7 +828,7 @@ export class SchemaRegistrar {
         await this.registerJsonIndexes(TargetEntity, tableName);
       }
 
-      for (const { TargetEntity, tableName, metadata } of entityList) {
+      for (const { TargetEntity, tableName, metadata } of inOrder) {
         // Create foreign keys.
         await this.registerForeignKeys(TargetEntity, tableName);
 
@@ -878,10 +892,10 @@ export class SchemaRegistrar {
 
       // Pass 3: create ManyToMany join tables and their FKs.
       await this.registerManyToManyJoinTables(
-        [...entityList, ...stiChildren].map((e) => e.TargetEntity),
+        [...inOrder, ...stiChildren].map((e) => e.TargetEntity),
       );
     } else if (isDryRun) {
-      for (const { tableName } of entityList) {
+      for (const { tableName } of inOrder) {
         this.logger.info(
           `[dry-run] Would register FKs/indexes for ${tableName}`,
         );

@@ -217,8 +217,9 @@ function collectDeclaredTableColumns<T>(
 /**
  * The columns of the table `entities` are mapped to ({@link collectTableColumns}
  * when it is one entity). Where several declare a column, the first
- * declaration counts, with the enum values of all; only a type taken from
- * the column a key references gives way to a declared one. The primary key is
+ * declaration counts, with the enum values of all; only the type of a join
+ * column that references another column than the key gives way to that of a
+ * `@Column`. The primary key is
  * the first entity's, and a column one of them declares generated is left to
  * {@link mergeComputedColumns}.
  */
@@ -233,7 +234,10 @@ export function mergeTableColumns(
   const key = (name: string) => (dialect === "postgres" ? name : name.toLowerCase());
   const merged = [...columnsOf(first)];
   for (const { name, options, holdsOther } of others.flatMap(columnsOf)) {
-    const own = { ...options, primary: false, autoIncrement: false };
+    // Only PostgreSQL can generate a column besides the key.
+    const autoIncrement =
+      dialect === "postgres" && !options.primary ? options.autoIncrement : false;
+    const own = { ...options, primary: false, autoIncrement };
     const i = merged.findIndex((held) => key(held.name) === key(name));
     if (i < 0) {
       merged.push({ name, options: own, holdsOther });

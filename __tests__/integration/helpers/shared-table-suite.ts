@@ -342,6 +342,54 @@ export function defineSharedTableSuite(
       expect(await generate(declared)).toEqual([]);
     }, 60000);
 
+    it("creates a key that two entities declare as the first in `entities` does", async () => {
+      const declared = () => {
+        const [Team] = split();
+        // Defined the other way round: the order of the classes does not count.
+        const user = (onDelete: "CASCADE" | "SET NULL") => {
+          @Entity({ name: "sht_user" })
+          class User {
+            @PrimaryGeneratedColumn() id!: number;
+            @ManyToOne(() => Team, () => undefined, { onDelete } as any)
+            @RelationColumn({ name: "team_id" })
+            team!: any;
+          }
+          return User;
+        };
+        const second = user("SET NULL");
+        return [Team, user("CASCADE"), second];
+      };
+
+      await boot(declared, true, async (em, [Team, User]) => {
+        const team = await em.save(Team, { size: 3 });
+        await em.save(User, { team });
+        await em.delete(Team, { id: team.id });
+        expect(await em.count(User)).toBe(0);
+      });
+      expect(await generate(declared)).toEqual([]);
+    }, 60000);
+
+    it("keeps a column generated that the second entity declares auto-increment", async () => {
+      if (options().type !== "postgres") return;
+      const declared = () => {
+        @Entity({ name: "sht_user" })
+        class Account {
+          @PrimaryGeneratedColumn() id!: number;
+        }
+        @Entity({ name: "sht_user" })
+        class Profile {
+          @PrimaryGeneratedColumn() id!: number;
+          @Column({ type: "int", autoIncrement: true } as any) seq!: number;
+        }
+        return [Account, Profile];
+      };
+
+      await boot(declared, true, async (em, [Account, Profile]) => {
+        await em.save(Account, {});
+        expect(await em.find(Profile)).toMatchObject([{ seq: 1 }]);
+      });
+    }, 60000);
+
     it("orders a SINGLE_TABLE hierarchy by the first of its classes", async () => {
       const declared = () => {
         @Entity({ name: "sht_user" })
