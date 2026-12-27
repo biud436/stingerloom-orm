@@ -58,14 +58,22 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
 
   const className = ctx.naming.classNameOf(table.name);
   const notes: string[] = [];
-  const position = new Map(table.columns.map((c, i) => [c.name, i]));
   const columnByName = new Map(table.columns.map((c) => [c.name, c]));
+  const columns = keyInOrder(table, columnByName);
+  const position = new Map(columns.map((c, i) => [c.name, i]));
   const primaryKey = new Set(table.primaryKey);
 
   if (table.primaryKey.length === 0) {
     notes.push(
       `Table "${table.name}" has no primary key. The ORM identifies rows by ` +
         "their primary key, so declare the column(s) that identify a row as primary.",
+    );
+  }
+
+  for (const { name, definition } of table.constraints ?? []) {
+    notes.push(
+      `${name ? `Constraint "${name}"` : "A constraint"} is not declared: ${definition}. ` +
+        "There is no entity option for it. Recreate it in a migration.",
     );
   }
 
@@ -99,7 +107,7 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
   // ── Property names ──────────────────────────────────────────────────────
   const namer = new PropertyNamer();
   const propertyOf = new Map<string, string>();
-  table.columns.forEach((col, i) => {
+  columns.forEach((col, i) => {
     if (relationOnly.has(col.name)) return;
     propertyOf.set(col.name, namer.claim(columnNameToPropertyName(col.name) || `column${i + 1}`));
   });
@@ -123,16 +131,12 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
   const classIndexes: ModelIndex[] = [];
   const propertyIndexed = new Set<string>();
   for (const idx of table.indexes) {
-    if (
-      idx.columns.length === table.primaryKey.length &&
-      idx.columns.every((c) => primaryKey.has(c)) &&
-      idx.unsupported.length === 0
-    ) {
-      continue;
-    }
+    // The primary key's own index. One over the same columns in another order
+    // is a separate index, which join tables often have.
+    if (sameList(idx.columns, table.primaryKey) && idx.unsupported.length === 0) continue;
     if (idx.unsupported.length > 0) {
       notes.push(
-        `Index "${idx.name}" is not declared: ${idx.unsupported.join("; ")} ` +
+        `Index "${idx.name}" is not declared: ${[...idx.unsupported, ...(idx.undeclared ?? [])].join("; ")} ` +
           "cannot be expressed with the ORM's index options. Recreate it in a migration.",
       );
       continue;
@@ -150,6 +154,12 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
       propertyIndexed.add(idx.columns[0]);
       continue;
     }
+    if (idx.undeclared) {
+      notes.push(
+        `Index "${idx.name}" is declared without ${idx.undeclared.join(" and ")}: ` +
+          "there is no index option for it.",
+      );
+    }
     classIndexes.push({
       columns: idx.columns.map((c) => propertyOf.get(c) ?? c),
       // SQLite's implicit UNIQUE-constraint indexes carry reserved names
@@ -162,7 +172,7 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
 
   // ── Fields ──────────────────────────────────────────────────────────────
   const fields: EntityModelField[] = [];
-  for (const col of table.columns) {
+  for (const col of columns) {
     if (relationOnly.has(col.name)) continue;
     fields.push(
       lowerColumn(col, table, ctx, {
@@ -191,6 +201,17 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
 }
 
 /**
+ * The table's columns, with those of the primary key in the key's own order:
+ * the ORM creates a key over several columns in the order they are declared.
+ */
+function keyInOrder(table: TableIR, columnByName: ReadonlyMap<string, ColumnIR>): ColumnIR[] {
+  const key = [...table.primaryKey];
+  return table.columns.map((col) =>
+    table.primaryKey.includes(col.name) ? columnByName.get(key.shift()!)! : col,
+  );
+}
+
+/**
  * Whether a foreign key column has to be declared as a column besides the
  * relation: a relation has no option for the values of an enum or the elements
  * of an array, and `referencedColumn` takes a declared column only.
@@ -213,7 +234,10 @@ function relationBlocker(
   taken: ReadonlySet<string>,
 ): string | null {
   const target = `${fk.referencedSchema ? `${fk.referencedSchema}.` : ""}${fk.referencedTable}`;
-  const spelled = `(${fk.columns.join(", ")}) → ${target}(${fk.referencedColumns.join(", ")})`;
+  const spelled = [
+    `(${fk.columns.join(", ")}) → ${target}(${fk.referencedColumns.join(", ")})`,
+    ...(fk.undeclared ?? []),
+  ].join(" ");
   if (fk.referencedSchema) {
     return (
       `Foreign key ${spelled} is not declared: it references a table in another ` +
@@ -324,6 +348,9 @@ function lowerColumn(
         : `ON UPDATE ${col.onUpdate} is not declared — there is no column option for it.`,
     );
   }
+  if (col.collation) {
+    warnings.push(`COLLATE ${col.collation} is not declared — there is no column option for it.`);
+  }
   if (col.generatedExpression !== undefined) {
     warnings.push(
       "This is a generated column" +
@@ -408,6 +435,8 @@ function lowerRelation(
         "is not declared — a relation's join column has no default option.",
     );
   }
+  if (!declared.has(columnName)) warnings.push(...joinColumnCollation(col));
+  warnings.push(...undeclaredClauses(fk));
 
   const relation: ModelRelationField = {
     kind: "manyToOne",
@@ -465,8 +494,10 @@ function lowerCompositeRelation(
           "is not declared — a relation's join column has no default option.",
       );
     }
+    if (!declared.has(columnName)) warnings.push(...joinColumnCollation(col));
     return { column: columnName, type: choice.orm.type, nullable: col.nullable, referencedColumn };
   });
+  warnings.push(...undeclaredClauses(fk));
 
   const relation: ModelRelationField = {
     kind: "manyToOne",
@@ -482,6 +513,17 @@ function lowerCompositeRelation(
   if (fk.onUpdate !== "NO ACTION") relation.onUpdate = fk.onUpdate;
   if (warnings.length > 0) relation.warnings = warnings;
   return relation;
+}
+
+function joinColumnCollation(col: ColumnIR): string[] {
+  if (!col.collation) return [];
+  return [
+    `COLLATE ${col.collation} on "${col.name}" is not declared — a relation's join column has no option for it.`,
+  ];
+}
+
+function undeclaredClauses(fk: ForeignKeyIR): string[] {
+  return (fk.undeclared ?? []).map((clause) => `${clause} is not declared — a relation has no option for it.`);
 }
 
 /**

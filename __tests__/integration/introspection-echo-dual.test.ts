@@ -53,6 +53,7 @@ const TABLES = [
   `${P}cities`,
   `${P}streets`,
   `${P}twins`,
+  `${P}tag_links`,
 ];
 
 function sourceDdl(type: TestDriverConfig["type"]): string[] {
@@ -150,6 +151,15 @@ function sourceDdl(type: TestDriverConfig["type"]): string[] {
          id SERIAL PRIMARY KEY,
          city_country_code VARCHAR(2) NOT NULL REFERENCES "${P}cities"(country_code)
        )`,
+      // The primary key names its columns in another order than the table, and
+      // an index holds them the other way around.
+      `CREATE TABLE "${P}tag_links" (
+         tag_id INTEGER NOT NULL REFERENCES "${P}countries"(id),
+         link_id INTEGER NOT NULL REFERENCES "${P}streets"(id),
+         weight INTEGER,
+         PRIMARY KEY (link_id, tag_id)
+       )`,
+      `CREATE INDEX "${P}idx_tag_links_reverse" ON "${P}tag_links" (tag_id, link_id)`,
       // Join columns named like their properties.
       `CREATE TABLE "${P}twins" (
          id SERIAL PRIMARY KEY,
@@ -249,6 +259,17 @@ function sourceDdl(type: TestDriverConfig["type"]): string[] {
        id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
        city_country_code VARCHAR(2) NOT NULL,
        CONSTRAINT \`${P}fk_streets_city\` FOREIGN KEY (city_country_code) REFERENCES \`${P}cities\` (country_code)
+     ) ENGINE=InnoDB`,
+    // The primary key names its columns in another order than the table, and
+    // an index holds them the other way around.
+    `CREATE TABLE \`${P}tag_links\` (
+       tag_id INT NOT NULL,
+       link_id INT NOT NULL,
+       weight INT,
+       PRIMARY KEY (link_id, tag_id),
+       KEY \`${P}idx_tag_links_reverse\` (tag_id, link_id),
+       CONSTRAINT \`${P}fk_links_tag\` FOREIGN KEY (tag_id) REFERENCES \`${P}countries\` (id),
+       CONSTRAINT \`${P}fk_links_link\` FOREIGN KEY (link_id) REFERENCES \`${P}streets\` (id)
      ) ENGINE=InnoDB`,
     // Join columns named like their properties.
     `CREATE TABLE \`${P}twins\` (
@@ -423,6 +444,8 @@ describe.each(drivers)(
           [["reviewer_id"], "SET NULL", "CASCADE"],
         ]);
         expect(table("post_tags").primaryKey).toEqual(["post_id", "tag"]);
+        expect(table("tag_links").primaryKey).toEqual(["link_id", "tag_id"]);
+        expect(table("tag_links").indexes.map((idx) => idx.columns)).toEqual([["tag_id", "link_id"]]);
         // Nothing in this schema is beyond the ORM, so nothing is flagged.
         expect(first.entities.flatMap((e) => e.notes)).toEqual([]);
 
@@ -442,5 +465,77 @@ describe.each(drivers)(
       },
       180000,
     );
+
+    /** What an entity has no option for is named in the file instead of being left out unseen. */
+    it("notes the constraints and clauses it does not declare", async () => {
+      const pg = type === "postgres";
+      const q = (name: string) => (pg ? `"${P}${name}"` : `\`${P}${name}\``);
+      const tables = ["rule_owners", "rules"];
+      const drop = async (query: (q: any) => Promise<any>) => {
+        for (const table of [...tables].reverse()) await query(`DROP TABLE IF EXISTS ${q(table)}`);
+      };
+      try {
+        const entities = await withConnection(async (query) => {
+          await drop(query);
+          await query(`CREATE TABLE ${q("rule_owners")} (a INT NOT NULL, b INT NOT NULL, c INT NOT NULL, PRIMARY KEY (a, b) ${pg ? "INCLUDE (c)" : ""})`);
+          await query(
+            `CREATE TABLE ${q("rules")} (
+               id INT PRIMARY KEY,
+               low INT,
+               high INT,
+               state VARCHAR(10),
+               code VARCHAR(10) ${pg ? 'COLLATE "C"' : "CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"},
+               meta ${pg ? "JSONB" : "JSON"},
+               ${pg ? "slot INT, span int4range, one INT, late INT, live BOOLEAN," : ""}
+               owner_a INT,
+               owner_b INT,
+               CONSTRAINT ${q("low_high")} CHECK (low < high),
+               CONSTRAINT ${q("state_known")} CHECK (state <> 'live')
+               ${pg ? `, CONSTRAINT ${q("one_null")} UNIQUE NULLS NOT DISTINCT (one)` : ""}
+               ${pg ? `, CONSTRAINT ${q("slot_later")} UNIQUE (slot) DEFERRABLE` : ""}
+               ${pg ? `, CONSTRAINT ${q("late_later")} UNIQUE (late) DEFERRABLE INITIALLY DEFERRED` : ""}
+               ${pg ? `, CONSTRAINT ${q("span_apart")} EXCLUDE USING gist (span WITH &&)` : ""}
+               , CONSTRAINT ${q("fk_rule_owner")} FOREIGN KEY (owner_a, owner_b)
+                 REFERENCES ${q("rule_owners")} (a, b) ${pg ? "MATCH FULL DEFERRABLE INITIALLY DEFERRED" : ""}
+             )`,
+          );
+          if (pg) {
+            await query(`CREATE UNIQUE INDEX ${q("one_live")} ON ${q("rules")} (one) NULLS NOT DISTINCT WHERE live`);
+          }
+          return new IntrospectionGenerator(query, type, {
+            includeTables: tables.map((table) => `${P}${table}`),
+            codeBuilderOptions: { importPath: SRC_INDEX },
+          }).generate();
+        });
+
+        const rules = entities.find((e) => e.tableName === `${P}rules`)!;
+        const notesOn = (word: string) => rules.notes.filter((note) => note.includes(word));
+        expect(notesOn("low_high")).toEqual([expect.stringMatching(/is not declared: CHECK \([`"]?low[`"]? < [`"]?high[`"]?\)\./)]);
+        expect(notesOn("state_known")).toEqual([expect.stringContaining("'live'")]);
+        expect(notesOn("COLLATE")).toEqual([`code: COLLATE ${pg ? '"C"' : "utf8mb4_bin"} is not declared — there is no column option for it.`]);
+        // MariaDB keeps a json_valid() CHECK for a JSON column, which its type declares.
+        expect(notesOn("meta")).toEqual([]);
+        if (pg) {
+          expect(notesOn("one_null")).toEqual([expect.stringContaining("without NULLS NOT DISTINCT:")]);
+          expect(notesOn("one_live")).toEqual([expect.stringContaining("partial index WHERE live; NULLS NOT DISTINCT")]);
+          expect(notesOn("slot_later")).toEqual([expect.stringContaining("without DEFERRABLE:")]);
+          expect(notesOn("late_later")).toEqual([expect.stringContaining("without DEFERRABLE INITIALLY DEFERRED:")]);
+          expect(notesOn("span_apart")).toEqual([expect.stringContaining("EXCLUDE USING gist (span WITH &&)")]);
+          expect(notesOn("a relation has no option")).toEqual([
+            expect.stringContaining("MATCH FULL"),
+            expect.stringContaining("DEFERRABLE INITIALLY DEFERRED"),
+          ]);
+        }
+        // The columns of INCLUDE are not part of the key.
+        const owner = entities.find((e) => e.tableName === `${P}rule_owners`)!;
+        expect(owner.code.match(/@PrimaryColumn/g)).toHaveLength(2);
+
+        const [file] = await writeGenerated(join(tempDir, `${type}-rules`), new Map(entities.map((e) => [e.fileName, e.code])));
+        expect(typeCheck([file])).toEqual([]);
+        for (const note of rules.notes) expect(rules.code).toContain(note.replace(/^\w+: /, ""));
+      } finally {
+        await withConnection(drop);
+      }
+    }, 60000);
   },
 );

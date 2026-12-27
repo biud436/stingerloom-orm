@@ -6,6 +6,7 @@ import type { ReferentialAction } from "../../types/ReferentialAction";
 import {
   CanonicalType,
   ColumnIR,
+  ConstraintIR,
   DefaultValue,
   ForeignKeyIR,
   IndexIR,
@@ -308,6 +309,9 @@ function mysqlAction(value: unknown): ReferentialAction {
   }
 }
 
+/** The CHECK that makes a MariaDB column a JSON column. */
+const JSON_CHECK = /^\s*json_valid\s*\(\s*`((?:[^`]|``)+)`\s*\)\s*$/i;
+
 /**
  * The JSON columns of a MariaDB table. MariaDB has no JSON type of its own: a
  * column declared `JSON` is a `longtext` with a `json_valid()` CHECK, and the
@@ -331,7 +335,7 @@ export async function readMariaDbJsonColumns(
   const columns = new Set<string>();
   for (const row of rows) {
     const clause = text(field(row, "check_clause")) ?? "";
-    const match = /^\s*json_valid\s*\(\s*`((?:[^`]|``)+)`\s*\)\s*$/i.exec(clause);
+    const match = JSON_CHECK.exec(clause);
     if (match) columns.add(match[1].replace(/``/g, "`"));
   }
   return columns;
@@ -412,7 +416,52 @@ export class MySqlCatalogReader implements CatalogReader {
       primaryKey: await this.readPrimaryKey(name),
       foreignKeys: await this.readForeignKeys(name),
       indexes: await this.readIndexes(name),
+      constraints: await this.readChecks(name),
     };
+  }
+
+  private async readChecks(table: string): Promise<ConstraintIR[]> {
+    const mariaDb = (await this.server()).flavor === "mariadb";
+    let rows: any[];
+    try {
+      rows = normalizeRows(
+        await this.query(
+          // A name is unique within a table on MariaDB, which has the table in
+          // the view, and within a database on MySQL, which has it elsewhere.
+          mariaDb
+            ? sql`SELECT CONSTRAINT_NAME AS name, CHECK_CLAUSE AS check_clause FROM information_schema.CHECK_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND TABLE_NAME = ${table} ORDER BY CONSTRAINT_NAME`
+            : sql`SELECT k.CONSTRAINT_NAME AS name, k.CHECK_CLAUSE AS check_clause, t.ENFORCED AS enforced FROM information_schema.CHECK_CONSTRAINTS k JOIN information_schema.TABLE_CONSTRAINTS t ON t.CONSTRAINT_SCHEMA = k.CONSTRAINT_SCHEMA AND t.CONSTRAINT_NAME = k.CONSTRAINT_NAME AND t.CONSTRAINT_TYPE = 'CHECK' WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_NAME = ${table} ORDER BY k.CONSTRAINT_NAME`,
+        ),
+      );
+    } catch {
+      // Servers before MySQL 8.0.16 and MariaDB 10.2.22 have no such view.
+      return [];
+    }
+    const checks: ConstraintIR[] = [];
+    for (const row of rows) {
+      const clause = text(field(row, "check_clause")) ?? "";
+      if (mariaDb && JSON_CHECK.test(clause)) continue;
+      // MySQL's view escapes the quotes and backslashes of the expression.
+      const sqlText = mariaDb ? clause : clause.replace(/\\(.)/gs, "$1");
+      // stripOuterParens() does not read \' as an escaped quote.
+      const expression = sqlText.includes("\\") ? sqlText : stripOuterParens(sqlText);
+      const notEnforced = text(field(row, "enforced")) === "NO" ? " NOT ENFORCED" : "";
+      checks.push({
+        name: String(field(row, "name")),
+        definition: `CHECK (${expression})${notEnforced}`,
+      });
+    }
+    return checks;
+  }
+
+  /** The collation a column of the table gets when its definition names none. */
+  private async readTableCollation(table: string): Promise<string | null> {
+    const rows = normalizeRows(
+      await this.query(
+        sql`SELECT TABLE_COLLATION AS table_collation FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${table}`,
+      ),
+    );
+    return text(field(rows[0], "table_collation"));
   }
 
   private async readColumns(table: string): Promise<ColumnIR[]> {
@@ -425,6 +474,7 @@ export class MySqlCatalogReader implements CatalogReader {
       ),
     );
     const jsonColumns = flavor === "mariadb" ? await readMariaDbJsonColumns(this.query, table) : new Set<string>();
+    const tableCollation = await this.readTableCollation(table);
 
     return rows.map((row): ColumnIR => {
       const name = String(field(row, "COLUMN_NAME"));
@@ -455,6 +505,11 @@ export class MySqlCatalogReader implements CatalogReader {
       }
       const onUpdate = /on update ([^\s].*)$/i.exec(extra);
       if (onUpdate) column.onUpdate = canonicalTemporalFunction(onUpdate[1]);
+      const collation = text(field(row, "COLLATION_NAME"));
+      // MariaDB gives a JSON column a binary collation of its own.
+      if (collation && tableCollation && collation !== tableCollation && type.kind !== "json") {
+        column.collation = collation;
+      }
       return column;
     });
   }

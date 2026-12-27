@@ -4,6 +4,7 @@ import type { ReferentialAction } from "../../types/ReferentialAction";
 import {
   CanonicalType,
   ColumnIR,
+  ConstraintIR,
   DefaultValue,
   ForeignKeyIR,
   IndexIR,
@@ -248,6 +249,10 @@ const PG_ACTIONS: Record<string, ReferentialAction> = {
   d: "SET DEFAULT",
 };
 
+function deferrable(row: any): string {
+  return `DEFERRABLE${bool(field(row, "is_deferred")) ? " INITIALLY DEFERRED" : ""}`;
+}
+
 /** Reads a PostgreSQL schema through `pg_catalog`. */
 export class PostgresCatalogReader implements CatalogReader {
   readonly types = postgresTypes;
@@ -280,6 +285,7 @@ export class PostgresCatalogReader implements CatalogReader {
       primaryKey: await this.readPrimaryKey(name),
       foreignKeys: await this.readForeignKeys(name),
       indexes: await this.readIndexes(name),
+      constraints: await this.readConstraints(name),
     };
   }
 
@@ -290,7 +296,7 @@ export class PostgresCatalogReader implements CatalogReader {
     // on every PostgreSQL version (attidentity / attgenerated do not).
     const rows = normalizeRows(
       await this.query(
-        sql`SELECT a.attname AS column_name, format_type(a.atttypid, a.atttypmod) AS type_text, a.attnotnull AS not_null, pg_get_expr(d.adbin, d.adrelid) AS default_expr, t.typname AS type_name, t.typtype AS type_kind, et.typname AS element_type_name, et.typtype AS element_type_kind, (SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid = COALESCE(et.oid, t.oid)) AS enum_labels, ic.is_identity AS is_identity, ic.is_generated AS is_generated FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_type t ON t.oid = a.atttypid LEFT JOIN pg_type et ON et.oid = t.typelem AND t.typcategory = 'A' LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum LEFT JOIN information_schema.columns ic ON ic.table_schema = n.nspname AND ic.table_name = c.relname AND ic.column_name = a.attname WHERE n.nspname = ${this.schema} AND c.relname = ${table} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`,
+        sql`SELECT a.attname AS column_name, format_type(a.atttypid, a.atttypmod) AS type_text, a.attnotnull AS not_null, pg_get_expr(d.adbin, d.adrelid) AS default_expr, t.typname AS type_name, t.typtype AS type_kind, et.typname AS element_type_name, et.typtype AS element_type_kind, (SELECT array_agg(e.enumlabel::text ORDER BY e.enumsortorder) FROM pg_enum e WHERE e.enumtypid = COALESCE(et.oid, t.oid)) AS enum_labels, ic.is_identity AS is_identity, ic.is_generated AS is_generated, (SELECT quote_ident(co.collname) FROM pg_collation co WHERE co.oid = a.attcollation AND a.attcollation <> t.typcollation) AS collation_name FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_type t ON t.oid = a.atttypid LEFT JOIN pg_type et ON et.oid = t.typelem AND t.typcategory = 'A' LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum LEFT JOIN information_schema.columns ic ON ic.table_schema = n.nspname AND ic.table_name = c.relname AND ic.column_name = a.attname WHERE n.nspname = ${this.schema} AND c.relname = ${table} AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum`,
       ),
     );
 
@@ -324,14 +330,18 @@ export class PostgresCatalogReader implements CatalogReader {
       };
       if (defaultValue) column.default = defaultValue;
       if (generated) column.generatedExpression = rawDefault ?? "";
+      const collation = text(field(row, "collation_name"));
+      if (collation) column.collation = collation;
       return column;
     });
   }
 
   private async readPrimaryKey(table: string): Promise<string[]> {
+    // indkey also lists the columns of INCLUDE, after those of the key.
+    // to_jsonb() reads indnkeyatts, which only PostgreSQL 11+ has.
     const rows = normalizeRows(
       await this.query(
-        sql`SELECT a.attname AS column_name FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) ON true JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum WHERE n.nspname = ${this.schema} AND c.relname = ${table} AND i.indisprimary ORDER BY k.ord`,
+        sql`SELECT a.attname AS column_name FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN LATERAL unnest(i.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) ON true JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum WHERE k.ord <= COALESCE((to_jsonb(i) ->> 'indnkeyatts')::int, i.indnatts) AND n.nspname = ${this.schema} AND c.relname = ${table} AND i.indisprimary ORDER BY k.ord`,
       ),
     );
     return rows.map((row) => String(field(row, "column_name")));
@@ -343,7 +353,7 @@ export class PostgresCatalogReader implements CatalogReader {
     // constraint_column_usage cannot pair them for a composite key.
     const rows = normalizeRows(
       await this.query(
-        sql`SELECT con.conname AS constraint_name, a.attname AS column_name, rn.nspname AS referenced_schema, rc.relname AS referenced_table, ra.attname AS referenced_column, con.confupdtype AS update_action, con.confdeltype AS delete_action FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_class rc ON rc.oid = con.confrelid JOIN pg_namespace rn ON rn.oid = rc.relnamespace JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS k(attnum, refattnum, ord) ON true JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum JOIN pg_attribute ra ON ra.attrelid = con.confrelid AND ra.attnum = k.refattnum WHERE con.contype = 'f' AND n.nspname = ${this.schema} AND c.relname = ${table} ORDER BY con.conname, k.ord`,
+        sql`SELECT con.conname AS constraint_name, a.attname AS column_name, rn.nspname AS referenced_schema, rc.relname AS referenced_table, ra.attname AS referenced_column, con.confupdtype AS update_action, con.confdeltype AS delete_action, (con.confmatchtype = 'f' AND cardinality(con.conkey) > 1) AS match_full, con.condeferrable AS is_deferrable, con.condeferred AS is_deferred FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_class rc ON rc.oid = con.confrelid JOIN pg_namespace rn ON rn.oid = rc.relnamespace JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS k(attnum, refattnum, ord) ON true JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum JOIN pg_attribute ra ON ra.attrelid = con.confrelid AND ra.attnum = k.refattnum WHERE con.contype = 'f' AND n.nspname = ${this.schema} AND c.relname = ${table} ORDER BY con.conname, k.ord`,
       ),
     );
 
@@ -362,6 +372,10 @@ export class PostgresCatalogReader implements CatalogReader {
           onUpdate: PG_ACTIONS[String(field(row, "update_action"))] ?? "NO ACTION",
         };
         if (referencedSchema !== this.schema) fk.referencedSchema = referencedSchema;
+        const undeclared: string[] = [];
+        if (bool(field(row, "match_full"))) undeclared.push("MATCH FULL");
+        if (bool(field(row, "is_deferrable"))) undeclared.push(deferrable(row));
+        if (undeclared.length > 0) fk.undeclared = undeclared;
         byName.set(name, fk);
       }
       fk.columns.push(String(field(row, "column_name")));
@@ -370,14 +384,29 @@ export class PostgresCatalogReader implements CatalogReader {
     return [...byName.values()];
   }
 
+  /** The CHECK and EXCLUDE constraints. A NOT NULL is read with its column. */
+  private async readConstraints(table: string): Promise<ConstraintIR[]> {
+    const rows = normalizeRows(
+      await this.query(
+        sql`SELECT con.conname AS constraint_name, pg_get_constraintdef(con.oid, true) AS definition FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace WHERE con.contype IN ('c', 'x') AND n.nspname = ${this.schema} AND c.relname = ${table} ORDER BY con.conname`,
+      ),
+    );
+    return rows.map((row) => ({
+      name: String(field(row, "constraint_name")),
+      definition: String(field(row, "definition")),
+    }));
+  }
+
   private async readIndexes(table: string): Promise<IndexIR[]> {
     // One row per index key part. `part_definition` is that part as the
     // server would write it in CREATE INDEX — a plain column reads as its
     // quoted name, anything else (an expression, DESC, an operator class, a
-    // collation) differs from it.
+    // collation) differs from it. The index of an EXCLUDE constraint is
+    // reported as the constraint. to_jsonb() reads indnullsnotdistinct, which
+    // only PostgreSQL 15+ has.
     const rows = normalizeRows(
       await this.query(
-        sql`SELECT ic.relname AS index_name, ix.indisunique AS is_unique, am.amname AS method, pg_get_expr(ix.indpred, ix.indrelid) AS predicate, pg_get_indexdef(ix.indexrelid) AS definition, a.attname AS column_name, quote_ident(a.attname) AS quoted_name, pg_get_indexdef(ix.indexrelid, k.ord::int, true) AS part_definition FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_class ic ON ic.oid = ix.indexrelid JOIN pg_am am ON am.oid = ic.relam JOIN LATERAL unnest(ix.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) ON true LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum AND k.attnum > 0 WHERE n.nspname = ${this.schema} AND t.relname = ${table} AND NOT ix.indisprimary ORDER BY ic.relname, k.ord`,
+        sql`SELECT ic.relname AS index_name, ix.indisunique AS is_unique, NOT ix.indimmediate AS is_deferrable, (SELECT uc.condeferred FROM pg_constraint uc WHERE uc.conindid = ix.indexrelid AND uc.contype = 'u') AS is_deferred, to_jsonb(ix) ->> 'indnullsnotdistinct' AS nulls_not_distinct, am.amname AS method, pg_get_expr(ix.indpred, ix.indrelid) AS predicate, pg_get_indexdef(ix.indexrelid) AS definition, a.attname AS column_name, quote_ident(a.attname) AS quoted_name, pg_get_indexdef(ix.indexrelid, k.ord::int, true) AS part_definition FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_class ic ON ic.oid = ix.indexrelid JOIN pg_am am ON am.oid = ic.relam JOIN LATERAL unnest(ix.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) ON true LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum AND k.attnum > 0 WHERE n.nspname = ${this.schema} AND t.relname = ${table} AND NOT ix.indisprimary AND NOT EXISTS (SELECT 1 FROM pg_constraint xc WHERE xc.conindid = ix.indexrelid AND xc.contype = 'x') ORDER BY ic.relname, k.ord`,
       ),
     );
 
@@ -399,6 +428,10 @@ export class PostgresCatalogReader implements CatalogReader {
         const definition = text(field(row, "definition")) ?? "";
         const include = /\sINCLUDE\s*\((.*)\)/i.exec(definition);
         if (include) index.unsupported.push(`INCLUDE (${include[1]})`);
+        const undeclared: string[] = [];
+        if (bool(field(row, "nulls_not_distinct"))) undeclared.push("NULLS NOT DISTINCT");
+        if (bool(field(row, "is_deferrable"))) undeclared.push(deferrable(row));
+        if (undeclared.length > 0) index.undeclared = undeclared;
         byName.set(name, index);
       }
 

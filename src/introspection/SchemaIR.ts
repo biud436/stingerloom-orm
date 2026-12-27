@@ -42,6 +42,20 @@ export interface TableIR {
   foreignKeys: ForeignKeyIR[];
   /** Every index except the primary key's. */
   indexes: IndexIR[];
+  /**
+   * Constraints that are neither a key nor a foreign key: `CHECK`, and
+   * PostgreSQL's `EXCLUDE`. An entity cannot declare one, so they are reported.
+   * @internal
+   */
+  constraints?: ConstraintIR[];
+}
+
+/** @internal Package-internal — not a public API. */
+export interface ConstraintIR {
+  /** Absent when it has none (SQLite). */
+  name?: string;
+  /** The constraint in the source dialect's SQL, from its keyword on. */
+  definition: string;
 }
 
 export interface ColumnIR {
@@ -63,6 +77,11 @@ export interface ColumnIR {
   generatedExpression?: string;
   /** `ON UPDATE` expression (MySQL / MariaDB `ON UPDATE CURRENT_TIMESTAMP`). */
   onUpdate?: string;
+  /**
+   * Set when the column's collation is not the one it would get by default.
+   * @internal
+   */
+  collation?: string;
   /** The type as the catalog spells it, for messages (`character varying(80)`). */
   nativeType: string;
   /** The default as the catalog printed it, for messages. */
@@ -134,6 +153,12 @@ export interface ForeignKeyIR {
   referencedColumns: string[];
   onDelete: ReferentialAction;
   onUpdate: ReferentialAction;
+  /**
+   * Clauses a relation has no option for (`MATCH FULL`, `DEFERRABLE`). The
+   * relation is declared without them, and the difference is reported.
+   * @internal
+   */
+  undeclared?: string[];
 }
 
 export interface IndexIR {
@@ -150,6 +175,13 @@ export interface IndexIR {
    * different index.
    */
   unsupported: string[];
+  /**
+   * Clauses a unique index can go without and still be of use (`NULLS NOT
+   * DISTINCT`, `DEFERRABLE`). The index is declared without them, and the
+   * difference is reported.
+   * @internal
+   */
+  undeclared?: string[];
 }
 
 // ─── Type helpers ───────────────────────────────────────────────────────────

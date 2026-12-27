@@ -302,6 +302,28 @@ describe("PostgresCatalogReader", () => {
     expect(idx("idx_cover").unsupported).toEqual(["INCLUDE (title)"]);
   });
 
+  it("reads the clauses and constraints an entity has no option for", async () => {
+    const { fn: catalog } = fakeCatalog([
+      ["format_type", () => [
+        { column_name: "code", type_text: "text", not_null: true, default_expr: null, type_name: "text", type_kind: "b", is_identity: "NO", is_generated: "NEVER", collation_name: '"C"' },
+      ]],
+      ["indisprimary ORDER BY k.ord", () => [{ column_name: "code" }]],
+      ["contype = 'f'", () => [
+        { constraint_name: "fk_a", column_name: "code", referenced_schema: "app", referenced_table: "a", referenced_column: "id", update_action: "a", delete_action: "a", match_full: true, is_deferrable: true, is_deferred: false },
+        { constraint_name: "fk_b", column_name: "code", referenced_schema: "app", referenced_table: "b", referenced_column: "id", update_action: "a", delete_action: "a", match_full: false, is_deferrable: true, is_deferred: true },
+      ]],
+      ["pg_am", () => [
+        { index_name: "uq", is_unique: true, is_deferrable: true, nulls_not_distinct: "true", method: "btree", predicate: null, definition: "…", column_name: "code", quoted_name: "code", part_definition: "code" },
+      ]],
+      ["contype IN ('c', 'x')", () => [{ constraint_name: "code_set", definition: "CHECK (code <> ''::text)" }]],
+    ]);
+    const table = await new PostgresCatalogReader(catalog, "app").readTable("codes");
+    expect(table.columns[0].collation).toBe('"C"');
+    expect(table.foreignKeys.map((fk) => fk.undeclared)).toEqual([["MATCH FULL", "DEFERRABLE"], ["DEFERRABLE INITIALLY DEFERRED"]]);
+    expect(table.indexes[0]).toMatchObject({ unsupported: [], undeclared: ["NULLS NOT DISTINCT", "DEFERRABLE"] });
+    expect(table.constraints).toEqual([{ name: "code_set", definition: "CHECK (code <> ''::text)" }]);
+  });
+
   it("binds every table name instead of interpolating it", async () => {
     await reader.readTable("x'; DROP TABLE users; --");
     expect(seen.some((s) => s.includes("DROP TABLE"))).toBe(false);
@@ -385,6 +407,62 @@ describe("MySqlCatalogReader", () => {
     expect(idx("idx_prefix").unsupported).toEqual(["prefix length 10 on title"]);
     expect(idx("idx_fn").unsupported).toEqual(["expression lower(`title`)"]);
     expect(idx("uq_title")).toEqual({ name: "uq_title", unique: true, columns: ["title"], unsupported: [] });
+  });
+
+  it.each([
+    [
+      "8.0.36",
+      [
+        { name: "a_b", check_clause: "(`a` < `b`)", enforced: "YES" },
+        { name: "live", check_clause: "(`state` <> _utf8mb4\\'live\\')", enforced: "NO" },
+        // Declared as '^\\d$' and 'it\'s'.
+        { name: "text", check_clause: "(`a` in (_utf8mb4\\'^\\\\\\\\d$\\',_utf8mb4\\'it\\\\\\'s\\'))", enforced: "YES" },
+      ],
+      [
+        { name: "a_b", definition: "CHECK (`a` < `b`)" },
+        { name: "live", definition: "CHECK (`state` <> _utf8mb4'live') NOT ENFORCED" },
+        { name: "text", definition: "CHECK ((`a` in (_utf8mb4'^\\\\d$',_utf8mb4'it\\'s')))" },
+      ],
+    ],
+    [
+      "10.11.6-MariaDB",
+      [
+        { name: "a_b", check_clause: "`a` < `b`" },
+        { name: "meta", check_clause: "json_valid(`meta`)" },
+      ],
+      [{ name: "a_b", definition: "CHECK (`a` < `b`)" }],
+    ],
+  ])("reads the CHECK constraints of %s", async (version, rows, expected) => {
+    const { fn } = fakeCatalog([
+      ["SELECT VERSION()", () => [{ version }]],
+      ["CHECK_CONSTRAINTS", () => rows],
+    ]);
+    const { constraints } = await new MySqlCatalogReader(fn).readTable("rules");
+    expect(constraints).toEqual(expected);
+  });
+
+  it("reads no CHECK constraints from a server without the view", async () => {
+    const { fn } = fakeCatalog([
+      ["SELECT VERSION()", () => [{ version: "5.7.44" }]],
+      ["CHECK_CONSTRAINTS", () => { throw new Error("Unknown table 'CHECK_CONSTRAINTS'"); }],
+    ]);
+    expect((await new MySqlCatalogReader(fn).readTable("rules")).constraints).toEqual([]);
+  });
+
+  it("reads a collation that is not the table's, except a JSON column's own", async () => {
+    const { fn } = fakeCatalog([
+      ["SELECT VERSION()", () => [{ version: "11.8.6-MariaDB" }]],
+      ["TABLE_COLLATION", () => [{ table_collation: "utf8mb4_uca1400_ai_ci" }]],
+      ["information_schema.COLUMNS", () => [
+        { COLUMN_NAME: "id", COLUMN_TYPE: "int(11)", IS_NULLABLE: "NO", EXTRA: "", COLLATION_NAME: null },
+        { COLUMN_NAME: "name", COLUMN_TYPE: "varchar(10)", IS_NULLABLE: "NO", EXTRA: "", COLLATION_NAME: "utf8mb4_uca1400_ai_ci" },
+        { COLUMN_NAME: "code", COLUMN_TYPE: "varchar(10)", IS_NULLABLE: "NO", EXTRA: "", COLLATION_NAME: "utf8mb4_bin" },
+        { COLUMN_NAME: "meta", COLUMN_TYPE: "longtext", IS_NULLABLE: "NO", EXTRA: "", COLLATION_NAME: "utf8mb4_bin" },
+      ]],
+      ["CHECK_CONSTRAINTS", () => [{ name: "meta", check_clause: "json_valid(`meta`)" }]],
+    ]);
+    const { columns } = await new MySqlCatalogReader(fn).readTable("rules");
+    expect(columns.map((c) => c.collation)).toEqual([undefined, undefined, "utf8mb4_bin", undefined]);
   });
 
   it("lists base tables only", async () => {

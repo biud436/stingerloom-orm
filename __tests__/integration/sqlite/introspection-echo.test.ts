@@ -293,6 +293,29 @@ describe("[Integration] SQLite: introspection echo (table → entity → table)"
   describe.each<EntityCodeStyle>(["decorator", "code-first"])(
     "%s style",
     (style) => {
+      it("keeps the order of a primary key and an index with the reverse order", async () => {
+        const source = await seed([
+          `CREATE TABLE tags (id INTEGER PRIMARY KEY)`,
+          `CREATE TABLE links (id INTEGER PRIMARY KEY)`,
+          `CREATE TABLE tag_links (
+             tag_id INTEGER NOT NULL REFERENCES tags(id),
+             link_id INTEGER NOT NULL REFERENCES links(id),
+             weight INTEGER,
+             PRIMARY KEY (link_id, tag_id)
+           )`,
+          `CREATE INDEX idx_tag_links_reverse ON tag_links(tag_id, link_id)`,
+        ]);
+
+        const { dbFile, entities, code } = await echo(source, style);
+
+        const { columns, indexes } = (await snapshot(dbFile)).tag_links;
+        const key = columns.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk);
+        expect(key.map((c) => c.name)).toEqual(["link_id", "tag_id"]);
+        expect(indexes).toEqual([{ unique: false, columns: ["tag_id", "link_id"] }]);
+        expect(entities.flatMap((e) => e.notes)).toEqual([]);
+        expect([...(await echo(dbFile, style)).code]).toEqual([...code]);
+      }, 120000);
+
       it("recreates an equivalent schema and then generates a fixed point", async () => {
         const source = await seed(FAITHFUL_DDL);
         const before = await snapshot(source);
@@ -372,6 +395,31 @@ describe("[Integration] SQLite: introspection echo (table → entity → table)"
         // The composite foreign key came back as a relation over both columns.
         expect(after.players.fks).toEqual(before.players.fks);
         expect(after.players.indexes).toEqual([{ unique: false, columns: ["name"] }]);
+      }, 120000);
+
+      it("notes the constraints and clauses it does not declare", async () => {
+        const source = await seed([
+          `CREATE TABLE owners (id INTEGER PRIMARY KEY)`,
+          `CREATE TABLE rules (
+             id INTEGER PRIMARY KEY,
+             low INTEGER CHECK (low > 0),
+             high INTEGER,
+             code TEXT COLLATE NOCASE,
+             label TEXT COLLATE BINARY,
+             owner_id INTEGER REFERENCES owners(id) DEFERRABLE INITIALLY DEFERRED,
+             other_id INTEGER REFERENCES owners(id),
+             CONSTRAINT low_high CHECK (low < high)
+           )`,
+        ]);
+
+        const { entities } = await echo(source, style);
+
+        expect(entities.find((e) => e.tableName === "rules")!.notes).toEqual([
+          "A constraint is not declared: CHECK (low > 0). There is no entity option for it. Recreate it in a migration.",
+          'Constraint "low_high" is not declared: CHECK (low < high). There is no entity option for it. Recreate it in a migration.',
+          "code: COLLATE NOCASE is not declared — there is no column option for it.",
+          "owner: DEFERRABLE INITIALLY DEFERRED is not declared — a relation has no option for it.",
+        ]);
       }, 120000);
     },
   );
