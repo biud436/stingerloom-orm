@@ -60,6 +60,8 @@
 | partition | 파티션 | | 테이블 하나를 나누어 저장하는 단위입니다. 윈도 함수의 `PARTITION BY`로 나눈 행의 묶음도 파티션이라고 합니다. |
 | sequence | 시퀀스 | 순번 | PostgreSQL에서 serial 컬럼의 값을 생성하는 객체입니다. |
 | trigger | 트리거 | | 테이블의 행이 삽입, 갱신, 삭제될 때 자동으로 실행되는 데이터베이스 객체입니다. |
+| virtual table | 가상 테이블 | | 모듈이 데이터를 읽고 쓰는 SQLite 테이블입니다. FTS5와 R*Tree가 그 예입니다. |
+| shadow table | 섀도 테이블 | 보조 테이블 | 가상 테이블의 데이터를 실제로 저장하는 테이블입니다. FTS5가 `search` 테이블과 함께 생성하는 `search_content`가 그 예입니다. |
 | view | 뷰 | | SELECT 문에 이름을 붙여 저장한 객체입니다. 테이블처럼 조회할 수 있습니다. |
 | cache | 캐시 | | |
 | plugin | 플러그인 | | |
