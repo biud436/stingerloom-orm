@@ -9,7 +9,10 @@ import { getScannerInstance } from "../scanner/ScannerContainer";
 import { MetadataLayerRegistry } from "../scanner/MetadataScanner";
 import { PostgresDriver } from "../dialects/postgres/PostgresDriver";
 import { SchemaGenerator, SchemaDialect } from "./generators/SchemaGenerator";
-import { describeSynchronizeGaps } from "./generators/uncomparedSchemaChanges";
+import {
+  describePrimaryKeyDifference,
+  describeSynchronizeGaps,
+} from "./generators/uncomparedSchemaChanges";
 import { oneToOneUniqueKeys } from "./oneToOneUniqueKeys";
 import {
   ForeignKeyActions,
@@ -1102,6 +1105,12 @@ export class SchemaRegistrar {
         "Fix the cause above, or set synchronize to false and apply schema changes with migrations.",
         { cause: err },
       );
+    }
+
+    for (const difference of diff.primaryKeyDifferences ?? []) {
+      // Not on every boot when it refuses no row (see PrimaryKeyDifference).
+      if (difference.columns === "compatible" && difference.notGenerated === undefined) continue;
+      this.logger.warn(`[sync] ${describePrimaryKeyDifference(difference)}`);
     }
 
     // addTables was already handled in pass 1, so skip it here (we only process existing tables here).

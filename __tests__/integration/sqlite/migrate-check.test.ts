@@ -19,6 +19,7 @@ import { OrmError } from "../../../src/errors/OrmError";
 import { OrmErrorCode } from "../../../src/errors/OrmErrorCode";
 import { Migration, MigrationContext } from "../../../src/migration";
 import { MigrationCli } from "../../../src/migration/MigrationCli";
+import { Logger } from "../../../src/utils/Logger";
 import { resetMetadata } from "../helpers/test-connection";
 
 function entities(): any[] {
@@ -140,6 +141,28 @@ describe("[Integration] SQLite: migrate:check", () => {
 
     expect(result.ok).toBe(false);
     expect(result.remainingTables).toEqual(["sqlitejobs"]);
+  });
+
+  it("warns about a primary key the migrations build differently", async () => {
+    const lines: string[] = [];
+    Logger.setOutput((message) => lines.push(message));
+    try {
+      await check([
+        migration(
+          "create_authors",
+          ['CREATE TABLE "chk_author" (id INT NOT NULL, name VARCHAR(40) NOT NULL, PRIMARY KEY (id, name))'],
+          ['DROP TABLE "chk_author"'],
+        ),
+      ]);
+    } finally {
+      Logger.reset();
+    }
+
+    expect(lines).toContainEqual(
+      expect.stringContaining(
+        'The primary key of "chk_author" is on (id, name) in the database, and Author declares it on (id).',
+      ),
+    );
   });
 
   it("stops at a failed migration and reverts the ones before it", async () => {

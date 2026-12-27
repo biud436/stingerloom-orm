@@ -161,7 +161,7 @@ The command exits 1 when any of these happens:
 
 When nothing is left, the command drops the tracking table too, so the database is empty for the next run. When a table is left, the tracking table stays as well and shows what was applied.
 
-The comparison is the one `migrate:generate` makes, so it misses the same changes (see [What the Schema Diff Does Not Compare](./migrations.md#what-the-schema-diff-does-not-compare)).
+The comparison is the one `migrate:generate` makes, so it misses the same changes (see [What the Schema Diff Does Not Compare](./migrations.md#what-the-schema-diff-does-not-compare)). A primary key that is not the declared one is logged as a warning and does not fail the check.
 
 ## CLI Options
 

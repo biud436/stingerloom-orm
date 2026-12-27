@@ -921,6 +921,7 @@ On a table that already exists, the diff compares columns: their presence, type,
 | Relation references another column of the same table | **Constraint left as it was** | Constraint dropped and added again -- on SQLite the table is recreated |
 | `precision` or `scale` removed from a `decimal` column in the entity | Not compared | Not compared |
 | `@ComputedColumn` expression changed | Not compared | Not compared |
+| Primary key on other columns, or a key made auto-increment | Left as it was, with a warning | Left as it was, with a warning |
 | Entity removed | Table kept | Table kept |
 
 MariaDB stores a JSON column as a `longtext` with a `json_valid()` check, and the diff reads such a column as JSON. An entity that declares it `text` or `longtext` therefore differs from it, as on MySQL. Applying the change removes the check, and `synchronize.failOnDestructiveChange` does not refuse it.
@@ -985,6 +986,18 @@ When a relation references another table, a constraint to the old table would st
 `synchronize` keeps the old constraint in every mode. After such a change, generate a migration instead.
 
 On MySQL / MariaDB, a foreign key constraint needs an index on its column, and the server makes one when the table has none. If a generated migration adds an index that leads with the column of a constraint the table already had, say an index on `(author_id, created_at)` where `author_id` has a foreign key, the server uses that index for the constraint and refuses to drop it. The generated `down()` therefore takes the constraint off, drops the index and adds the constraint back, which gives it its own index again. When a generated migration drops an index such a constraint uses, `up()` does the same around the drop.
+
+Neither `synchronize` nor `migrate:generate` changes the primary key of an existing table. Every foreign key that references the key would have to go first, and the rows may hold values the new key refuses. So both leave the key and log a warning when it is on other columns than the entity declares:
+
+```
+WARN [SchemaRegistrar] [sync] The primary key of "orders" is on (id) in the database, and Order declares it on (id, region). Neither synchronize nor migrate:generate changes a primary key. Write a migration for it (see docs/migrations.md#what-the-schema-diff-does-not-compare).
+```
+
+- A key the entity declares auto-increment is reported when the database does not generate its value. A key with any default counts as generated. The key of a JOINED child, or one on a table with a BEFORE INSERT trigger, is not reported.
+- In two cases only `migrate:generate` and `migrate:check` warn about the columns: when the database's key has every declared column and others too, as a partitioned table's has to, and when it is on other columns and the declared ones have a unique index. In both, rows with different declared keys can be saved.
+- The order of the key columns is not compared.
+- A table without a primary key is not reported, because an entity may be mapped to a view.
+- On SQLite, a migration that recreates the table for another change creates it with the declared key.
 
 A column added to an existing table gets its declared `default`, as it would in CREATE TABLE, so the rows already there take that value. Without one, a NOT NULL text, number or boolean column is backfilled with `''`, `0` or `FALSE`, and any other NOT NULL column (a date, an enum, JSON) is added nullable with a warning. SQLite cannot add a column with an expression default such as `"(CURRENT_TIMESTAMP)"`. There the column is added without it, and a warning names it.
 

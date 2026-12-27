@@ -17,7 +17,10 @@ import { MySqlMigrationRunner } from "./MySqlMigrationRunner";
 import { PostgresMigrationRunner } from "./PostgresMigrationRunner";
 import { SqliteMigrationRunner } from "./SqliteMigrationRunner";
 import { SchemaDiff, SchemaDiffResult } from "../core/generators/SchemaDiff";
-import { describeGenerateGaps } from "../core/generators/uncomparedSchemaChanges";
+import {
+  describeGenerateGaps,
+  describePrimaryKeyDifference,
+} from "../core/generators/uncomparedSchemaChanges";
 import { SchemaDiffMigrationGenerator } from "../core/generators/SchemaDiffMigrationGenerator";
 import { SchemaDialect } from "../core/generators/SchemaGenerator";
 import { createColumnDefinitionBuilder } from "../dialects/ColumnDefinitionBuilder";
@@ -533,6 +536,10 @@ export class MigrationCli {
       detectTableRebuilds: true,
       namingStrategy: this.options.namingStrategy,
     });
+
+    for (const difference of diff.primaryKeyDifferences ?? []) {
+      this.logger.warn(describePrimaryKeyDifference(difference));
+    }
 
     return { entities, diff, dialect, capabilities, schema };
   }
