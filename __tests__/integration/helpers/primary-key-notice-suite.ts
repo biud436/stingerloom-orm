@@ -207,6 +207,17 @@ export function definePrimaryKeyNoticeSuite(
       ]);
     }, 60000);
 
+    it("is named on a boot when it shares only some columns with the declared key", async () => {
+      await run([
+        `CREATE TABLE ${q("pkn_order")} (${q("id")} INTEGER NOT NULL, ${q("tenant")} INTEGER NOT NULL, ${q("region")} INTEGER NOT NULL, PRIMARY KEY (${q("id")}, ${q("tenant")}))`,
+        `CREATE UNIQUE INDEX pkn_order_both ON ${q("pkn_order")} (${q("id")}, ${q("region")})`,
+      ]);
+
+      expect(await warnings(() => boot(order("both"), "safe"))).toEqual([
+        `[sync] The primary key of "pkn_order" is on (id, tenant) in the database, and Order declares it on (id, region). ${HINT}`,
+      ]);
+    }, 60000);
+
     it("is not reported on a boot when the declared key has a unique index of its own", async () => {
       await boot(order("id"));
       await run([

@@ -389,7 +389,7 @@ export interface PrimaryKeyDifference {
    * How the columns differ, their order aside. `compatible`: the database's
    * key has every declared column and others too, as a partitioned table's
    * has to, or it is on other columns and the declared ones have a unique
-   * index. Neither refuses a row for its declared key.
+   * index. In both, rows with different declared keys can be saved.
    */
   columns: "same" | "compatible" | "other";
   /** A key column the entity declares generated and the database does not generate. */
@@ -1952,15 +1952,16 @@ export class SchemaDiff {
     const hasDeclared = declared.every((col) =>
       current.some(({ key }) => key === nameKey(col.name)),
     );
-    // On some of the declared columns, the key refuses rows that differ in
-    // the others, whatever unique index there is.
-    const isNarrower = current.every(({ key }) =>
-      declared.some((col) => nameKey(col.name) === key),
-    );
+    const isDeclared = ({ key }: { key: string }) =>
+      declared.some((col) => nameKey(col.name) === key);
     let columns: PrimaryKeyDifference["columns"] = "compatible";
-    if (hasDeclared && isNarrower) columns = "same";
-    else if (isNarrower) columns = "other";
-    else if (!hasDeclared) {
+    if (hasDeclared) {
+      if (current.every(isDeclared)) columns = "same";
+    } else if (current.some(isDeclared)) {
+      // With only some of the declared columns, the key refuses rows that
+      // differ in the others, whatever unique index there is.
+      columns = "other";
+    } else {
       const indexes = await this.getDbIndexes(queryRunner, tableName, dialect, table.schema);
       const isUnique = indexes.some(
         (index) =>
