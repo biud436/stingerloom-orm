@@ -372,6 +372,22 @@ export interface ForeignKeyDropChange {
   entity: ClazzType<any>;
 }
 
+/**
+ * A primary key that differs between an existing table and its entity.
+ * Nothing changes it: the foreign keys that reference it would have to go
+ * first, and the rows may not fit the new one.
+ */
+export interface PrimaryKeyDifference {
+  tableName: string;
+  entity: ClazzType<any>;
+  /** The key's columns in the database, in table order. */
+  current: string[];
+  /** The key's columns as the entity declares them. */
+  declared: string[];
+  /** A key column the entity declares generated and the database does not generate. */
+  notGenerated?: string;
+}
+
 /** A schema object by name, with the statement that creates it. */
 export interface SchemaObjectDefinition {
   name: string;
@@ -495,6 +511,13 @@ export interface SchemaDiffResult {
    */
   dropForeignKeys?: ForeignKeyDropChange[];
   /**
+   * The existing tables whose primary key is not the declared one. For a
+   * notice only: no migration changes it.
+   *
+   * @internal
+   */
+  primaryKeyDifferences?: PrimaryKeyDifference[];
+  /**
    * Column defaults to set on tables that already exist — reported only
    * under {@link SchemaDiffOptions.detectDefaults}.
    */
@@ -556,8 +579,31 @@ interface DbColumnInfo {
   collation_name?: string | null;
   /** MySQL / MariaDB only. */
   column_comment?: string | null;
+  /** MySQL / MariaDB only: `PRI` for a column of the primary key. */
+  column_key?: string | null;
+  /** PostgreSQL only: whether the column is in the primary key. */
+  in_primary_key?: boolean;
+  /** PostgreSQL only: `YES` for an identity column. */
+  is_identity?: string | null;
   /** SQLite only: the column as `PRAGMA table_xinfo` reports it. */
   sqlite?: SqliteColumn;
+}
+
+/** Whether a column is in the primary key its table has. */
+function isKeyColumn(column: DbColumnInfo): boolean {
+  if (column.sqlite) return column.sqlite.primaryKey > 0;
+  return column.in_primary_key === true || column.column_key === "PRI";
+}
+
+/** Whether the database fills a key column an INSERT leaves out. */
+function isGeneratedKey(column: DbColumnInfo): boolean {
+  // An INTEGER PRIMARY KEY is the rowid.
+  if (column.sqlite) return /^integer$/i.test(column.sqlite.type);
+  return (
+    column.column_default != null ||
+    column.is_identity === "YES" ||
+    /auto_increment/i.test(column.extra ?? "")
+  );
 }
 
 export interface SchemaDiffOptions {
@@ -1148,6 +1194,7 @@ export class SchemaDiff {
       dialect === "postgres" ? name : name.toLowerCase();
     // Compares a renamed column with what the database has under its old name.
     const compareRenamed = new Map<string, (rename: RenamedColumn) => Promise<void>>();
+    const comparePrimaryKeys: Array<() => void> = [];
 
     /** What compares the columns of one table, for which it keeps what it has read. */
     const columnComparison = (tableName: string, pin: { schema?: string }) => {
@@ -1428,6 +1475,9 @@ export class SchemaDiff {
         const dbCol = dbColumnMap.get(nameKey(rename.oldColumnName));
         if (col && dbCol) await compareColumn(col, dbCol);
       });
+      comparePrimaryKeys.push(() =>
+        this.comparePrimaryKey(result, entity, tableName, entityColumns, dbColumns, nameKey),
+      );
 
       // @ComputedColumn handling: a generated column that already exists is
       // recognized as entity-owned (so the drop scan below never flags it —
@@ -1513,6 +1563,8 @@ export class SchemaDiff {
     for (const rename of result.renamedColumns ?? []) {
       await compareRenamed.get(rename.tableName)?.(rename);
     }
+    result.primaryKeyDifferences = [];
+    for (const compare of comparePrimaryKeys) compare();
 
     if (tableObjects?.foreignKeys) {
       await this.detectReplacedForeignKeys(result, tableObjects, queryRunner, dialect);
@@ -1839,6 +1891,52 @@ export class SchemaDiff {
         }
       }
     }
+  }
+
+  /**
+   * Adds to `primaryKeyDifferences` when the table's primary key is not on
+   * the declared columns, or when the database does not generate a key the
+   * entity declares generated. A table without a primary key is left out: an
+   * entity may be mapped to a view, which never has one.
+   */
+  private comparePrimaryKey(
+    result: SchemaDiffResult,
+    entity: ClazzType<any>,
+    tableName: string,
+    entityColumns: ReadonlyArray<{ name: string; options: ColumnOption }>,
+    dbColumns: DbColumnInfo[],
+    nameKey: (name: string) => string,
+  ): void {
+    const keyColumns = dbColumns.filter(isKeyColumn);
+    const declaredKey = entityColumns.filter((col) => col.options?.primary);
+    if (keyColumns.length === 0 || declaredKey.length === 0) return;
+    const nameNow = (column: string) =>
+      (result.renamedColumns ?? []).find(
+        (rename) =>
+          rename.tableName === tableName && nameKey(rename.oldColumnName) === nameKey(column),
+      )?.newColumnName ?? column;
+    const declared = declaredKey.map((col) => col.name);
+    const sameKey =
+      keyColumns.length === declared.length &&
+      keyColumns.every((col) =>
+        declared.some((name) => nameKey(name) === nameKey(nameNow(col.column_name))),
+      );
+    const notGenerated = keyColumns.find(
+      (col) =>
+        !isGeneratedKey(col) &&
+        declaredKey.some(
+          (key) =>
+            key.options?.autoIncrement && nameKey(key.name) === nameKey(nameNow(col.column_name)),
+        ),
+    )?.column_name;
+    if (sameKey && notGenerated === undefined) return;
+    result.primaryKeyDifferences!.push({
+      tableName,
+      entity,
+      current: keyColumns.map((col) => col.column_name),
+      declared,
+      ...(notGenerated !== undefined ? { notGenerated } : {}),
+    });
   }
 
   /** The CREATE TABLE statement of a SQLite table, or "" without one. */
@@ -2403,14 +2501,14 @@ export class SchemaDiff {
 
     if (dialect === "mysql") {
       rawResult = await queryRunner.query(
-        sql`SELECT COLUMN_NAME as column_name, DATA_TYPE as data_type, IS_NULLABLE as is_nullable, CHARACTER_MAXIMUM_LENGTH as character_maximum_length, NUMERIC_PRECISION as numeric_precision, NUMERIC_SCALE as numeric_scale, COLUMN_TYPE as column_type, COLUMN_DEFAULT as column_default, EXTRA as extra, COLLATION_NAME as collation_name, COLUMN_COMMENT as column_comment FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName}`,
+        sql`SELECT COLUMN_NAME as column_name, DATA_TYPE as data_type, IS_NULLABLE as is_nullable, CHARACTER_MAXIMUM_LENGTH as character_maximum_length, NUMERIC_PRECISION as numeric_precision, NUMERIC_SCALE as numeric_scale, COLUMN_TYPE as column_type, COLUMN_DEFAULT as column_default, EXTRA as extra, COLLATION_NAME as collation_name, COLUMN_COMMENT as column_comment, COLUMN_KEY as column_key FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName}`,
       );
       return this.namedMariaDbJson(queryRunner, tableName, this.normalizeRows(rawResult));
     }
 
     const pgSchema = schema ?? "public";
     rawResult = await queryRunner.query(
-      sql`SELECT column_name, data_type, is_nullable, character_maximum_length, numeric_precision, numeric_scale, column_default, udt_name, udt_schema, (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attrelid = format('%I.%I', table_schema, table_name)::regclass AND a.attnum = ordinal_position) AS column_type FROM information_schema.columns WHERE table_schema = ${pgSchema} AND table_name = ${tableName}`,
+      sql`SELECT column_name, data_type, is_nullable, character_maximum_length, numeric_precision, numeric_scale, column_default, udt_name, udt_schema, is_identity, EXISTS (SELECT 1 FROM pg_constraint p WHERE p.contype = 'p' AND p.conrelid = format('%I.%I', table_schema, table_name)::regclass AND ordinal_position = ANY(p.conkey)) AS in_primary_key, (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attrelid = format('%I.%I', table_schema, table_name)::regclass AND a.attnum = ordinal_position) AS column_type FROM information_schema.columns WHERE table_schema = ${pgSchema} AND table_name = ${tableName}`,
     );
     return this.normalizeRows(rawResult);
   }

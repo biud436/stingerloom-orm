@@ -3,6 +3,7 @@ import { MANY_TO_ONE_TOKEN, ManyToOneMetadata } from "../../decorators/ManyToOne
 import { ONE_TO_ONE_TOKEN, OneToOneMetadata } from "../../decorators/OneToOne";
 import { COMPUTED_COLUMN_TOKEN } from "../../decorators/ComputedColumn";
 import { collectEntityColumns } from "./entityColumns";
+import type { PrimaryKeyDifference } from "./SchemaDiff";
 import type { SchemaDialect } from "./SchemaGenerator";
 
 /**
@@ -158,5 +159,37 @@ export function describeGenerateGaps(
   return (
     `migrate:generate does not write these for existing tables: ${kinds.join(", ")}. ` +
     `Add them to the migration by hand (see ${UNCOMPARED_CHANGES_DOC}).`
+  );
+}
+
+/**
+ * What `synchronize` and `migrate:generate` warn about a table whose primary
+ * key is not the declared one, which neither changes.
+ */
+export function describePrimaryKeyDifference({
+  tableName,
+  entity,
+  current,
+  declared,
+  notGenerated,
+}: PrimaryKeyDifference): string {
+  const list = (columns: string[]) => `(${columns.join(", ")})`;
+  const isSame =
+    current.length === declared.length && current.every((column) => declared.includes(column));
+  const parts = [
+    ...(isSame
+      ? []
+      : [
+          `The primary key of "${tableName}" is on ${list(current)} in the database, and ${entity.name} declares it on ${list(declared)}.`,
+        ]),
+    ...(notGenerated !== undefined
+      ? [
+          `${entity.name} declares "${notGenerated}" of "${tableName}" generated, but the database does not generate it, so an INSERT without a value fails.`,
+        ]
+      : []),
+  ];
+  return (
+    `${parts.join(" ")} Neither synchronize nor migrate:generate changes a primary key. ` +
+    `Write a migration for it (see ${UNCOMPARED_CHANGES_DOC}).`
   );
 }
