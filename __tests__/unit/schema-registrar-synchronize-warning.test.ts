@@ -3,9 +3,7 @@ import { Logger } from "../../src/utils/Logger";
 
 jest.mock("../../src/scanner/ScannerContainer", () => ({
   getScannerInstance: jest.fn(() => ({
-    makeEntities: () => ({
-      next: () => ({ done: true, value: undefined }),
-    }),
+    makeEntities: () => [][Symbol.iterator](),
   })),
 }));
 

@@ -937,10 +937,7 @@ export class SchemaGenerator {
   }
 
   private getColumns<T>(entity: ClazzType<T>): ColumnDef[] {
-    return mergeTableColumns(
-      this.tableEntities(entity).map((mapped) => collectTableColumns(mapped, this.dialect)),
-      this.dialect,
-    );
+    return mergeTableColumns(this.tableEntities(entity), this.dialect);
   }
 
   /**
@@ -974,11 +971,12 @@ export class SchemaGenerator {
    * the `references` target, and a JOINED child's key to its root.
    */
   private getForeignKeys<T>(entity: ClazzType<T>): ForeignKeyDef[] {
-    const byName = new Map<string, ForeignKeyDef>();
-    for (const fk of this.tableEntities(entity).flatMap((mapped) => this.ownForeignKeys(mapped))) {
-      if (!byName.has(fk.constraintName)) byName.set(fk.constraintName, fk);
+    const keys: ForeignKeyDef[] = [];
+    for (const mapped of this.tableEntities(entity)) {
+      const held = new Set(keys.map((fk) => fk.constraintName));
+      keys.push(...this.ownForeignKeys(mapped).filter((fk) => !held.has(fk.constraintName)));
     }
-    return [...byName.values()];
+    return keys;
   }
 
   /** The foreign keys that the relations of one entity declare. */

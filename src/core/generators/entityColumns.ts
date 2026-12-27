@@ -215,34 +215,37 @@ function collectDeclaredTableColumns<T>(
 }
 
 /**
- * The columns of a table that several entities are mapped to, from the
- * columns each of them declares ({@link collectTableColumns}). Where more
- * than one declares a column, the first declaration counts, with the enum
- * values of all; only a type taken from the column a key references gives
- * way to a declared one. The primary key is the first entity's.
+ * The columns of the table `entities` are mapped to ({@link collectTableColumns}
+ * when it is one entity). Where several declare a column, the first
+ * declaration counts, with the enum values of all; only a type taken from
+ * the column a key references gives way to a declared one. The primary key is
+ * the first entity's, and a column one of them declares generated is left to
+ * {@link mergeComputedColumns}.
  */
 export function mergeTableColumns(
-  declared: ReadonlyArray<EntityColumnDef[]>,
+  entities: ReadonlyArray<ClazzType<any>>,
   dialect?: string,
+  columnsOf: (entity: ClazzType<any>) => EntityColumnDef[] = (entity) =>
+    collectTableColumns(entity, dialect),
 ): EntityColumnDef[] {
-  if (declared.length === 1) return declared[0];
+  const [first, ...others] = entities;
+  if (others.length === 0) return columnsOf(first);
   const key = (name: string) => (dialect === "postgres" ? name : name.toLowerCase());
-  const merged = [...declared[0]];
-  for (const col of declared.slice(1).flat()) {
-    const i = merged.findIndex((held) => key(held.name) === key(col.name));
+  const merged = [...columnsOf(first)];
+  for (const { name, options, holdsOther } of others.flatMap(columnsOf)) {
+    const own = { ...options, primary: false, autoIncrement: false };
+    const i = merged.findIndex((held) => key(held.name) === key(name));
     if (i < 0) {
-      merged.push(
-        col.options?.primary
-          ? { ...col, options: { ...col.options, primary: false, autoIncrement: false } }
-          : col,
-      );
-    } else if (merged[i].holdsOther && !col.holdsOther) {
-      merged[i] = { ...col, name: merged[i].name };
+      merged.push({ name, options: own, holdsOther });
+    } else if (merged[i].holdsOther && !holdsOther) {
+      const { primary, nullable } = merged[i].options;
+      merged[i] = { name: merged[i].name, options: { ...own, primary, nullable } };
     } else {
-      addEnumValues(merged, { ...col, name: merged[i].name }, dialect);
+      addEnumValues(merged, { name: merged[i].name, options }, dialect);
     }
   }
-  return merged;
+  const generated = new Set(mergeComputedColumns(entities).map((cc) => key(cc.name)));
+  return merged.filter((col) => !generated.has(key(col.name)));
 }
 
 /** The generated columns of a table that several entities are mapped to, each name once. */

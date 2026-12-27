@@ -11,8 +11,12 @@ import * as os from "os";
 import * as path from "path";
 import {
   Column,
+  ComputedColumn,
+  DiscriminatorColumn,
+  DiscriminatorValue,
   Entity,
   Index,
+  Inheritance,
   ManyToOne,
   PrimaryColumn,
   PrimaryGeneratedColumn,
@@ -22,6 +26,7 @@ import {
 import { DatabaseClient } from "../../../src/DatabaseClient";
 import type { DatabaseClientOptions } from "../../../src/core/DatabaseClientOptions";
 import { MigrationCli } from "../../../src/migration/MigrationCli";
+import { Logger } from "../../../src/utils/Logger";
 import { createTestConnection, resetMetadata } from "./test-connection";
 
 // Dependents first, so the tables can be dropped in this order.
@@ -272,7 +277,16 @@ export function defineSharedTableSuite(
         for (const state of ["new", "active", "hidden"]) await em.save(Account, { code: "a", state });
         expect(await em.count(Account)).toBe(3);
       });
-      expect(await generate(declared)).toEqual([]);
+      // Nor is the key that the second entity declares reported as missing.
+      const lines: string[] = [];
+      Logger.setOutput((message) => lines.push(message));
+      try {
+        await boot(declared, true);
+        expect(await generate(declared)).toEqual([]);
+      } finally {
+        Logger.reset();
+      }
+      expect(lines.filter((line) => line.includes("primary key"))).toEqual([]);
 
       await dropAll();
       const up = await generate(declared);
@@ -280,6 +294,109 @@ export function defineSharedTableSuite(
       await boot(declared, false, async (em, [Account]) => {
         for (const state of ["new", "active", "hidden"]) await em.save(Account, { code: "a", state });
         expect(await em.count(Account)).toBe(3);
+      });
+    }, 60000);
+
+    it("creates a column generated when one entity declares it so and another reads it", async () => {
+      const declared = () => {
+        @Entity({ name: "sht_user" })
+        class Report {
+          @PrimaryGeneratedColumn() id!: number;
+          @Column({ type: "int", nullable: true }) twice!: number | null;
+        }
+        @Entity({ name: "sht_user" })
+        class Account {
+          @PrimaryGeneratedColumn() id!: number;
+          @Column({ type: "int" }) age!: number;
+          @ComputedColumn({ expression: "age * 2", type: "int", stored: true } as any) twice!: number;
+        }
+        return [Report, Account];
+      };
+      const check = async (em: any, [Report, Account]: any[]) => {
+        await em.save(Account, { age: 4 });
+        expect(await em.find(Report)).toMatchObject([{ twice: 8 }]);
+      };
+
+      await boot(declared, true, check);
+      expect(await generate(declared)).toEqual([]);
+      await dropAll();
+      await run(await generate(declared));
+      await boot(declared, false, check);
+    }, 60000);
+
+    it("adds a column that two entities declare once", async () => {
+      await run([userTable(`${q("code")} VARCHAR(20) NOT NULL`)]);
+      const user = () => {
+        @Entity({ name: "sht_user" })
+        class User {
+          @PrimaryGeneratedColumn() id!: number;
+          @Column({ type: "varchar", length: 20 }) code!: string;
+          @Column({ type: "int", nullable: true }) age!: number | null;
+        }
+        return User;
+      };
+      const declared = () => [user(), user()];
+
+      expect(await generate(declared)).toHaveLength(1);
+      await boot(declared, { mode: true, continueOnError: false });
+      expect(await generate(declared)).toEqual([]);
+    }, 60000);
+
+    it("orders a SINGLE_TABLE hierarchy by the first of its classes", async () => {
+      const declared = () => {
+        @Entity({ name: "sht_user" })
+        @Inheritance({ strategy: "SINGLE_TABLE" })
+        @DiscriminatorColumn({ name: "kind", type: "varchar", length: 20 })
+        class User {
+          @PrimaryGeneratedColumn() id!: number;
+          @Column({ type: "varchar", length: 30 }) code!: string;
+        }
+        @Entity({ name: "sht_user" })
+        class Account {
+          @PrimaryGeneratedColumn() id!: number;
+          @Column({ type: "varchar", length: 10 }) code!: string;
+        }
+        @Entity({ name: "sht_user" })
+        @DiscriminatorValue("admin")
+        class Admin extends User {
+          @Column({ type: "int", nullable: true }) level!: number | null;
+        }
+        return [Admin, Account, User];
+      };
+
+      await boot(declared, true, async (em, [Admin]) => {
+        await em.save(Admin, { code: "x".repeat(30), level: 2 });
+      });
+      await boot(declared, { mode: true, continueOnError: false }, async (em, [Admin]) => {
+        expect(await em.find(Admin)).toMatchObject([{ code: "x".repeat(30), level: 2 }]);
+      });
+      expect(await generate(declared)).toEqual([]);
+    }, 60000);
+
+    it("is one table when only one entity names its schema", async () => {
+      if (options().type !== "postgres") return;
+      const declared = () => {
+        @Entity({ name: "sht_user", schema: "public" })
+        class Account {
+          @PrimaryGeneratedColumn() id!: number;
+          @Column({ type: "varchar", length: 40, nullable: true }) email!: string | null;
+        }
+        @Entity({ name: "sht_user" })
+        class Profile {
+          @PrimaryGeneratedColumn() id!: number;
+          @Column({ type: "varchar", length: 20, nullable: true }) nick!: string | null;
+        }
+        return [Account, Profile];
+      };
+
+      await boot(declared, true, async (em, [Account, Profile]) => {
+        const { id } = await em.save(Account, { email: "a@x" });
+        await em.update(Profile, { id }, { nick: "neo" });
+        expect(await em.find(Account)).toMatchObject([{ email: "a@x" }]);
+      });
+      await boot(declared, true, async (em, [Account, Profile]) => {
+        expect(await em.find(Account)).toMatchObject([{ email: "a@x" }]);
+        expect(await em.find(Profile)).toMatchObject([{ nick: "neo" }]);
       });
     }, 60000);
 

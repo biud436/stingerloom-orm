@@ -228,6 +228,7 @@ Several entities may name the same table, each with some of its columns. synchro
 
 - When two entities declare the same column differently, the one that comes first in `entities` counts. An `enum` column takes the values of both.
 - The primary key is the one the first entity declares.
+- When you insert through several of them, a column that only one declares has to be nullable or have a default.
 - List all of them in the `entities` of one connection. Full sync drops the columns of an entity it does not know about.
 
 ### What synchronize leaves alone

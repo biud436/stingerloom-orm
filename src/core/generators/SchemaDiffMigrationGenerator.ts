@@ -628,14 +628,14 @@ export class SchemaDiffMigrationGenerator {
       sg.generateCreateTableDDL(entity),
     );
     for (const entity of entities) {
-      for (const indexed of sg.tableEntities(entity).flatMap(tableIndexEntities)) {
-        sqls.push(
-          ...sg.generateCreateIndexDDL(indexed),
-          ...sg.generateCompositeIndexDDL(indexed),
-          ...sg.generateFullTextIndexDDL(indexed),
-          ...sg.generateJsonIndexDDL(indexed),
-          ...sg.generateUniqueIndexDDL(indexed),
-        );
+      const names = new Set<string>();
+      for (const mapped of sg.tableEntities(entity)) {
+        // An index that two entities of the table declare is the first one's.
+        const defs = tableIndexEntities(mapped)
+          .flatMap((indexed) => sg.generateIndexDefs(indexed))
+          .filter((def) => !names.has(def.name));
+        for (const def of defs) names.add(def.name);
+        sqls.push(...defs.map((def) => def.ddl));
       }
     }
     for (const entity of entities) {

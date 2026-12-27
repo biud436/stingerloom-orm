@@ -528,7 +528,8 @@ export interface SchemaDiffResult {
   primaryKeyDifferences?: PrimaryKeyDifference[];
   /**
    * The entities of each table that more than one is mapped to, in the order
-   * they were passed. The other fields name the first of them.
+   * they were passed. A change of the table names the first of them, or the
+   * one that declares the index or the key.
    *
    * @internal
    */
@@ -1426,10 +1427,7 @@ export class SchemaDiff {
       const [entity] = mapped;
       const tableName = this.getTableName(entity);
       entityTableNames.add(tableName.toLowerCase());
-      const entityColumns = mergeTableColumns(
-        mapped.map((one) => this.getEntityColumns(one, dialect)),
-        dialect,
-      );
+      const entityColumns = mergeTableColumns(mapped, dialect);
       // An entity pinned via `@Entity({ schema })` is introspected in its own
       // schema, and every change on it carries that schema so
       // migrate:generate can qualify the ALTER/DROP the way CREATE TABLE
@@ -1507,19 +1505,17 @@ export class SchemaDiff {
         const dbCol = dbColumnMap.get(nameKey(rename.oldColumnName));
         if (col && dbCol) await compareColumn(col, dbCol);
       });
-      for (const one of mapped) {
-        comparePrimaryKeys.push(() =>
-          this.comparePrimaryKey(
-            result,
-            { entity: one, tableName, schema: pinnedSchema ?? schema },
-            this.getEntityColumns(one, dialect),
-            dbColumns,
-            nameKey,
-            queryRunner,
-            dialect,
-          ),
-        );
-      }
+      comparePrimaryKeys.push(() =>
+        this.comparePrimaryKey(
+          result,
+          { entity, tableName, schema: pinnedSchema ?? schema },
+          entityColumns,
+          dbColumns,
+          nameKey,
+          queryRunner,
+          dialect,
+        ),
+      );
 
       // @ComputedColumn handling: a generated column that already exists is
       // recognized as entity-owned (so the drop scan below never flags it —
@@ -1781,12 +1777,14 @@ export class SchemaDiff {
           .generateForeignKeyDefs(declaring)
           .map((def) => ({ def, declaring })),
       );
+      const comparedWith = new Map<string, ClazzType<any>>();
       for (const { def, declaring } of defs) {
         const key = catalogName(def.name, dialect);
+        // Of a constraint that two entities declare, the first counts.
+        if ((comparedWith.get(key) ?? declaring) !== declaring) continue;
+        comparedWith.set(key, declaring);
         if (existing.has(key)) {
           const current = existing.get(key);
-          // Compared with the first entity that declares it.
-          existing.set(key, undefined);
           if (
             current &&
             def.actions &&
@@ -1830,13 +1828,13 @@ export class SchemaDiff {
     generator: SchemaGenerator,
     existing: SqliteForeignKey[],
   ): void {
-    const names = new Set<string>();
+    const comparedWith = new Map<string, ClazzType<any>>();
     const declared = mapped.flatMap((entity) =>
       generator.declaredForeignKeys(entity).map((fk) => ({ ...fk, entity })),
     );
     for (const { entity, ...fk } of declared) {
-      if (names.has(fk.name)) continue;
-      names.add(fk.name);
+      if ((comparedWith.get(fk.name) ?? entity) !== entity) continue;
+      comparedWith.set(fk.name, entity);
       const current = existing.find((candidate) => sqliteForeignKeyMatches(candidate, fk));
       if (!current) {
         result.addForeignKeys!.push({ tableName, constraintName: fk.name, entity });
@@ -2550,7 +2548,10 @@ export class SchemaDiff {
     return collectTableColumns(entity, dialect);
   }
 
-  /** `entities` by the table they are mapped to, in order. */
+  /**
+   * `entities` by the table they are mapped to, in order. MySQL may take
+   * `Users` and `users` for two tables, so only SQLite folds the case.
+   */
   private entitiesByTable(
     entities: ClazzType<any>[],
     dialect: SchemaDialect,
@@ -2562,7 +2563,9 @@ export class SchemaDiff {
       const key =
         dialect === "postgres"
           ? `${getEntitySchema(entity) ?? schema ?? "public"}\0${name}`
-          : name.toLowerCase();
+          : dialect === "sqlite"
+            ? name.toLowerCase()
+            : name;
       const mapped = tables.get(key);
       if (mapped) mapped.push(entity);
       else tables.set(key, [entity]);

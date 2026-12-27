@@ -488,7 +488,9 @@ export class SchemaRegistrar {
 
     // A table that several entities are mapped to is created with the columns
     // of all of them, and compared as one table.
-    const entitiesByTable = this.entitiesByTable(entityScanner.makeEntities());
+    const entitiesByTable = synchronize
+      ? this.entitiesByTable(entityScanner.makeEntities())
+      : new Map<string, ClazzType<any>[]>();
 
     // Every entity this run registers, STI children included — they declare
     // columns on the shared table without being in `entityList`.
@@ -679,11 +681,8 @@ export class SchemaRegistrar {
         const mapped = entitiesByTable.get(this.tableKey(TargetEntity, tableName)) ?? [TargetEntity];
         /** `columns` of this entity with those the table's other entities declare. */
         const withOthers = <T>(columns: T[]): T[] =>
-          mergeTableColumns(
-            mapped.map((one) =>
-              one === TargetEntity ? (columns as any) : collectTableColumns(one, dialect),
-            ),
-            dialect,
+          mergeTableColumns(mapped, dialect, (one) =>
+            one === TargetEntity ? (columns as any) : collectTableColumns(one, dialect),
           ) as T[];
         await this.syncEnumTypes(
           withOthers(metadata.columns),
@@ -780,6 +779,7 @@ export class SchemaRegistrar {
         await this.syncExistingTables(
           [...existing, ...children],
           entityList,
+          entitiesByTable,
           policy,
           enumRun,
         );
@@ -1096,11 +1096,13 @@ export class SchemaRegistrar {
     }
   }
 
-  /** What tells two tables apart: the name, and on PostgreSQL the schema. */
+  /**
+   * What tells two tables apart: the name, and on PostgreSQL the schema.
+   * SQLite alone is sure to ignore the case of a table's name.
+   */
   private tableKey(entity: ClazzType<any>, tableName: string): string {
-    return this.ctx.isPostgres()
-      ? `${this.resolvePinnedSchema(entity) ?? ""}\0${tableName}`
-      : tableName.toLowerCase();
+    if (this.ctx.isPostgres()) return `${this.effectiveSchema(entity) ?? "public"}\0${tableName}`;
+    return this.ctx.isMySqlFamily() ? tableName : tableName.toLowerCase();
   }
 
   /**
@@ -1119,8 +1121,10 @@ export class SchemaRegistrar {
       const key = this.tableKey(entity, name || this.ctx.getNameStrategy(entity));
       tables.set(key, [...(tables.get(key) ?? []), entity]);
     }
+    // A SINGLE_TABLE child stands for its root's table there.
+    const order = [...new Set(scoped.map((entity) => tableOwnerEntity(entity)))];
     for (const mapped of tables.values()) {
-      mapped.sort((a, b) => scoped.indexOf(a) - scoped.indexOf(b));
+      mapped.sort((a, b) => order.indexOf(a) - order.indexOf(b));
     }
     return tables;
   }
@@ -1131,6 +1135,7 @@ export class SchemaRegistrar {
   private async syncExistingTables(
     existingEntities: ClazzType<any>[],
     entityList: Array<{ TargetEntity: ClazzType<any>; tableName: string }>,
+    entitiesByTable: ReadonlyMap<string, ClazzType<any>[]>,
     policy: SynchronizePolicy,
     enumRun: EnumSyncRun,
   ): Promise<void> {
@@ -1196,10 +1201,10 @@ export class SchemaRegistrar {
     const fkColumnsPerTable = new Map<string, Set<string>>();
     const tableSchemas = new Map<string, string | undefined>();
     for (const { TargetEntity, tableName } of entityList) {
-      const ofOthers = fkColumnsPerTable.get(tableName.toLowerCase()) ?? [];
+      const mapped = entitiesByTable.get(this.tableKey(TargetEntity, tableName)) ?? [TargetEntity];
       fkColumnsPerTable.set(
         tableName.toLowerCase(),
-        new Set([...ofOthers, ...this.collectForeignKeyColumns(TargetEntity)]),
+        new Set(mapped.flatMap((entity) => [...this.collectForeignKeyColumns(entity)])),
       );
       tableSchemas.set(tableName.toLowerCase(), this.effectiveSchema(TargetEntity));
     }
