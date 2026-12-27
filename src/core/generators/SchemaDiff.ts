@@ -388,8 +388,8 @@ export interface PrimaryKeyDifference {
   /**
    * How the columns differ, their order aside. `compatible`: the database's
    * key has every declared column and others too, as a partitioned table's
-   * has to, or the declared columns have a unique index. Neither refuses a
-   * row the declared key allows.
+   * has to, or it is on other columns and the declared ones have a unique
+   * index. Neither refuses a row for its declared key.
    */
   columns: "same" | "compatible" | "other";
   /** A key column the entity declares generated and the database does not generate. */
@@ -1952,8 +1952,14 @@ export class SchemaDiff {
     const hasDeclared = declared.every((col) =>
       current.some(({ key }) => key === nameKey(col.name)),
     );
+    // On some of the declared columns, the key refuses rows that differ in
+    // the others, whatever unique index there is.
+    const isNarrower = current.every(({ key }) =>
+      declared.some((col) => nameKey(col.name) === key),
+    );
     let columns: PrimaryKeyDifference["columns"] = "compatible";
-    if (hasDeclared && current.length === declared.length) columns = "same";
+    if (hasDeclared && isNarrower) columns = "same";
+    else if (isNarrower) columns = "other";
     else if (!hasDeclared) {
       const indexes = await this.getDbIndexes(queryRunner, tableName, dialect, table.schema);
       const isUnique = indexes.some(

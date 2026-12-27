@@ -1023,8 +1023,8 @@ MySQL / MariaDB의 외래 키 제약 조건은 컬럼에 인덱스가 있어야 
 WARN [SchemaRegistrar] [sync] The primary key of "orders" is on (id) in the database, and Order declares it on (id, region). Neither synchronize nor migrate:generate changes a primary key. Write a migration for it (see docs/migrations.md#what-the-schema-diff-does-not-compare).
 ```
 
-- 엔티티에서 자동 증가로 선언한 키의 값을 데이터베이스가 생성하지 않을 때도 경고합니다. 키에 기본값이 있으면 데이터베이스가 값을 생성하는 것으로 봅니다. JOINED 자식 테이블의 키와 BEFORE INSERT 트리거가 있는 테이블의 키에는 이 경고를 남기지 않습니다.
-- 다음 두 경우에는 컬럼이 달라도 `migrate:generate`와 `migrate:check`만 경고합니다. 하나는 엔티티가 기본 키로 선언한 컬럼이 데이터베이스의 기본 키에 모두 있고 다른 컬럼도 있는 경우입니다. 파티션을 나눈 테이블의 기본 키는 이런 형태여야 합니다. 다른 하나는 선언한 컬럼에 고유 인덱스가 있는 경우입니다. 두 경우 모두 선언한 기본 키에 맞는 행을 데이터베이스가 거부하지 않습니다.
+- 엔티티에서 자동 증가로 선언한 키의 값을 데이터베이스가 생성하지 않을 때도 경고합니다. 키에 기본값이 있으면 데이터베이스가 값을 생성하는 것으로 봅니다. `JOINED` 자식 테이블의 키와 `BEFORE INSERT` 트리거가 있는 테이블의 키에는 이 경고를 남기지 않습니다.
+- 다음 두 경우에는 컬럼이 달라도 `migrate:generate`와 `migrate:check`만 경고합니다. 하나는 엔티티가 기본 키로 선언한 컬럼이 데이터베이스의 기본 키에 모두 있고 다른 컬럼도 있는 경우입니다. 파티션을 나눈 테이블의 기본 키는 이런 형태여야 합니다. 다른 하나는 데이터베이스의 기본 키가 선언하지 않은 컬럼으로 이루어져 있고 선언한 컬럼에는 고유 인덱스가 있는 경우입니다. 두 경우 모두 데이터베이스가 선언한 기본 키의 값 때문에 행을 거부하지는 않습니다.
 - 기본 키 컬럼의 순서는 비교하지 않습니다.
 - 기본 키가 없는 테이블에는 경고를 남기지 않습니다. 엔티티를 뷰에 매핑했을 수 있기 때문입니다.
 - SQLite에서 다른 변경 때문에 테이블을 다시 생성하는 마이그레이션은 엔티티가 선언한 기본 키로 테이블을 생성합니다.

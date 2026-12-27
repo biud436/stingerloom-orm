@@ -196,6 +196,17 @@ export function definePrimaryKeyNoticeSuite(
       if (options().type === "postgres") await run(["DROP FUNCTION pkn_fill() CASCADE"]);
     }, 60000);
 
+    it("is named on a boot when it refuses rows that a unique index on the declared key allows", async () => {
+      await boot(order("id"));
+      await run([
+        `CREATE UNIQUE INDEX pkn_order_both ON ${q("pkn_order")} (${q("id")}, ${q("region")})`,
+      ]);
+
+      expect(await warnings(() => boot(order("both"), "safe"))).toEqual([
+        `[sync] The primary key of "pkn_order" is on (id) in the database, and Order declares it on (id, region). ${HINT}`,
+      ]);
+    }, 60000);
+
     it("is not reported on a boot when the declared key has a unique index of its own", async () => {
       await boot(order("id"));
       await run([
