@@ -497,7 +497,7 @@ describe("SqliteCatalogReader", () => {
       'PRAGMA foreign_key_list("posts")',
       () => [{ id: 0, seq: 0, table: "users", from: "author_id", to: null, on_update: "NO ACTION", on_delete: "CASCADE", match: "NONE" }],
     ],
-    ['PRAGMA table_info("users")', () => [{ name: "uid", pk: 1 }]],
+    ['PRAGMA table_xinfo("users")', () => [{ name: "uid", pk: 1 }]],
     [
       'PRAGMA index_list("posts")',
       () => [

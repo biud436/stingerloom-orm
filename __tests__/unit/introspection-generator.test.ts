@@ -1343,7 +1343,7 @@ describe("IntrospectionGenerator", () => {
     function sqliteCatalog() {
       return jest.fn(async (q: any) => {
         const { text } = queryText(q);
-        if (text.includes("name NOT LIKE 'sqlite_%'")) return [{ table_name: "comments" }, { table_name: "posts" }];
+        if (text.includes("name NOT LIKE")) return [{ table_name: "comments" }, { table_name: "posts" }];
         if (text.includes("SELECT sql FROM sqlite_master")) return [{ sql: "CREATE TABLE t (…)" }];
         if (text === 'PRAGMA table_xinfo("posts")') {
           return [

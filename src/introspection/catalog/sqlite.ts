@@ -226,6 +226,17 @@ function sqliteAction(value: unknown): ReferentialAction {
   }
 }
 
+/** The primary key columns among a table's column rows, in key order. */
+function keyOf(columnRows: any[]): string[] {
+  return columnRows
+    .filter((row) => Number(field(row, "pk")) > 0)
+    .sort((a, b) => Number(field(a, "pk")) - Number(field(b, "pk")))
+    .map((row) => String(field(row, "name")));
+}
+
+/** A virtual table's statement, with the name of its module. */
+const VIRTUAL_TABLE = /^\s*CREATE\s+VIRTUAL\s+TABLE\b[\s\S]*?\bUSING\s+["`[]?(\w+)/i;
+
 /** Reads a SQLite database through `sqlite_master` and the table PRAGMAs. */
 export class SqliteCatalogReader implements CatalogReader {
   readonly types = sqliteTypes;
@@ -239,10 +250,25 @@ export class SqliteCatalogReader implements CatalogReader {
   async listTables(): Promise<string[]> {
     const rows = normalizeRows(
       await this.query(
-        "SELECT name AS table_name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        "SELECT name AS table_name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
       ),
     );
-    return rows.map((row) => String(field(row, "table_name")));
+    // A virtual table such as FTS5 keeps its data in tables of its own, which
+    // are not the schema's. SQLite before 3.37 lists none.
+    const shadow = new Set(
+      normalizeRows(await this.query("PRAGMA table_list"))
+        .filter((row) => text(field(row, "schema")) === "main" && text(field(row, "type")) === "shadow")
+        .map((row) => text(field(row, "name"))),
+    );
+    // SQLite goes by the name alone. A table an FTS index names as its content
+    // holds the application's rows.
+    for (const row of rows) {
+      const content = VIRTUAL_TABLE.test(text(field(row, "sql")) ?? "")
+        ? /\bcontent\s*=\s*["'`[]?([^"'`\],)\s][^"'`\],)]*)/i.exec(String(field(row, "sql")))
+        : null;
+      if (content) shadow.delete(await this.tableNamed(content[1].trim()));
+    }
+    return rows.map((row) => String(field(row, "table_name"))).filter((name) => !shadow.has(name));
   }
 
   private pragma(name: string, target: string): Promise<any[]> {
@@ -251,16 +277,17 @@ export class SqliteCatalogReader implements CatalogReader {
     ).then(normalizeRows);
   }
 
-  async readTable(name: string): Promise<TableIR> {
+  private async columnRows(table: string): Promise<any[]> {
     // table_xinfo, not table_info: generated columns are hidden from table_info.
-    const columnRows = (await this.pragma("table_xinfo", name)).filter(
+    return (await this.pragma("table_xinfo", table)).filter(
       // hidden = 1 marks a virtual table's hidden columns — not data.
       (row) => Number(field(row, "hidden") ?? 0) !== 1,
     );
-    const primaryKey = columnRows
-      .filter((row) => Number(field(row, "pk")) > 0)
-      .sort((a, b) => Number(field(a, "pk")) - Number(field(b, "pk")))
-      .map((row) => String(field(row, "name")));
+  }
+
+  async readTable(name: string): Promise<TableIR> {
+    const columnRows = await this.columnRows(name);
+    const primaryKey = keyOf(columnRows);
     const statement = await this.createStatement(name);
     const withoutRowid = /\bWITHOUT\s+ROWID\b/i.test(statement);
     const clauses = readSqliteTableSql(statement);
@@ -297,7 +324,7 @@ export class SqliteCatalogReader implements CatalogReader {
       return column;
     });
 
-    const foreignKeys = await this.readForeignKeys(name, primaryKey);
+    const foreignKeys = await this.readForeignKeys(name);
     for (const fk of foreignKeys) {
       const columns = fk.columns.map((column) => column.toLowerCase()).join();
       if (clauses.deferredKeys.some((key) => key.join() === columns)) {
@@ -305,7 +332,7 @@ export class SqliteCatalogReader implements CatalogReader {
       }
     }
 
-    return {
+    const table: TableIR = {
       name,
       columns,
       primaryKey,
@@ -313,21 +340,21 @@ export class SqliteCatalogReader implements CatalogReader {
       indexes: await this.readIndexes(name),
       constraints: clauses.checks,
     };
+    const virtual = VIRTUAL_TABLE.exec(statement);
+    if (virtual) table.virtual = virtual[1];
+    return table;
   }
 
   private async createStatement(table: string): Promise<string> {
     const rows = normalizeRows(
       await this.query(
-        sql`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ${table}`,
+        sql`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ${table} COLLATE NOCASE`,
       ),
     );
     return text(field(rows[0], "sql")) ?? "";
   }
 
-  private async readForeignKeys(
-    table: string,
-    ownPrimaryKey: string[],
-  ): Promise<ForeignKeyIR[]> {
+  private async readForeignKeys(table: string): Promise<ForeignKeyIR[]> {
     const rows = await this.pragma("foreign_key_list", table);
     const byId = new Map<number, { fk: ForeignKeyIR; parts: Array<{ seq: number; from: string; to: string | null }> }>();
     for (const row of rows) {
@@ -356,26 +383,34 @@ export class SqliteCatalogReader implements CatalogReader {
     const result: ForeignKeyIR[] = [];
     for (const { fk, parts } of byId.values()) {
       parts.sort((a, b) => a.seq - b.seq);
+      // The catalog has the reference as it was written, and SQLite compares
+      // names without case.
+      fk.referencedTable = await this.tableNamed(fk.referencedTable);
+      const parent = await this.columnRows(fk.referencedTable);
+      const names = parent.map((row) => String(field(row, "name")));
+      const nameOf = (written: string) =>
+        names.find((name) => name === written) ??
+        names.find((name) => name.toLowerCase() === written.toLowerCase()) ??
+        written;
       // `REFERENCES parent` without a column list points at parent's key.
-      const implicit = parts.some((p) => p.to === null)
-        ? fk.referencedTable === table
-          ? ownPrimaryKey
-          : await this.primaryKeyOf(fk.referencedTable)
-        : [];
+      const implicit = keyOf(parent);
       parts.forEach((part, i) => {
         fk.columns.push(part.from);
-        fk.referencedColumns.push(part.to ?? implicit[i] ?? "");
+        fk.referencedColumns.push(part.to === null ? (implicit[i] ?? "") : nameOf(part.to));
       });
       result.push(fk);
     }
     return result;
   }
 
-  private async primaryKeyOf(table: string): Promise<string[]> {
-    return (await this.pragma("table_info", table))
-      .filter((row) => Number(field(row, "pk")) > 0)
-      .sort((a, b) => Number(field(a, "pk")) - Number(field(b, "pk")))
-      .map((row) => String(field(row, "name")));
+  /** The name a table was created with, however `name` is written. */
+  private async tableNamed(name: string): Promise<string> {
+    const rows = normalizeRows(
+      await this.query(
+        sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = ${name} COLLATE NOCASE`,
+      ),
+    );
+    return text(field(rows[0], "name")) ?? name;
   }
 
   private async readIndexes(table: string): Promise<IndexIR[]> {

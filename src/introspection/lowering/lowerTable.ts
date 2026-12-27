@@ -70,6 +70,12 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
     );
   }
 
+  if (table.virtual) {
+    notes.push(
+      `Table "${table.name}" is a virtual table (${table.virtual}). Synchronizing this entity ` +
+        "would create an ordinary table instead. Create it in a migration.",
+    );
+  }
   for (const { name, definition } of table.constraints ?? []) {
     notes.push(
       `${name ? `Constraint "${name}"` : "A constraint"} is not declared: ${definition}. ` +

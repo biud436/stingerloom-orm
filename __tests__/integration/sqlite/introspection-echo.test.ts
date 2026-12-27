@@ -397,6 +397,63 @@ describe("[Integration] SQLite: introspection echo (table → entity → table)"
         expect(after.players.indexes).toEqual([{ unique: false, columns: ["name"] }]);
       }, 120000);
 
+      it("finds the referenced table and column however a foreign key writes them", async () => {
+        const source = await seed([
+          `CREATE TABLE users (id INTEGER PRIMARY KEY, code VARCHAR(9) NOT NULL)`,
+          `CREATE UNIQUE INDEX uq_users_code ON users(code)`,
+          `CREATE TABLE posts (
+             id INTEGER PRIMARY KEY,
+             author_id INTEGER NOT NULL REFERENCES Users(ID),
+             editor_id INTEGER REFERENCES USERS,
+             user_code VARCHAR(9) REFERENCES users(CODE),
+             parent_id INTEGER REFERENCES Posts(Id)
+           )`,
+        ]);
+        const generated = await seed([
+          `CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, slug TEXT AS (lower(name)) STORED UNIQUE)`,
+          `CREATE TABLE posts (id INTEGER PRIMARY KEY, slug TEXT REFERENCES users(SLUG))`,
+        ]);
+
+        const { entities, dbFile } = await echo(source, style);
+
+        expect(entities.flatMap((e) => e.notes)).toEqual([]);
+        expect((await snapshot(dbFile)).posts.fks.map((fk) => [fk.from, fk.table, fk.to])).toEqual([
+          ["author_id", "users", "id"],
+          ["editor_id", "users", "id"],
+          ["parent_id", "posts", "id"],
+          ["user_code", "users", "code"],
+        ]);
+        const { entities: withGenerated } = await echo(generated, style);
+        expect(withGenerated.find((e) => e.tableName === "posts")!.code).toContain('referencedColumn: "slug"');
+      }, 120000);
+
+      it("leaves out the tables a virtual table keeps its data in, and notes the virtual one", async () => {
+        const source = await seed([
+          `CREATE TABLE sqlitelike (id INTEGER PRIMARY KEY)`,
+          `CREATE VIRTUAL TABLE search USING fts5(title, body)`,
+          // Named like one of them, but the schema's own.
+          `CREATE TABLE search_notes (id INTEGER PRIMARY KEY)`,
+          `CREATE TABLE pages_content (id INTEGER PRIMARY KEY, title TEXT)`,
+          `CREATE VIRTUAL TABLE pages USING fts5(title, content = 'Pages_Content', content_rowid='id')`,
+        ]);
+
+        const { entities } = await runIntrospect(
+          { type: "sqlite", database: source, logging: false } as any,
+          { dryRun: true, codeBuilderOptions: { importPath: SRC_INDEX, style } },
+        );
+
+        expect(entities.map((e) => e.tableName).sort()).toEqual([
+          "pages",
+          "pages_content",
+          "search",
+          "search_notes",
+          "sqlitelike",
+        ]);
+        expect(entities.find((e) => e.tableName === "search")!.notes).toContainEqual(
+          expect.stringContaining('Table "search" is a virtual table (fts5).'),
+        );
+      }, 120000);
+
       it("notes the constraints and clauses it does not declare", async () => {
         const source = await seed([
           `CREATE TABLE owners (id INTEGER PRIMARY KEY)`,

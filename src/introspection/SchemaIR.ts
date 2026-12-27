@@ -48,6 +48,11 @@ export interface TableIR {
    * @internal
    */
   constraints?: ConstraintIR[];
+  /**
+   * The module of a SQLite virtual table (`fts5`).
+   * @internal
+   */
+  virtual?: string;
 }
 
 /** @internal Package-internal — not a public API. */
