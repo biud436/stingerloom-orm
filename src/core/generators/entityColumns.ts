@@ -215,6 +215,55 @@ function collectDeclaredTableColumns<T>(
 }
 
 /**
+ * The columns of the table `entities` are mapped to ({@link collectTableColumns}
+ * when it is one entity). Where several declare a column, the first
+ * declaration counts, with the enum values of all; only the type of a join
+ * column that references another column than the key gives way to that of a
+ * `@Column`. The primary key is
+ * the first entity's, and a column one of them declares generated is left to
+ * {@link mergeComputedColumns}.
+ */
+export function mergeTableColumns(
+  entities: ReadonlyArray<ClazzType<any>>,
+  dialect?: string,
+  columnsOf: (entity: ClazzType<any>) => EntityColumnDef[] = (entity) =>
+    collectTableColumns(entity, dialect),
+): EntityColumnDef[] {
+  const [first, ...others] = entities;
+  if (others.length === 0) return columnsOf(first);
+  const key = (name: string) => (dialect === "postgres" ? name : name.toLowerCase());
+  const merged = [...columnsOf(first)];
+  for (const { name, options, holdsOther } of others.flatMap(columnsOf)) {
+    // Only PostgreSQL can generate a column besides the key.
+    const autoIncrement =
+      dialect === "postgres" && !options.primary ? options.autoIncrement : false;
+    const own = { ...options, primary: false, autoIncrement };
+    const i = merged.findIndex((held) => key(held.name) === key(name));
+    if (i < 0) {
+      merged.push({ name, options: own, holdsOther });
+    } else if (merged[i].holdsOther && !holdsOther) {
+      const { primary, nullable } = merged[i].options;
+      merged[i] = { name: merged[i].name, options: { ...own, primary, nullable } };
+    } else {
+      addEnumValues(merged, { name: merged[i].name, options }, dialect);
+    }
+  }
+  const generated = new Set(mergeComputedColumns(entities).map((cc) => key(cc.name)));
+  return merged.filter((col) => !generated.has(key(col.name)));
+}
+
+/** The generated columns of a table that several entities are mapped to, each name once. */
+export function mergeComputedColumns(
+  entities: ReadonlyArray<ClazzType<any>>,
+): ComputedColumnMetadata[] {
+  const byName = new Map<string, ComputedColumnMetadata>();
+  for (const computed of entities.flatMap((entity) => collectTableComputedColumns(entity))) {
+    if (!byName.has(computed.name)) byName.set(computed.name, computed);
+  }
+  return [...byName.values()];
+}
+
+/**
  * Adds the enum values of `col` to the column of the same name in `columns`.
  * The rows of every class that declares the column are in one table, so it
  * has to take the values of all of them.

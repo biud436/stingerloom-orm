@@ -42,7 +42,14 @@ import type { OneToOneMetadata } from "../decorators/OneToOne";
 import { relationJoinColumns } from "../decorators/RelationColumn";
 import { dropColumnSql } from "./generators/columnDropIndexes";
 import { joinColumnSource } from "./generators/RelatedPkTypeResolver";
-import { collectTableComputedColumns, tableOwnerEntity, withTableEnumValues } from "./generators/entityColumns";
+import {
+  collectTableColumns,
+  collectTableComputedColumns,
+  mergeComputedColumns,
+  mergeTableColumns,
+  tableOwnerEntity,
+  withTableEnumValues,
+} from "./generators/entityColumns";
 import {
   collectTableForeignKeys,
   joinedKeyColumns,
@@ -111,6 +118,12 @@ interface EnumSyncRun {
    * warning: a type that a new and an existing table share comes up for both.
    */
   logged: Set<string>;
+}
+
+/** Whether two foreign keys of one table are on the same columns and reference the same table. */
+function sameForeignKey(a: CreateTableForeignKey, b: CreateTableForeignKey): boolean {
+  const columns = (fk: CreateTableForeignKey) => (fk.columnNames ?? [fk.columnName]).join("\0");
+  return columns(a) === columns(b) && a.referencedTable === b.referencedTable;
 }
 
 /**
@@ -473,6 +486,12 @@ export class SchemaRegistrar {
     // on first sight so the pinned CREATE TABLE has somewhere to land.
     const ensuredSchemas = new Set<string>();
 
+    // A table that several entities are mapped to is created with the columns
+    // of all of them, and compared as one table.
+    const entitiesByTable = synchronize
+      ? this.entitiesByTable(entityScanner.makeEntities())
+      : new Map<string, ClazzType<any>[]>();
+
     // Every entity this run registers, STI children included — they declare
     // columns on the shared table without being in `entityList`.
     const registeredEntities: ClazzType<any>[] = [];
@@ -658,8 +677,15 @@ export class SchemaRegistrar {
         // PostgreSQL: an enum column is a reference to a named type, so that
         // type has to exist before any statement naming it runs. The types of
         // an existing table are part of its diff (applyEnumChange).
+        const dialect = this.ctx.getDialect();
+        const mapped = entitiesByTable.get(this.tableKey(TargetEntity, tableName)) ?? [TargetEntity];
+        /** `columns` of this entity with those the table's other entities declare. */
+        const withOthers = <T>(columns: T[]): T[] =>
+          mergeTableColumns(mapped, dialect, (one) =>
+            one === TargetEntity ? (columns as any) : collectTableColumns(one, dialect),
+          ) as T[];
         await this.syncEnumTypes(
-          metadata.columns,
+          withOthers(metadata.columns),
           tableName,
           policy,
           syncedEnumTypes,
@@ -695,12 +721,23 @@ export class SchemaRegistrar {
               if (!this.driverSupportsAlterAddFk()) {
                 inlineFks = collected.foreignKeys;
               }
+              if (inlineFks && mapped.length > 1) {
+                inlineFks = mapped
+                  .flatMap((one) =>
+                    one === TargetEntity
+                      ? collected.foreignKeys
+                      : this.collectInlineForeignKeys(one, tableName, collectTableColumns(one, dialect))
+                          .foreignKeys,
+                  )
+                  .filter((fk, i, all) => all.findIndex((other) => sameForeignKey(other, fk)) === i);
+              }
+              createColumns = withOthers(createColumns);
               // @ComputedColumn metadata lives outside metadata.columns —
               // pass it explicitly so the generated columns are part of the
               // CREATE TABLE statement. An inheritance table takes the
               // generated columns its own columns hold: a SINGLE_TABLE root
               // its children's too, a JOINED child only its own.
-              const computedColumns = collectTableComputedColumns(TargetEntity);
+              const computedColumns = mergeComputedColumns(mapped);
               await driver?.createTable(
                 tableName,
                 createColumns,
@@ -723,7 +760,15 @@ export class SchemaRegistrar {
 
     // Pass 1.5: run SchemaDiff against already-existing tables to apply column changes.
     if (synchronize) {
-      const existingEntities = entityList.filter((e) => e.tableExisted);
+      // Of a table created for the first of its entities, that one is
+      // compared too: its columns are not left over for the others.
+      const keyOf = (e: (typeof entityList)[number]) => this.tableKey(e.TargetEntity, e.tableName);
+      const existingTables = new Set(entityList.filter((e) => e.tableExisted).map(keyOf));
+      const existingEntities = [...existingTables].flatMap((key) =>
+        entitiesByTable
+          .get(key)!
+          .flatMap((entity) => entityList.filter((e) => e.TargetEntity === entity)),
+      );
       if (existingEntities.length > 0) {
         const existing = existingEntities.map((e) => e.TargetEntity);
         // Compared as part of the root's table; the join tables of their
@@ -734,17 +779,32 @@ export class SchemaRegistrar {
         await this.syncExistingTables(
           [...existing, ...children],
           entityList,
+          entitiesByTable,
           policy,
           enumRun,
         );
       }
     }
 
+    // The entities of one table in the order of `entities`, so that of an
+    // index or a key that two of them declare the first one's is created.
+    const byTable = new Map<string, typeof entityList>();
+    for (const e of entityList) {
+      const key = this.tableKey(e.TargetEntity, e.tableName);
+      const mapped = entitiesByTable.get(key) ?? [];
+      const entries = [...(byTable.get(key) ?? []), e];
+      byTable.set(
+        key,
+        entries.sort((a, b) => mapped.indexOf(a.TargetEntity) - mapped.indexOf(b.TargetEntity)),
+      );
+    }
+    const inOrder = [...byTable.values()].flat();
+
     // Pass 2: after every table is created, register the indexes, then the FKs.
     // A FK may reference a column that only a unique index makes a key, on its
     // own table or on one that comes later.
     if (synchronize && !isDryRun) {
-      for (const { TargetEntity, tableName } of entityList) {
+      for (const { TargetEntity, tableName } of inOrder) {
         await this.registerJoinColumns(TargetEntity, tableName);
       }
 
@@ -752,7 +812,7 @@ export class SchemaRegistrar {
       // pass 1 created (or pass 1.5 extended with the children's columns).
       // An index a child inherits from the root resolves to the same name
       // and is skipped as already present.
-      for (const { TargetEntity, tableName } of [...entityList, ...stiChildren]) {
+      for (const { TargetEntity, tableName } of [...inOrder, ...stiChildren]) {
         await this.registerIndex(TargetEntity, tableName);
 
         // Create composite unique indexes.
@@ -768,7 +828,7 @@ export class SchemaRegistrar {
         await this.registerJsonIndexes(TargetEntity, tableName);
       }
 
-      for (const { TargetEntity, tableName, metadata } of entityList) {
+      for (const { TargetEntity, tableName, metadata } of inOrder) {
         // Create foreign keys.
         await this.registerForeignKeys(TargetEntity, tableName);
 
@@ -832,10 +892,10 @@ export class SchemaRegistrar {
 
       // Pass 3: create ManyToMany join tables and their FKs.
       await this.registerManyToManyJoinTables(
-        [...entityList, ...stiChildren].map((e) => e.TargetEntity),
+        [...inOrder, ...stiChildren].map((e) => e.TargetEntity),
       );
     } else if (isDryRun) {
-      for (const { tableName } of entityList) {
+      for (const { tableName } of inOrder) {
         this.logger.info(
           `[dry-run] Would register FKs/indexes for ${tableName}`,
         );
@@ -1051,11 +1111,45 @@ export class SchemaRegistrar {
   }
 
   /**
+   * What tells two tables apart: the name, and on PostgreSQL the schema.
+   * SQLite alone is sure to ignore the case of a table's name.
+   */
+  private tableKey(entity: ClazzType<any>, tableName: string): string {
+    if (this.ctx.isPostgres()) return `${this.effectiveSchema(entity) ?? "public"}\0${tableName}`;
+    return this.ctx.isMySqlFamily() ? tableName : tableName.toLowerCase();
+  }
+
+  /**
+   * The entities of this connection that own a table, by {@link tableKey},
+   * in the order `entities` lists them, as migrate:generate has them.
+   */
+  private entitiesByTable(
+    entities: IterableIterator<EntityScannerMetadata>,
+  ): Map<string, ClazzType<any>[]> {
+    const scoped = this.ctx.getEntities();
+    const tables = new Map<string, ClazzType<any>[]>();
+    for (const { target, name } of entities) {
+      const entity = target as ClazzType<any>;
+      if (scoped.length > 0 && !scoped.includes(entity)) continue;
+      if (tableOwnerEntity(entity) !== entity) continue;
+      const key = this.tableKey(entity, name || this.ctx.getNameStrategy(entity));
+      tables.set(key, [...(tables.get(key) ?? []), entity]);
+    }
+    // A SINGLE_TABLE child stands for its root's table there.
+    const order = [...new Set(scoped.map((entity) => tableOwnerEntity(entity)))];
+    for (const mapped of tables.values()) {
+      mapped.sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    }
+    return tables;
+  }
+
+  /**
    * Runs SchemaDiff against already-existing tables to synchronize entity changes.
    */
   private async syncExistingTables(
     existingEntities: ClazzType<any>[],
     entityList: Array<{ TargetEntity: ClazzType<any>; tableName: string }>,
+    entitiesByTable: ReadonlyMap<string, ClazzType<any>[]>,
     policy: SynchronizePolicy,
     enumRun: EnumSyncRun,
   ): Promise<void> {
@@ -1121,9 +1215,10 @@ export class SchemaRegistrar {
     const fkColumnsPerTable = new Map<string, Set<string>>();
     const tableSchemas = new Map<string, string | undefined>();
     for (const { TargetEntity, tableName } of entityList) {
+      const mapped = entitiesByTable.get(this.tableKey(TargetEntity, tableName)) ?? [TargetEntity];
       fkColumnsPerTable.set(
         tableName.toLowerCase(),
-        this.collectForeignKeyColumns(TargetEntity),
+        new Set(mapped.flatMap((entity) => [...this.collectForeignKeyColumns(entity)])),
       );
       tableSchemas.set(tableName.toLowerCase(), this.effectiveSchema(TargetEntity));
     }

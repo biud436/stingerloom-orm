@@ -24,7 +24,8 @@ import { RelationMetadataResolver } from "../RelationMetadataResolver";
 import { buildKeyColumnMap } from "../PropertyColumnMap";
 import {
   collectTableColumns,
-  collectTableComputedColumns,
+  mergeComputedColumns,
+  mergeTableColumns,
   EntityColumnDef,
 } from "./entityColumns";
 import { PrimaryKeyNotFoundError } from "../../errors/PrimaryKeyNotFoundError";
@@ -72,6 +73,13 @@ export interface SchemaGeneratorOptions {
   capabilities?: CommonCapabilities;
   /** Database version (used for error messages). */
   version?: DbVersion;
+  /**
+   * The entities of each table that more than one is mapped to. Such a table
+   * is written with what all of them declare.
+   *
+   * @internal
+   */
+  sharedTables?: ReadonlyArray<ReadonlyArray<ClazzType<any>>>;
 }
 
 type ColumnDef = EntityColumnDef;
@@ -114,6 +122,7 @@ export class SchemaGenerator {
   private readonly columnDefBuilder: ColumnDefinitionBuilder;
   private readonly capabilities?: CommonCapabilities;
   private readonly version?: DbVersion;
+  private readonly sharedTables: ReadonlyArray<ReadonlyArray<ClazzType<any>>>;
   /** Lazily created FK shadow-property mapping source for index DDL resolution. */
   private relationResolver?: RelationMetadataResolver;
 
@@ -123,6 +132,7 @@ export class SchemaGenerator {
     this.namingStrategy = options.namingStrategy ?? new DefaultNamingStrategy();
     this.capabilities = options.capabilities;
     this.version = options.version;
+    this.sharedTables = options.sharedTables ?? [];
     this.columnDefBuilder = createColumnDefinitionBuilder(
       this.dialect,
       this.pgSchema,
@@ -147,7 +157,7 @@ export class SchemaGenerator {
       this.columnDefBuilder,
       tableName,
       columns,
-      collectTableComputedColumns(entity),
+      mergeComputedColumns(this.tableEntities(entity)),
     );
 
     // SQLite cannot ALTER TABLE ADD FOREIGN KEY: its constraints are part of
@@ -188,7 +198,7 @@ export class SchemaGenerator {
       this.columnDefBuilder,
       ownName,
       columns,
-      collectTableComputedColumns(entity),
+      mergeComputedColumns(this.tableEntities(entity)),
     );
     // A composite key is a table constraint, the last definition.
     const compositeKey =
@@ -233,7 +243,7 @@ export class SchemaGenerator {
    * computes them, so a rebuild does not copy them.
    */
   computedColumnNames<T>(entity: ClazzType<T>): string[] {
-    return collectTableComputedColumns(entity).map((cc) => cc.name);
+    return mergeComputedColumns(this.tableEntities(entity)).map((cc) => cc.name);
   }
 
   /** The names of an entity's table's columns, in order. */
@@ -917,8 +927,17 @@ export class SchemaGenerator {
     return meta?.name ?? entity.name;
   }
 
+  /**
+   * The entities mapped to `entity`'s table, itself included.
+   *
+   * @internal
+   */
+  tableEntities(entity: ClazzType<any>): ReadonlyArray<ClazzType<any>> {
+    return this.sharedTables.find((entities) => entities.includes(entity)) ?? [entity];
+  }
+
   private getColumns<T>(entity: ClazzType<T>): ColumnDef[] {
-    return collectTableColumns(entity, this.dialect);
+    return mergeTableColumns(this.tableEntities(entity), this.dialect);
   }
 
   /**
@@ -952,10 +971,20 @@ export class SchemaGenerator {
    * the `references` target, and a JOINED child's key to its root.
    */
   private getForeignKeys<T>(entity: ClazzType<T>): ForeignKeyDef[] {
+    const keys: ForeignKeyDef[] = [];
+    for (const mapped of this.tableEntities(entity)) {
+      const held = new Set(keys.map((fk) => fk.constraintName));
+      keys.push(...this.ownForeignKeys(mapped).filter((fk) => !held.has(fk.constraintName)));
+    }
+    return keys;
+  }
+
+  /** The foreign keys that the relations of one entity declare. */
+  private ownForeignKeys<T>(entity: ClazzType<T>): ForeignKeyDef[] {
     const { foreignKeys } = collectTableForeignKeys(
       entity,
       this.getTableName(entity),
-      this.getColumns(entity),
+      collectTableColumns(entity, this.dialect),
       {
         resolver: generatorRelationResolver(),
         namingStrategy: this.namingStrategy,
