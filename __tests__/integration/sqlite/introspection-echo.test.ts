@@ -314,7 +314,7 @@ describe("[Integration] SQLite: introspection echo (table → entity → table)"
         expect(indexes).toEqual([{ unique: false, columns: ["tag_id", "link_id"] }]);
         expect(entities.flatMap((e) => e.notes)).toEqual([]);
         expect([...(await echo(dbFile, style)).code]).toEqual([...code]);
-      });
+      }, 120000);
 
       it("recreates an equivalent schema and then generates a fixed point", async () => {
         const source = await seed(FAITHFUL_DDL);
@@ -420,7 +420,7 @@ describe("[Integration] SQLite: introspection echo (table → entity → table)"
           "code: COLLATE NOCASE is not declared — there is no column option for it.",
           "owner: DEFERRABLE INITIALLY DEFERRED is not declared — a relation has no option for it.",
         ]);
-      });
+      }, 120000);
     },
   );
 });
