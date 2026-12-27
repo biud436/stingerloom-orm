@@ -1008,8 +1008,8 @@ export class SchemaDiffMigrationGenerator {
     for (const change of diff.dropForeignKeys ?? []) {
       stmts.push(
         change.constraintName === change.replacedBy
-          ? `// ${change.constraintName}: ${change.entity.name} references another column, so it is added again below`
-          : `// ${change.constraintName}: ${change.entity.name} declares ${change.replacedBy} in its place`,
+          ? `// ${change.constraintName}: ${change.entity.name} references another table or column, so it is added again below`
+          : `// ${change.constraintName}: no entity declares it any more, and ${change.replacedBy} is on the same columns`,
         this.wrapSqlInQuery(this.replacedForeignKeySql(change, "up", dialect)),
       );
     }

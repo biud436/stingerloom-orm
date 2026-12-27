@@ -854,7 +854,7 @@ SQLite's `ALTER TABLE` cannot change a column's type, nullability or default, an
 
 The rebuild makes every other change the migration has for that table too, such as added columns and new indexes.
 
-What the table has and the entity does not declare comes along: columns, with their type, NOT NULL and default; foreign keys, except one a relation replaced by referencing another table; UNIQUE constraints; indexes and triggers. Views are dropped before the tables are recreated and created again after, because SQLite cannot rename a table while a view refers to it. A CHECK constraint or COLLATE clause written by hand into the table definition does not come along. The migration file says so in a comment, so you can add it to the new CREATE TABLE.
+What the table has and the entity does not declare comes along: columns, with their type, NOT NULL and default; foreign keys, except one the naming strategy named that a relation replaced by referencing another table; UNIQUE constraints; indexes and triggers. Views are dropped before the tables are recreated and created again after, because SQLite cannot rename a table while a view refers to it. A CHECK constraint or COLLATE clause written by hand into the table definition does not come along. The migration file says so in a comment, so you can add it to the new CREATE TABLE.
 
 The tables that reference the recreated table need foreign keys off: with them on, dropping the old table runs their `ON DELETE` actions, and a `CASCADE` deletes their rows. SQLite turns foreign keys off only outside a transaction, so the generated migration sets `transaction = false` and opens its own:
 
@@ -974,12 +974,13 @@ A server rewrites a default when it stores it: PostgreSQL adds a cast (`'draft':
 - MySQL / MariaDB check `NO ACTION` and `RESTRICT` the same way, and MariaDB reports a constraint created without actions as `RESTRICT`, so there the two count as one. PostgreSQL checks them at different times, so there they differ.
 - SQLite declares foreign keys only in CREATE TABLE, so a migration generated there recreates the table.
 
-When a relation references another table, a constraint to the old table would still require every row to exist there. The generated `up()` drops it before it changes any column and adds the new one at the end, and `down()` does the reverse:
+When a relation references another table, a constraint to the old table would still require the value of every row to exist there. The generated `up()` drops it before it changes any column and adds the new one at the end, and `down()` does the reverse:
 
 - The old constraint is dropped when an entity declares another one on the same columns, no entity declares the old one, and its name is the one the naming strategy gives it. A constraint named by hand stays, so drop it in the migration yourself.
-- The values already in the column have to exist in the new table. If they do not, the database refuses the new constraint. Add the statements that change them to the migration, between the drop and the new constraint.
+- The values already in the column have to exist in the new table. If they do not, the database refuses the new constraint. Add the statements that change them to the migration, between the drop and the new constraint. On SQLite, which recreates the table, add them before `PRAGMA foreign_key_check`.
 - MySQL / MariaDB commit each of these statements at once, so there the old constraint is gone already when the new one is refused.
-- An earlier version left the old constraint in place. The next generated migration drops it, except on SQLite when a migration already recreated the table: the constraint lost its name there and counts as one written by hand.
+- An earlier version left the old constraint in place. The next generated migration drops it if it still has the name the strategy gives its columns. It does not after an earlier version renamed the join column, or on SQLite after a migration recreated the table and the name was lost. Drop such a constraint in the migration yourself.
+- On PostgreSQL, a referenced table that moved to another schema under the same name is not compared.
 
 `synchronize` keeps the old constraint in every mode. After such a change, generate a migration instead.
 

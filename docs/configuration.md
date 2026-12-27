@@ -224,7 +224,7 @@ MySQL and SQLite need none of this -- MySQL carries the values in the column's o
 
 ### What synchronize leaves alone
 
-On a table that already exists, synchronize compares columns and creates the indexes and foreign keys an entity adds. It does not compare column defaults, `onDelete` / `onUpdate`, removed or redefined indexes, or `@ComputedColumn` expressions, so an edit to one of those is not applied. When a relation references another table, the constraint to the old one stays too, and rows have to satisfy both. When a table already existed, each boot logs one line naming the kinds your entities use:
+On a table that already exists, synchronize compares columns and creates the indexes and foreign keys an entity adds. It does not compare column defaults, `onDelete` / `onUpdate`, removed or redefined indexes, or `@ComputedColumn` expressions, so an edit to one of those is not applied. When a relation references another table, the constraint to the old one stays too, and rows have to satisfy both. On SQLite only the old one is there. A constraint whose relation references another column of the same table stays as it was. When a table already existed, each boot logs one line naming the kinds your entities use:
 
 ```
 INFO [SchemaRegistrar] [sync] synchronize does not apply these to existing tables: changed column defaults, removed or redefined indexes. Write a migration for them (see docs/migrations.md#what-the-schema-diff-does-not-compare).

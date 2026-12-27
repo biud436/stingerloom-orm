@@ -224,7 +224,7 @@ MySQL과 SQLite에는 이 과정이 없습니다. MySQL은 컬럼 자체의 `ENU
 
 ### synchronize가 적용하지 않는 변경
 
-synchronize는 이미 있는 테이블의 컬럼을 비교합니다. 그리고 엔티티에 새로 생긴 인덱스와 외래 키를 만듭니다. 하지만 다음 항목은 비교하지 않으므로 수정해도 적용되지 않습니다. 컬럼 `default`, `onDelete`와 `onUpdate`, 제거하거나 다시 정의한 인덱스, `@ComputedColumn` 표현식입니다. 관계가 다른 테이블을 참조하도록 바꿔도 옛 테이블을 참조하는 제약 조건은 남습니다. 그래서 행은 새 제약 조건과 옛 제약 조건을 모두 만족해야 합니다. 이미 있던 테이블이 있으면 부팅할 때마다 엔티티가 쓰는 항목을 한 줄로 알려 줍니다.
+synchronize는 이미 있는 테이블의 컬럼을 비교합니다. 그리고 엔티티에 새로 생긴 인덱스와 외래 키를 만듭니다. 하지만 다음 항목은 비교하지 않으므로 수정해도 적용되지 않습니다. 컬럼 `default`, `onDelete`와 `onUpdate`, 제거하거나 다시 정의한 인덱스, `@ComputedColumn` 표현식입니다. 관계가 다른 테이블을 참조하도록 바꿔도 옛 테이블을 참조하는 제약 조건은 남습니다. 그래서 행은 새 제약 조건과 옛 제약 조건을 모두 만족해야 합니다. SQLite에는 옛 제약 조건만 남습니다. 관계가 같은 테이블의 다른 컬럼을 참조하도록 바꿔도 제약 조건은 바뀌지 않습니다. 이미 있던 테이블이 있으면 부팅할 때마다 엔티티가 쓰는 항목을 한 줄로 알려 줍니다.
 
 ```
 INFO [SchemaRegistrar] [sync] synchronize does not apply these to existing tables: changed column defaults, removed or redefined indexes. Write a migration for them (see docs/migrations.md#what-the-schema-diff-does-not-compare).

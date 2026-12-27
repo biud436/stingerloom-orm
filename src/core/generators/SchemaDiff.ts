@@ -682,6 +682,8 @@ interface FoundForeignKeys {
   entity: ClazzType<any>;
   tableName: string;
   pin: { schema?: string };
+  /** The schema the table was looked up in. */
+  schema: string;
   keys: Array<Omit<DbForeignKey, "name" | "onDelete" | "onUpdate"> & { name?: string }>;
 }
 
@@ -1649,6 +1651,7 @@ export class SchemaDiff {
         entity,
         tableName,
         pin,
+        schema: "",
         keys: found.map((fk) => ({
           columns: fk.columns,
           referencedTable: fk.referencedTable,
@@ -1662,7 +1665,13 @@ export class SchemaDiff {
         dialect,
         lookupSchema,
       );
-      tableObjects.foundForeignKeys.push({ entity, tableName, pin, keys: found });
+      tableObjects.foundForeignKeys.push({
+        entity,
+        tableName,
+        pin,
+        schema: lookupSchema ?? "public",
+        keys: found,
+      });
       const existing = new Map<string, DbForeignKey | undefined>(
         found.map((fk) => [catalogName(fk.name, dialect), fk]),
       );
@@ -1732,10 +1741,11 @@ export class SchemaDiff {
 
   /**
    * Adds to `dropForeignKeys` the constraints a declared one takes the place
-   * of. A constraint's name holds the table it references, so a relation
-   * that references another table declares a new one, and with the old one
-   * left in place a row has to satisfy both. One that references another
-   * column of the same table keeps its name; it is dropped and added again.
+   * of. The default name of a constraint holds the table it references, so a
+   * relation that references another table declares a new one, and with the
+   * old one left in place a row has to satisfy both. A constraint that keeps
+   * its name, such as one that references another column of the same table,
+   * is dropped and added again.
    *
    * Runs once the renamed columns are known: the catalog has the old names.
    */
@@ -1760,77 +1770,69 @@ export class SchemaDiff {
             (rename) => same(rename.tableName, tableName) && same(rename.oldColumnName, column),
           )?.newColumnName ?? column,
       );
-    const tableKey = ({ tableName, pin }: FoundForeignKeys) =>
-      `${pin.schema ?? ""}\0${tableName}`.toLowerCase();
 
     // Several entities may be mapped to one table: what one of them declares
     // is not left over for another.
-    const declaredOn = new Map<string, ReturnType<SchemaGenerator["declaredForeignKeys"]>>();
+    const tables = new Map<string, FoundForeignKeys[]>();
     for (const found of tableObjects.foundForeignKeys) {
-      const key = tableKey(found);
-      declaredOn.set(key, [
-        ...(declaredOn.get(key) ?? []),
-        ...tableObjects.generator.declaredForeignKeys(found.entity),
-      ]);
+      const { schema, tableName } = found;
+      const key = dialect === "postgres" ? `${schema}\0${tableName}` : tableName.toLowerCase();
+      tables.set(key, [...(tables.get(key) ?? []), found]);
     }
 
-    const seen = new Set<string>();
-    for (const found of tableObjects.foundForeignKeys) {
-      const { entity, tableName, pin, keys } = found;
-      if (seen.has(tableKey(found))) continue;
-      seen.add(tableKey(found));
-      const declared = declaredOn.get(tableKey(found))!;
+    for (const mapped of tables.values()) {
+      const { tableName, keys } = mapped[0];
+      const declared = mapped.flatMap(({ entity, pin }) =>
+        tableObjects.generator
+          .declaredForeignKeys(entity)
+          .map((key) => ({ ...key, change: { tableName, ...pin, entity } })),
+      );
+      // SQLite: the entity the table is recreated from. A key it does not
+      // declare is not in the new table, so it replaces none.
+      const rebuiltFrom = mapped[mapped.length - 1].entity;
       let createTable: string | undefined;
       for (const { name, columns, referencedTable, referencedColumns, definition } of keys) {
         if (!columns || !referencedTable) continue;
-        const drop = (constraintName: string, replacedBy: string) =>
-          result.dropForeignKeys!.push({
-            tableName,
-            ...pin,
-            constraintName,
-            columns,
-            referencedTable,
-            replacedBy,
-            definition,
-            entity,
-          });
-
         const byStrategy = tableObjects.namingStrategy.foreignKeyName(
           tableName,
           columns.join("_"),
           referencedTable,
         );
-        const isNamed = (fk: { name: string }) =>
-          catalogName(fk.name, dialect) === catalogName(name ?? byStrategy, dialect);
-        const current = declared.find(isNamed);
-        if (current) {
-          if (
-            name === undefined ||
-            !referencedColumns ||
-            sameColumns(renamed(referencedTable, referencedColumns), current.referencedColumns)
-          ) {
-            continue;
-          }
-          drop(name, current.name);
+        const constraintName = name ?? byStrategy;
+        const isNamed = (other: string) =>
+          catalogName(other, dialect) === catalogName(constraintName, dialect);
+        // A naming strategy may leave the referenced table out of the name.
+        const current = declared.find((key) => isNamed(key.name));
+        const isCurrent =
+          current &&
+          same(referencedTable, current.referencedTable) &&
+          (!referencedColumns ||
+            sameColumns(renamed(referencedTable, referencedColumns), current.referencedColumns));
+        if (isCurrent) continue;
+        const replacement =
+          current ??
+          declared.find((key) => sameColumns(renamed(tableName, columns), key.columns));
+        if (!replacement || !isNamed(byStrategy)) continue;
+        if (dialect === "sqlite") {
+          if (replacement.change.entity !== rebuiltFrom) continue;
+          createTable ??= await this.sqliteCreateTable(queryRunner, tableName);
+          const clause = `CONSTRAINT ${sqliteQuote(constraintName)} FOREIGN KEY`;
+          if (!createTable.toLowerCase().includes(clause.toLowerCase())) continue;
+        }
+
+        result.dropForeignKeys!.push({
+          ...replacement.change,
+          constraintName,
+          columns,
+          referencedTable,
+          replacedBy: replacement.name,
+          definition,
+        });
+        if (current && dialect !== "sqlite") {
           result.alterForeignKeys = result.alterForeignKeys!.filter(
             (change) => change.tableName !== tableName || change.constraintName !== current.name,
           );
-          result.addForeignKeys!.push({ tableName, ...pin, constraintName: current.name, entity });
-          continue;
-        }
-
-        const replacement = declared.find((fk) =>
-          sameColumns(renamed(tableName, columns), fk.columns),
-        );
-        if (!replacement) continue;
-        if (name === undefined) {
-          createTable ??= await this.sqliteCreateTable(queryRunner, tableName);
-          const clause = `CONSTRAINT ${sqliteQuote(byStrategy)} FOREIGN KEY`;
-          if (createTable.toLowerCase().includes(clause.toLowerCase())) {
-            drop(byStrategy, replacement.name);
-          }
-        } else if (catalogName(name, dialect) === catalogName(byStrategy, dialect)) {
-          drop(name, replacement.name);
+          result.addForeignKeys!.push({ ...current.change, constraintName: current.name });
         }
       }
     }

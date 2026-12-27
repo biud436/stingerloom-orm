@@ -104,6 +104,8 @@ export function defineForeignKeyTargetSuite(
     const type = () => options().type;
     const q = (name: string) => (type() === "mysql" ? `\`${name}\`` : `"${name}"`);
     let dir: string;
+    let namingStrategy: DefaultNamingStrategy | undefined;
+    const settings = () => ({ ...options(), ...(namingStrategy ? { namingStrategy } : {}) });
 
     /** Runs statements one by one, outside a transaction of the ORM's. */
     async function run(statements: string[]): Promise<any> {
@@ -138,7 +140,7 @@ export function defineForeignKeyTargetSuite(
     async function synchronize(declared: () => any[]): Promise<void> {
       resetMetadata();
       const booted = await createTestConnection(
-        { ...options(), synchronize: { mode: true, continueOnError: false }, logging: false },
+        { ...settings(), synchronize: { mode: true, continueOnError: false }, logging: false },
         () => ({ entities: declared() }),
       );
       await booted.cleanup();
@@ -149,7 +151,7 @@ export function defineForeignKeyTargetSuite(
     ): Promise<{ up: string[]; down: string[]; file: string }> {
       resetMetadata();
       const cli = new MigrationCli([], {
-        ...options(),
+        ...settings(),
         entities: declared(),
         synchronize: false,
         logging: false,
@@ -216,7 +218,7 @@ export function defineForeignKeyTargetSuite(
 
       if (type() !== "sqlite") {
         expect(file).toContain(
-          `// ${nameOf("owner_id", "fktg_user")}: Post declares ${nameOf("owner_id", "fktg_member")} in its place`,
+          `// ${nameOf("owner_id", "fktg_user")}: no entity declares it any more, and ${nameOf("owner_id", "fktg_member")} is on the same columns`,
         );
       }
       await run(up);
@@ -317,6 +319,64 @@ export function defineForeignKeyTargetSuite(
 
       expect(await generate(posts("member"))).toEqual(NOTHING);
     }, 60000);
+
+    /** Another entity of the post table, which declares no relation. */
+    function withoutOwner(): any {
+      @Entity({ name: "fktg_post" })
+      class PostId {
+        @PrimaryGeneratedColumn() id!: number;
+        @Column({ type: "int", nullable: true, name: "owner_id" }) ownerId!: number | null;
+      }
+      return PostId;
+    }
+
+    it.each(["first", "last"])(
+      "another table, when an entity without the relation is mapped to the table too (%s)",
+      async (place) => {
+        await synchronize(posts("user"));
+        const both = () => {
+          const [User, Member, Badge, Post] = posts("member")();
+          const mapped = place === "first" ? [withoutOwner(), Post] : [Post, withoutOwner()];
+          return [User, Member, Badge, ...mapped];
+        };
+
+        const { up, down } = await generate(both);
+        await run(up);
+        // SQLite recreates the table from the last entity, which declares no
+        // foreign key: the one the table had comes along.
+        expect(await foreignKeys()).toEqual([
+          type() === "sqlite" && place === "last"
+            ? "owner_id -> fktg_user(id)"
+            : "owner_id -> fktg_member(id)",
+        ]);
+        await run(down);
+        expect(await foreignKeys()).toEqual(["owner_id -> fktg_user(id)"]);
+      },
+      120000,
+    );
+
+    describe("with a naming strategy that leaves the referenced table out", () => {
+      class ShortNames extends DefaultNamingStrategy {
+        foreignKeyName(table: string, column: string): string {
+          return `fk_${table}_${column}`;
+        }
+      }
+      beforeEach(() => {
+        namingStrategy = new ShortNames();
+      });
+      afterEach(() => {
+        namingStrategy = undefined;
+      });
+
+      it("another table", async () => {
+        await changes(
+          posts("user"),
+          posts("member"),
+          "owner_id -> fktg_user(id)",
+          "owner_id -> fktg_member(id)",
+        );
+      }, 120000);
+    });
 
     it("leaves a constraint another entity of the table declares", async () => {
       await postTableWith([
