@@ -148,9 +148,12 @@ export function definePrimaryKeyNoticeSuite(
       expect(await warnings(() => generate(order("both")))).toEqual([added]);
     }, 60000);
 
-    it("is named when the entity declares fewer columns", async () => {
+    it("is named by migrate:generate alone when the database's key has more columns", async () => {
       await boot(order("both"));
 
+      // Rows still save, and a partitioned table has to have such a key, so
+      // not every boot says it.
+      expect(await warnings(() => boot(order("id")))).toEqual([]);
       expect(await warnings(() => generate(order("id")))).toEqual([
         `The primary key of "pkn_order" is on (id, region) in the database, and Order declares it on (id). ${HINT}`,
       ]);
@@ -167,6 +170,88 @@ export function definePrimaryKeyNoticeSuite(
               `[sync] Order declares "id" of "pkn_order" generated, but the database does not generate it, so an INSERT without a value fails. ${HINT}`,
             ],
       );
+    }, 60000);
+
+    /** `pkn_order` without a generated key, with `extra` statements after. */
+    async function orderTable(id: string, ...extra: string[]): Promise<void> {
+      await run([
+        `CREATE TABLE ${q("pkn_order")} (${q("id")} ${id}, ${q("region")} INTEGER NOT NULL)`,
+        ...extra,
+      ]);
+    }
+
+    it("is not reported for a generated key that a trigger fills", async () => {
+      if (options().type === "sqlite") return;
+      await orderTable(
+        "INTEGER PRIMARY KEY",
+        ...(options().type === "mysql"
+          ? ["CREATE TRIGGER pkn_fill BEFORE INSERT ON `pkn_order` FOR EACH ROW SET NEW.id = 7"]
+          : [
+              `CREATE OR REPLACE FUNCTION pkn_fill() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.id := 7; RETURN NEW; END $$`,
+              `CREATE TRIGGER pkn_fill BEFORE INSERT ON "pkn_order" FOR EACH ROW EXECUTE PROCEDURE pkn_fill()`,
+            ]),
+      );
+
+      expect(await warnings(() => boot(order("generated")))).toEqual([]);
+      if (options().type === "postgres") await run(["DROP FUNCTION pkn_fill() CASCADE"]);
+    }, 60000);
+
+    it("is not reported for a table without a primary key", async () => {
+      await orderTable("INTEGER NOT NULL UNIQUE");
+
+      expect(await warnings(() => generate(order("both")))).toEqual([]);
+    }, 60000);
+
+    it("is not reported for a JOINED child whose key the database does not generate", async () => {
+      const declared = () => {
+        @Entity({ name: "pkn_animal" })
+        @Inheritance({ strategy: "JOINED" })
+        @DiscriminatorColumn({ name: "kind" })
+        class Animal {
+          @PrimaryGeneratedColumn() id!: number;
+          @Column({ type: "int" }) age!: number;
+        }
+        @Entity({ name: "pkn_dog" })
+        @DiscriminatorValue("dog")
+        class Dog extends Animal {
+          @Column({ type: "int" }) barks!: number;
+        }
+        return [Animal, Dog];
+      };
+      await boot(declared);
+      await run([
+        `DROP TABLE ${q("pkn_dog")}`,
+        `CREATE TABLE ${q("pkn_dog")} (${q("id")} INT PRIMARY KEY REFERENCES ${q("pkn_animal")} (${q("id")}), ${q("barks")} INTEGER NOT NULL)`,
+      ]);
+
+      expect(await warnings(() => boot(declared))).toEqual([]);
+    }, 60000);
+
+    it("is not reported when the same change gives the table the declared key", async () => {
+      // MySQL changes the type and adds AUTO_INCREMENT in one statement, and a
+      // recreated SQLite table has the declared key.
+      if (options().type === "postgres") return;
+      await orderTable("INTEGER PRIMARY KEY");
+      const declared = () => {
+        @Entity({ name: "pkn_order" })
+        class Order {
+          @PrimaryGeneratedColumn({ type: "bigint" } as any) id!: number;
+          @Column({ type: "int" }) region!: number;
+        }
+        return [Order];
+      };
+      const recreated = () => {
+        @Entity({ name: "pkn_order" })
+        class Order {
+          @PrimaryColumn({ type: "int" }) id!: number;
+          @PrimaryColumn({ type: "varchar", length: 9 }) region!: string;
+        }
+        return [Order];
+      };
+
+      expect(
+        await warnings(() => generate(options().type === "sqlite" ? recreated : declared)),
+      ).toEqual([]);
     }, 60000);
 
     it("is not reported for a renamed key column", async () => {

@@ -163,7 +163,7 @@ npx stingerloom migrate:check                                 # SQLite: 인메�
 
 남은 테이블이 없으면 추적 테이블도 삭제합니다. 그래서 다음에 실행할 때도 데이터베이스는 비어 있습니다. 테이블이 남으면 추적 테이블도 그대로 둡니다. 어떤 마이그레이션이 적용됐는지는 추적 테이블에서 확인합니다.
 
-비교 방식은 `migrate:generate`와 같습니다. 그래서 `migrate:generate`가 놓치는 변경은 이 검사도 놓칩니다. 자세한 내용은 [Schema Diff가 비교하지 않는 항목](./migrations.md#schema-diff가-비교하지-않는-항목)을 참고하세요.
+비교 방식은 `migrate:generate`와 같습니다. 그래서 `migrate:generate`가 놓치는 변경은 이 검사도 놓칩니다. 자세한 내용은 [Schema Diff가 비교하지 않는 항목](./migrations.md#schema-diff가-비교하지-않는-항목)을 참고하세요. 기본 키가 엔티티의 선언과 다르면 경고만 남기고 검사를 실패로 처리하지는 않습니다.
 
 ## CLI 옵션
 

@@ -171,13 +171,12 @@ export function describePrimaryKeyDifference({
   entity,
   current,
   declared,
+  columns,
   notGenerated,
 }: PrimaryKeyDifference): string {
-  const list = (columns: string[]) => `(${columns.join(", ")})`;
-  const isSame =
-    current.length === declared.length && current.every((column) => declared.includes(column));
+  const list = (names: string[]) => `(${names.join(", ")})`;
   const parts = [
-    ...(isSame
+    ...(columns === "same"
       ? []
       : [
           `The primary key of "${tableName}" is on ${list(current)} in the database, and ${entity.name} declares it on ${list(declared)}.`,

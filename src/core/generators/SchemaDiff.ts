@@ -45,6 +45,7 @@ import {
   readPostgresDefault,
   readSqliteDefault,
 } from "./columnDefaults";
+import { InheritanceResolver } from "../InheritanceResolver";
 import { enumValueChange, mergeEnumValues } from "./enumValueChange";
 import { convertsValues, generatedKeyDefault } from "./postgresTypeChange";
 import {
@@ -384,6 +385,12 @@ export interface PrimaryKeyDifference {
   current: string[];
   /** The key's columns as the entity declares them. */
   declared: string[];
+  /**
+   * How the columns differ, their order aside: `wider` when the database's
+   * key has every declared column and others too. Rows of the entity still
+   * save there, and a partitioned table has to have such a key.
+   */
+  columns: "same" | "wider" | "other";
   /** A key column the entity declares generated and the database does not generate. */
   notGenerated?: string;
 }
@@ -579,8 +586,13 @@ interface DbColumnInfo {
   collation_name?: string | null;
   /** MySQL / MariaDB only. */
   column_comment?: string | null;
-  /** MySQL / MariaDB only: `PRI` for a column of the primary key. */
+  /**
+   * MySQL / MariaDB only: `PRI` for a column of the primary key, or, in a
+   * table without one, of a unique index over NOT NULL columns.
+   */
   column_key?: string | null;
+  /** MySQL / MariaDB only: whether the table has a primary key. */
+  has_primary_key?: number | string | null;
   /** PostgreSQL only: whether the column is in the primary key. */
   in_primary_key?: boolean;
   /** PostgreSQL only: `YES` for an identity column. */
@@ -589,10 +601,13 @@ interface DbColumnInfo {
   sqlite?: SqliteColumn;
 }
 
+const INHERITANCE = new InheritanceResolver();
+
 /** Whether a column is in the primary key its table has. */
 function isKeyColumn(column: DbColumnInfo): boolean {
   if (column.sqlite) return column.sqlite.primaryKey > 0;
-  return column.in_primary_key === true || column.column_key === "PRI";
+  if (column.in_primary_key !== undefined) return column.in_primary_key;
+  return column.column_key === "PRI" && Number(column.has_primary_key) > 0;
 }
 
 /** Whether the database fills a key column an INSERT leaves out. */
@@ -1194,7 +1209,7 @@ export class SchemaDiff {
       dialect === "postgres" ? name : name.toLowerCase();
     // Compares a renamed column with what the database has under its old name.
     const compareRenamed = new Map<string, (rename: RenamedColumn) => Promise<void>>();
-    const comparePrimaryKeys: Array<() => void> = [];
+    const comparePrimaryKeys: Array<() => Promise<void>> = [];
 
     /** What compares the columns of one table, for which it keeps what it has read. */
     const columnComparison = (tableName: string, pin: { schema?: string }) => {
@@ -1476,7 +1491,15 @@ export class SchemaDiff {
         if (col && dbCol) await compareColumn(col, dbCol);
       });
       comparePrimaryKeys.push(() =>
-        this.comparePrimaryKey(result, entity, tableName, entityColumns, dbColumns, nameKey),
+        this.comparePrimaryKey(
+          result,
+          { entity, tableName, schema: pinnedSchema ?? schema },
+          entityColumns,
+          dbColumns,
+          nameKey,
+          queryRunner,
+          dialect,
+        ),
       );
 
       // @ComputedColumn handling: a generated column that already exists is
@@ -1564,7 +1587,7 @@ export class SchemaDiff {
       await compareRenamed.get(rename.tableName)?.(rename);
     }
     result.primaryKeyDifferences = [];
-    for (const compare of comparePrimaryKeys) compare();
+    for (const compare of comparePrimaryKeys) await compare();
 
     if (tableObjects?.foreignKeys) {
       await this.detectReplacedForeignKeys(result, tableObjects, queryRunner, dialect);
@@ -1597,6 +1620,11 @@ export class SchemaDiff {
 
     if (sqliteRebuilds) {
       await this.detectSqliteRebuilds(result, existingSqliteTables, queryRunner);
+      // A recreated table gets the declared key.
+      result.primaryKeyDifferences = result.primaryKeyDifferences.filter(
+        ({ tableName }) =>
+          !result.rebuildTables!.some((rebuild) => rebuild.tableName === tableName),
+      );
     }
 
     // Detect dropped tables (opt-in)
@@ -1899,44 +1927,81 @@ export class SchemaDiff {
    * entity declares generated. A table without a primary key is left out: an
    * entity may be mapped to a view, which never has one.
    */
-  private comparePrimaryKey(
+  private async comparePrimaryKey(
     result: SchemaDiffResult,
-    entity: ClazzType<any>,
-    tableName: string,
+    table: { entity: ClazzType<any>; tableName: string; schema: string | undefined },
     entityColumns: ReadonlyArray<{ name: string; options: ColumnOption }>,
     dbColumns: DbColumnInfo[],
     nameKey: (name: string) => string,
-  ): void {
-    const keyColumns = dbColumns.filter(isKeyColumn);
-    const declaredKey = entityColumns.filter((col) => col.options?.primary);
-    if (keyColumns.length === 0 || declaredKey.length === 0) return;
+    queryRunner: QueryRunner,
+    dialect: SchemaDialect,
+  ): Promise<void> {
+    const { entity, tableName } = table;
+    const declared = entityColumns.filter((col) => col.options?.primary);
     const nameNow = (column: string) =>
       (result.renamedColumns ?? []).find(
         (rename) =>
           rename.tableName === tableName && nameKey(rename.oldColumnName) === nameKey(column),
       )?.newColumnName ?? column;
-    const declared = declaredKey.map((col) => col.name);
-    const sameKey =
-      keyColumns.length === declared.length &&
-      keyColumns.every((col) =>
-        declared.some((name) => nameKey(name) === nameKey(nameNow(col.column_name))),
+    const current = dbColumns
+      .filter(isKeyColumn)
+      .map((column) => ({ column, key: nameKey(nameNow(column.column_name)) }));
+    if (current.length === 0 || declared.length === 0) return;
+
+    const hasDeclared = declared.every((col) =>
+      current.some(({ key }) => key === nameKey(col.name)),
+    );
+    const columns = !hasDeclared
+      ? "other"
+      : current.length === declared.length
+        ? "same"
+        : "wider";
+
+    const notGenerated = declared.find((col) => {
+      if (!col.options?.autoIncrement) return false;
+      const found = current.find(({ key }) => key === nameKey(col.name))?.column;
+      if (!found || isGeneratedKey(found)) return false;
+      // MySQL gets AUTO_INCREMENT together with a change of the type.
+      return !result.alterColumns.some(
+        (change) =>
+          dialect === "mysql" &&
+          change.typeChanged !== false &&
+          change.tableName === tableName &&
+          nameKey(change.columnName) === nameKey(col.name),
       );
-    const notGenerated = keyColumns.find(
-      (col) =>
-        !isGeneratedKey(col) &&
-        declaredKey.some(
-          (key) =>
-            key.options?.autoIncrement && nameKey(key.name) === nameKey(nameNow(col.column_name)),
-        ),
-    )?.column_name;
-    if (sameKey && notGenerated === undefined) return;
+    });
+    // A row of a JOINED child takes the key of its root's row.
+    const isReported =
+      notGenerated !== undefined &&
+      !(INHERITANCE.isChildEntity(entity) && INHERITANCE.getStrategy(entity) === "JOINED") &&
+      !(await this.hasInsertTrigger(queryRunner, tableName, dialect, table.schema));
+    if (columns === "same" && !isReported) return;
     result.primaryKeyDifferences!.push({
       tableName,
       entity,
-      current: keyColumns.map((col) => col.column_name),
-      declared,
-      ...(notGenerated !== undefined ? { notGenerated } : {}),
+      current: current.map(({ column }) => column.column_name),
+      declared: declared.map((col) => col.name),
+      columns,
+      ...(isReported ? { notGenerated: notGenerated.name } : {}),
     });
+  }
+
+  /** Whether a trigger runs before an INSERT, which may fill the key. */
+  private async hasInsertTrigger(
+    queryRunner: QueryRunner,
+    tableName: string,
+    dialect: SchemaDialect,
+    schema: string | undefined,
+  ): Promise<boolean> {
+    if (dialect === "sqlite") return false;
+    const rows = this.normalizeRows(
+      await queryRunner.query(
+        dialect === "mysql"
+          ? sql`SELECT TRIGGER_NAME AS name FROM information_schema.TRIGGERS WHERE EVENT_OBJECT_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE = ${tableName} AND ACTION_TIMING = 'BEFORE' AND EVENT_MANIPULATION = 'INSERT'`
+          : sql`SELECT trigger_name AS name FROM information_schema.triggers WHERE event_object_schema = ${schema ?? "public"} AND event_object_table = ${tableName} AND action_timing = 'BEFORE' AND event_manipulation = 'INSERT'`,
+      ),
+    );
+    return rows.length > 0;
   }
 
   /** The CREATE TABLE statement of a SQLite table, or "" without one. */
@@ -2501,7 +2566,7 @@ export class SchemaDiff {
 
     if (dialect === "mysql") {
       rawResult = await queryRunner.query(
-        sql`SELECT COLUMN_NAME as column_name, DATA_TYPE as data_type, IS_NULLABLE as is_nullable, CHARACTER_MAXIMUM_LENGTH as character_maximum_length, NUMERIC_PRECISION as numeric_precision, NUMERIC_SCALE as numeric_scale, COLUMN_TYPE as column_type, COLUMN_DEFAULT as column_default, EXTRA as extra, COLLATION_NAME as collation_name, COLUMN_COMMENT as column_comment, COLUMN_KEY as column_key FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName}`,
+        sql`SELECT COLUMN_NAME as column_name, DATA_TYPE as data_type, IS_NULLABLE as is_nullable, CHARACTER_MAXIMUM_LENGTH as character_maximum_length, NUMERIC_PRECISION as numeric_precision, NUMERIC_SCALE as numeric_scale, COLUMN_TYPE as column_type, COLUMN_DEFAULT as column_default, EXTRA as extra, COLLATION_NAME as collation_name, COLUMN_COMMENT as column_comment, COLUMN_KEY as column_key, (SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName} AND CONSTRAINT_TYPE = 'PRIMARY KEY') as has_primary_key FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${tableName}`,
       );
       return this.namedMariaDbJson(queryRunner, tableName, this.normalizeRows(rawResult));
     }
