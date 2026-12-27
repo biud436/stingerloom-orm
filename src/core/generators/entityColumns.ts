@@ -215,6 +215,48 @@ function collectDeclaredTableColumns<T>(
 }
 
 /**
+ * The columns of a table that several entities are mapped to, from the
+ * columns each of them declares ({@link collectTableColumns}). Where more
+ * than one declares a column, the first declaration counts, with the enum
+ * values of all; only a type taken from the column a key references gives
+ * way to a declared one. The primary key is the first entity's.
+ */
+export function mergeTableColumns(
+  declared: ReadonlyArray<EntityColumnDef[]>,
+  dialect?: string,
+): EntityColumnDef[] {
+  if (declared.length === 1) return declared[0];
+  const key = (name: string) => (dialect === "postgres" ? name : name.toLowerCase());
+  const merged = [...declared[0]];
+  for (const col of declared.slice(1).flat()) {
+    const i = merged.findIndex((held) => key(held.name) === key(col.name));
+    if (i < 0) {
+      merged.push(
+        col.options?.primary
+          ? { ...col, options: { ...col.options, primary: false, autoIncrement: false } }
+          : col,
+      );
+    } else if (merged[i].holdsOther && !col.holdsOther) {
+      merged[i] = { ...col, name: merged[i].name };
+    } else {
+      addEnumValues(merged, { ...col, name: merged[i].name }, dialect);
+    }
+  }
+  return merged;
+}
+
+/** The generated columns of a table that several entities are mapped to, each name once. */
+export function mergeComputedColumns(
+  entities: ReadonlyArray<ClazzType<any>>,
+): ComputedColumnMetadata[] {
+  const byName = new Map<string, ComputedColumnMetadata>();
+  for (const computed of entities.flatMap((entity) => collectTableComputedColumns(entity))) {
+    if (!byName.has(computed.name)) byName.set(computed.name, computed);
+  }
+  return [...byName.values()];
+}
+
+/**
  * Adds the enum values of `col` to the column of the same name in `columns`.
  * The rows of every class that declares the column are in one table, so it
  * has to take the values of all of them.

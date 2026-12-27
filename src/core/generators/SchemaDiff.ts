@@ -26,8 +26,9 @@ import { catalogName, fitGeneratedIndexName } from "./catalogName";
 import {
   collectEntityColumns,
   collectTableColumns,
-  collectTableComputedColumns,
   type EntityColumnDef,
+  mergeComputedColumns,
+  mergeTableColumns,
   tableOwnerEntity,
 } from "./entityColumns";
 import {
@@ -526,6 +527,13 @@ export interface SchemaDiffResult {
    */
   primaryKeyDifferences?: PrimaryKeyDifference[];
   /**
+   * The entities of each table that more than one is mapped to, in the order
+   * they were passed. The other fields name the first of them.
+   *
+   * @internal
+   */
+  sharedTables?: ClazzType<any>[][];
+  /**
    * Column defaults to set on tables that already exist — reported only
    * under {@link SchemaDiffOptions.detectDefaults}.
    */
@@ -741,7 +749,8 @@ interface DbForeignKey {
 
 /** The foreign keys an existing table has; SQLite reports no names. */
 interface FoundForeignKeys {
-  entity: ClazzType<any>;
+  /** The entities mapped to the table. */
+  entities: ClazzType<any>[];
   tableName: string;
   pin: { schema?: string };
   /** The schema the table was looked up in. */
@@ -1410,10 +1419,17 @@ export class SchemaDiff {
       string,
       { entity: ClazzType<any>; dbColumns: DbColumnInfo[] }
     >();
-    for (const entity of entities) {
+    for (const mapped of this.entitiesByTable(entities, dialect, schema)) {
+      // Compared once: what one of the table's entities declares is neither
+      // missing nor left over for another.
+      if (mapped.length > 1) (result.sharedTables ??= []).push(mapped);
+      const [entity] = mapped;
       const tableName = this.getTableName(entity);
       entityTableNames.add(tableName.toLowerCase());
-      const entityColumns = this.getEntityColumns(entity, dialect);
+      const entityColumns = mergeTableColumns(
+        mapped.map((one) => this.getEntityColumns(one, dialect)),
+        dialect,
+      );
       // An entity pinned via `@Entity({ schema })` is introspected in its own
       // schema, and every change on it carries that schema so
       // migrate:generate can qualify the ALTER/DROP the way CREATE TABLE
@@ -1491,17 +1507,19 @@ export class SchemaDiff {
         const dbCol = dbColumnMap.get(nameKey(rename.oldColumnName));
         if (col && dbCol) await compareColumn(col, dbCol);
       });
-      comparePrimaryKeys.push(() =>
-        this.comparePrimaryKey(
-          result,
-          { entity, tableName, schema: pinnedSchema ?? schema },
-          entityColumns,
-          dbColumns,
-          nameKey,
-          queryRunner,
-          dialect,
-        ),
-      );
+      for (const one of mapped) {
+        comparePrimaryKeys.push(() =>
+          this.comparePrimaryKey(
+            result,
+            { entity: one, tableName, schema: pinnedSchema ?? schema },
+            this.getEntityColumns(one, dialect),
+            dbColumns,
+            nameKey,
+            queryRunner,
+            dialect,
+          ),
+        );
+      }
 
       // @ComputedColumn handling: a generated column that already exists is
       // recognized as entity-owned (so the drop scan below never flags it —
@@ -1509,7 +1527,7 @@ export class SchemaDiff {
       // columns on MySQL/PostgreSQL). A missing one becomes an
       // addComputedColumns entry; an existing one is never type-compared
       // (expression drift is left to hand-written migrations).
-      for (const cc of this.getComputedColumns(entity)) {
+      for (const cc of mergeComputedColumns(mapped)) {
         entityColumnNames.add(nameKey(cc.name));
         if (!dbColumnMap.has(nameKey(cc.name))) {
           result.addComputedColumns!.push({ tableName, ...pin, column: cc });
@@ -1534,7 +1552,7 @@ export class SchemaDiff {
       if (tableObjects) {
         await this.detectMissingTableObjects(
           result,
-          entity,
+          mapped,
           tableName,
           pinnedSchema,
           pinnedSchema ?? schema,
@@ -1649,7 +1667,7 @@ export class SchemaDiff {
    */
   private async detectMissingTableObjects(
     result: SchemaDiffResult,
-    entity: ClazzType<any>,
+    mapped: ClazzType<any>[],
     tableName: string,
     pinnedSchema: string | undefined,
     lookupSchema: string | undefined,
@@ -1664,6 +1682,7 @@ export class SchemaDiff {
     dialect: SchemaDialect,
   ): Promise<void> {
     const pin = pinnedSchema ? { schema: pinnedSchema } : {};
+    const [entity] = mapped;
 
     if (tableObjects.indexes) {
       const dbIndexes = await this.getDbIndexes(
@@ -1687,10 +1706,11 @@ export class SchemaDiff {
           entity,
         });
 
-      for (const declaring of tableIndexEntities(entity)) {
+      for (const declaring of mapped.flatMap(tableIndexEntities)) {
         for (const def of tableObjects.generator.generateIndexDefs(declaring)) {
           const key = catalogName(def.name, dialect);
-          // A SINGLE_TABLE child sees the indexes its root declares too.
+          // A SINGLE_TABLE child sees the indexes its root declares too, and
+          // two entities of one table may declare the same.
           if (declared.has(key)) continue;
           declared.add(key);
           const current = inDb.get(key);
@@ -1723,13 +1743,13 @@ export class SchemaDiff {
       const found = await this.getSqliteForeignKeys(queryRunner, tableName);
       this.compareSqliteForeignKeys(
         result,
-        entity,
+        mapped,
         tableName,
         tableObjects.generator,
         found,
       );
       tableObjects.foundForeignKeys.push({
-        entity,
+        entities: mapped,
         tableName,
         pin,
         schema: "",
@@ -1747,7 +1767,7 @@ export class SchemaDiff {
         lookupSchema,
       );
       tableObjects.foundForeignKeys.push({
-        entity,
+        entities: mapped,
         tableName,
         pin,
         schema: lookupSchema ?? "public",
@@ -1756,10 +1776,17 @@ export class SchemaDiff {
       const existing = new Map<string, DbForeignKey | undefined>(
         found.map((fk) => [catalogName(fk.name, dialect), fk]),
       );
-      for (const def of tableObjects.generator.generateForeignKeyDefs(entity)) {
+      const defs = mapped.flatMap((declaring) =>
+        tableObjects.generator
+          .generateForeignKeyDefs(declaring)
+          .map((def) => ({ def, declaring })),
+      );
+      for (const { def, declaring } of defs) {
         const key = catalogName(def.name, dialect);
         if (existing.has(key)) {
           const current = existing.get(key);
+          // Compared with the first entity that declares it.
+          existing.set(key, undefined);
           if (
             current &&
             def.actions &&
@@ -1774,7 +1801,7 @@ export class SchemaDiff {
               constraintName: def.name,
               current: { onDelete: current.onDelete, onUpdate: current.onUpdate },
               definition: current.definition,
-              entity,
+              entity: declaring,
             });
           }
           continue;
@@ -1784,7 +1811,7 @@ export class SchemaDiff {
           tableName,
           ...pin,
           constraintName: def.name,
-          entity,
+          entity: declaring,
         });
       }
     }
@@ -1798,12 +1825,18 @@ export class SchemaDiff {
    */
   private compareSqliteForeignKeys(
     result: SchemaDiffResult,
-    entity: ClazzType<any>,
+    mapped: ClazzType<any>[],
     tableName: string,
     generator: SchemaGenerator,
     existing: SqliteForeignKey[],
   ): void {
-    for (const fk of generator.declaredForeignKeys(entity)) {
+    const names = new Set<string>();
+    const declared = mapped.flatMap((entity) =>
+      generator.declaredForeignKeys(entity).map((fk) => ({ ...fk, entity })),
+    );
+    for (const { entity, ...fk } of declared) {
+      if (names.has(fk.name)) continue;
+      names.add(fk.name);
       const current = existing.find((candidate) => sqliteForeignKeyMatches(candidate, fk));
       if (!current) {
         result.addForeignKeys!.push({ tableName, constraintName: fk.name, entity });
@@ -1852,28 +1885,12 @@ export class SchemaDiff {
           )?.newColumnName ?? column,
       );
 
-    // Several entities may be mapped to one table: what one of them declares
-    // is not left over for another.
-    const tables = new Map<string, FoundForeignKeys[]>();
-    for (const found of tableObjects.foundForeignKeys) {
-      const { schema, tableName } = found;
-      const key = dialect === "postgres" ? `${schema}\0${tableName}` : tableName.toLowerCase();
-      tables.set(key, [...(tables.get(key) ?? []), found]);
-    }
-
-    for (const mapped of tables.values()) {
-      const { tableName, keys } = mapped[0];
-      const declared = mapped.flatMap(({ entity, pin }) =>
+    for (const { tableName, keys, entities, pin } of tableObjects.foundForeignKeys) {
+      const declared = entities.flatMap((entity) =>
         tableObjects.generator
           .declaredForeignKeys(entity)
           .map((key) => ({ ...key, change: { tableName, ...pin, entity } })),
       );
-      // SQLite recreates the table from the last entity: a key only another
-      // one declares is not in the new table, so it replaces none.
-      const added =
-        dialect === "sqlite"
-          ? declared.filter((key) => key.change.entity === mapped[mapped.length - 1].entity)
-          : declared;
       let createTable: string | undefined;
       for (const { name, columns, referencedTable, referencedColumns, definition } of keys) {
         if (!columns || !referencedTable) continue;
@@ -1894,9 +1911,9 @@ export class SchemaDiff {
               sameColumns(renamed(referencedTable, referencedColumns), key.referencedColumns)),
         );
         if (isDeclared) continue;
-        const current = added.find((key) => isNamed(key.name));
+        const current = declared.find((key) => isNamed(key.name));
         const replacement =
-          current ?? added.find((key) => sameColumns(renamed(tableName, columns), key.columns));
+          current ?? declared.find((key) => sameColumns(renamed(tableName, columns), key.columns));
         if (!replacement || !(current || isNamed(byStrategy))) continue;
         if (dialect === "sqlite") {
           createTable ??= await this.sqliteCreateTable(queryRunner, tableName);
@@ -2533,10 +2550,24 @@ export class SchemaDiff {
     return collectTableColumns(entity, dialect);
   }
 
-  private getComputedColumns<T>(
-    entity: ClazzType<T>,
-  ): ComputedColumnMetadata[] {
-    return collectTableComputedColumns(entity);
+  /** `entities` by the table they are mapped to, in order. */
+  private entitiesByTable(
+    entities: ClazzType<any>[],
+    dialect: SchemaDialect,
+    schema: string | undefined,
+  ): ClazzType<any>[][] {
+    const tables = new Map<string, ClazzType<any>[]>();
+    for (const entity of entities) {
+      const name = this.getTableName(entity);
+      const key =
+        dialect === "postgres"
+          ? `${getEntitySchema(entity) ?? schema ?? "public"}\0${name}`
+          : name.toLowerCase();
+      const mapped = tables.get(key);
+      if (mapped) mapped.push(entity);
+      else tables.set(key, [entity]);
+    }
+    return [...tables.values()];
   }
 
   private async getDbColumns(

@@ -313,7 +313,7 @@ export class SchemaDiffMigrationGenerator {
 
   /** up(): `rebuild`'s table, recreated as its entity declares it. */
   private rebuildUpSql(rebuild: TableRebuild, diff: SchemaDiffResult): string[] {
-    const sg = this.schemaGenerator("sqlite");
+    const sg = this.schemaGenerator("sqlite", diff);
     const { entity, tableName } = rebuild;
     const same = (a: string) => (b: string) => a.toLowerCase() === b.toLowerCase();
     const renames = (diff.renamedColumns ?? []).filter(
@@ -366,7 +366,10 @@ export class SchemaDiffMigrationGenerator {
     for (const column of kept) copied.push([column.name, column.name]);
 
     // Indexes: the entity's, then the others, except those the diff drops.
-    const ownIndexes = sg.generateIndexDefs(entity);
+    const ownIndexes = sg
+      .tableEntities(entity)
+      .flatMap((mapped) => sg.generateIndexDefs(mapped))
+      .filter((index, i, all) => all.findIndex((other) => same(other.name)(index.name)) === i);
     const dropped = (diff.dropIndexes ?? []).filter((change) => change.tableName === tableName);
     const otherIndexes = rebuild.indexes
       .filter(
@@ -412,7 +415,7 @@ export class SchemaDiffMigrationGenerator {
     diff: SchemaDiffResult,
   ): { kept: SqliteForeignKey[]; replaced: SqliteForeignKey[] } {
     const renamed = this.renamedColumn(rebuild, diff);
-    const declared = this.schemaGenerator("sqlite").declaredForeignKeys(rebuild.entity);
+    const declared = this.schemaGenerator("sqlite", diff).declaredForeignKeys(rebuild.entity);
     const kept: SqliteForeignKey[] = [];
     const replaced: SqliteForeignKey[] = [];
     const dropped = (diff.dropForeignKeys ?? []).filter(
@@ -456,7 +459,7 @@ export class SchemaDiffMigrationGenerator {
 
   /** down(): `rebuild`'s table, recreated from the statement it had. */
   private rebuildDownSql(rebuild: TableRebuild, diff: SchemaDiffResult): string[] {
-    const sg = this.schemaGenerator("sqlite");
+    const sg = this.schemaGenerator("sqlite", diff);
     const { entity, tableName } = rebuild;
     const same = (a: string) => (b: string) => a.toLowerCase() === b.toLowerCase();
     const renames = (diff.renamedColumns ?? []).filter(
@@ -583,8 +586,13 @@ export class SchemaDiffMigrationGenerator {
     ];
   }
 
-  private schemaGenerator(dialect: SchemaDialect): SchemaGenerator {
+  /**
+   * With a diff, it writes a table that several entities are mapped to as one
+   * (`sharedTables`); without, what each entity declares itself.
+   */
+  private schemaGenerator(dialect: SchemaDialect, diff?: SchemaDiffResult): SchemaGenerator {
     return new SchemaGenerator({
+      sharedTables: diff?.sharedTables,
       dialect,
       schema: this.schema,
       capabilities: this.capabilities,
@@ -612,7 +620,7 @@ export class SchemaDiffMigrationGenerator {
    * indexes and constraints are not compared on an existing table.
    */
   private newTableUpSql(diff: SchemaDiffResult, dialect: SchemaDialect): string[] {
-    const sg = this.schemaGenerator(dialect);
+    const sg = this.schemaGenerator(dialect, diff);
     const entities = this.sortTablesByDependency(diff).map((table) =>
       this.requireEntityClass(diff, table),
     );
@@ -620,7 +628,7 @@ export class SchemaDiffMigrationGenerator {
       sg.generateCreateTableDDL(entity),
     );
     for (const entity of entities) {
-      for (const indexed of tableIndexEntities(entity)) {
+      for (const indexed of sg.tableEntities(entity).flatMap(tableIndexEntities)) {
         sqls.push(
           ...sg.generateCreateIndexDDL(indexed),
           ...sg.generateCompositeIndexDDL(indexed),
@@ -688,7 +696,7 @@ export class SchemaDiffMigrationGenerator {
     const added = new Set(
       (diff.addForeignKeys ?? []).map((change) => change.constraintName),
     );
-    const constraints = this.schemaGenerator(dialect)
+    const constraints = this.schemaGenerator(dialect, diff)
       .generateForeignKeyDefs(tableOwnerEntity(entity))
       .filter(
         (fk) => !added.has(fk.name) && fk.columns?.[0]?.toLowerCase() === leading,
@@ -729,7 +737,7 @@ export class SchemaDiffMigrationGenerator {
    * keys inside the table, so there the order alone has to do.
    */
   private newTableDownSql(diff: SchemaDiffResult, dialect: SchemaDialect): string[] {
-    const sg = this.schemaGenerator(dialect);
+    const sg = this.schemaGenerator(dialect, diff);
     const sqls: string[] = [];
     const joinTables = this.newJoinTables(diff);
     sqls.push(
@@ -772,7 +780,7 @@ export class SchemaDiffMigrationGenerator {
     diff: SchemaDiffResult,
     dialect: SchemaDialect,
   ): ExistingTableObject[] {
-    const sg = this.schemaGenerator(dialect);
+    const sg = this.schemaGenerator(dialect, diff);
     const objects: ExistingTableObject[] = [];
     for (const change of diff.addIndexes ?? []) {
       objects.push({
@@ -1670,7 +1678,8 @@ export class SchemaDiffMigrationGenerator {
       const entity = entityMap[table];
       if (!entity) continue;
 
-      const referencedTables = this.getEntityDependencies(entity);
+      const mapped = diff.sharedTables?.find((entities) => entities.includes(entity)) ?? [entity];
+      const referencedTables = mapped.flatMap((one) => this.getEntityDependencies(one));
       for (const ref of referencedTables) {
         if (addTableSet.has(ref.toLowerCase()) && ref.toLowerCase() !== table.toLowerCase()) {
           deps.get(table)!.add(ref);
