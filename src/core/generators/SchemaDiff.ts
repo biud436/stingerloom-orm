@@ -2231,9 +2231,11 @@ export class SchemaDiff {
           onDelete,
           onUpdate,
           columns: String(row.columns ?? "").split(","),
-          referencedTable: String(row.referenced_table),
-          ...(row.referenced_columns
-            ? { referencedColumns: String(row.referenced_columns).split(",") }
+          ...(row.referenced_table && row.referenced_columns
+            ? {
+                referencedTable: String(row.referenced_table),
+                referencedColumns: String(row.referenced_columns).split(","),
+              }
             : {}),
           definition: `FOREIGN KEY (${list(row.columns)}) REFERENCES ${referenced} (${list(row.referenced_columns)}) ON DELETE ${onDelete} ON UPDATE ${onUpdate}`,
         };
