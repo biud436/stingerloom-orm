@@ -130,6 +130,7 @@ describe("[Integration] SQLite: the schema diff says what it does not compare", 
       expect(rest).toEqual([]);
       expect(notice).toContain(
         `${SYNC_NOTICE}: changed column defaults, changed foreign key onDelete/onUpdate, ` +
+          `the old foreign key of a relation that references another table now, ` +
           `removed or redefined indexes, changed computed column expressions, ` +
           `foreign key constraints for relations added to an existing table. ` +
           `Write a migration for them (see docs/migrations.md#what-the-schema-diff-does-not-compare).`,

@@ -192,6 +192,26 @@ describe("SchemaDiff foreign key actions", () => {
     });
   });
 
+  it("refuses a hand-built drop on SQLite, which cannot drop a constraint", () => {
+    const diff = createSchemaDiffResult({
+      dropForeignKeys: [
+        {
+          tableName: "sdfa_pet",
+          constraintName: "fk_x",
+          columns: ["owner_id"],
+          referencedTable: "sdfa_person",
+          replacedBy: fkName(Pet, "postgres"),
+          definition: "FOREIGN KEY (owner_id) REFERENCES sdfa_person(id)",
+          entity: Pet,
+        },
+      ],
+    });
+
+    expect(() => new SchemaDiffMigrationGenerator().dryRun(diff, "sqlite")).toThrow(
+      /Cannot drop foreign key constraint "fk_x" from the existing SQLite table "sdfa_pet"/,
+    );
+  });
+
   it("refuses a hand-built change on SQLite, which cannot alter a constraint", () => {
     const diff = createSchemaDiffResult({
       alterForeignKeys: [

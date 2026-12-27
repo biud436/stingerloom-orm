@@ -58,6 +58,8 @@ const kindsOf = (notice: string) =>
 const GENERATE_INDEXES =
   "removed or redefined expression indexes, changed index where/using/include";
 
+const OLD_KEY = "the old foreign key of a relation that references another table now";
+
 describe("uncompared schema change notices", () => {
   it("does not list ENUM value lists, which the diff compares on every dialect", () => {
     expect(kindsOf(describeSynchronizeGaps([Ticket], "mysql"))).toBe(
@@ -71,11 +73,11 @@ describe("uncompared schema change notices", () => {
   it("lists missing foreign key constraints for synchronize on SQLite only; migrate:generate recreates the table", () => {
     const sqliteGap = "foreign key constraints for relations added to an existing table";
     expect(kindsOf(describeSynchronizeGaps([Owner, Pet], "sqlite"))).toBe(
-      `removed or redefined indexes, ${sqliteGap}`,
+      `${OLD_KEY}, removed or redefined indexes, ${sqliteGap}`,
     );
     expect(kindsOf(describeGenerateGaps([Owner, Pet], "sqlite"))).toBe(GENERATE_INDEXES);
     expect(kindsOf(describeSynchronizeGaps([Owner, Pet], "postgres"))).toBe(
-      "removed or redefined indexes",
+      `${OLD_KEY}, removed or redefined indexes`,
     );
     expect(kindsOf(describeGenerateGaps([Owner, Pet], "mysql"))).toBe(GENERATE_INDEXES);
   });
@@ -95,7 +97,7 @@ describe("uncompared schema change notices", () => {
 
   it("counts an owning @OneToOne's onDelete", () => {
     expect(kindsOf(describeSynchronizeGaps([Owner, Profile], "mysql"))).toBe(
-      "changed foreign key onDelete/onUpdate, removed or redefined indexes",
+      `changed foreign key onDelete/onUpdate, ${OLD_KEY}, removed or redefined indexes`,
     );
   });
 

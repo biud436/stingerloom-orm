@@ -352,6 +352,26 @@ export interface ForeignKeyActionChange {
   entity: ClazzType<any>;
 }
 
+/**
+ * A foreign key constraint a declared one takes the place of, because its
+ * relation now references another table or column or its join column was
+ * renamed. A migration drops it.
+ */
+export interface ForeignKeyDropChange {
+  tableName: string;
+  /** PostgreSQL: the schema the table was found in (see {@link ColumnChange.schema}). */
+  schema?: string;
+  constraintName: string;
+  /** The columns it is on, as the database names them. */
+  columns: string[];
+  referencedTable: string;
+  /** The name of the declared constraint. */
+  replacedBy: string;
+  /** See {@link ForeignKeyActionChange.definition}. */
+  definition: string;
+  entity: ClazzType<any>;
+}
+
 /** A schema object by name, with the statement that creates it. */
 export interface SchemaObjectDefinition {
   name: string;
@@ -467,6 +487,14 @@ export interface SchemaDiffResult {
    */
   alterForeignKeys?: ForeignKeyActionChange[];
   /**
+   * Foreign key constraints to drop from tables that already exist, because
+   * a declared one takes their place — reported only under
+   * {@link SchemaDiffOptions.detectForeignKeys}.
+   *
+   * @internal
+   */
+  dropForeignKeys?: ForeignKeyDropChange[];
+  /**
    * Column defaults to set on tables that already exist — reported only
    * under {@link SchemaDiffOptions.detectDefaults}.
    */
@@ -580,6 +608,11 @@ export interface SchemaDiffOptions {
    * change a constraint without recreating the table, compared only under
    * {@link detectTableRebuilds}, by column and referenced table rather than by
    * name, since SQLite does not report a constraint's name.
+   *
+   * A constraint no entity declares is dropped when a declared one is on the
+   * same columns and its name is the one the naming strategy gives it: the
+   * relation referenced another table before. One named otherwise stays.
+   *
    * `migrate:generate` turns it on; `synchronize` leaves it off.
    */
   detectForeignKeys?: boolean;
@@ -638,8 +671,18 @@ interface DbForeignKey {
   onUpdate: ReferentialAction;
   /** `FOREIGN KEY (…) REFERENCES … ON DELETE … ON UPDATE …`. */
   definition: string;
-  /** The columns it holds. Set on MySQL / MariaDB. */
+  /** The columns it holds. */
   columns?: string[];
+  referencedTable?: string;
+  referencedColumns?: string[];
+}
+
+/** The foreign keys an existing table has; SQLite reports no names. */
+interface FoundForeignKeys {
+  entity: ClazzType<any>;
+  tableName: string;
+  pin: { schema?: string };
+  keys: Array<Omit<DbForeignKey, "name" | "onDelete" | "onUpdate"> & { name?: string }>;
 }
 
 /** A SQLite identifier as a quoted PRAGMA argument; PRAGMA binds nothing. */
@@ -1072,6 +1115,7 @@ export class SchemaDiff {
             namingStrategy: options?.namingStrategy ?? new DefaultNamingStrategy(),
             indexes: options?.detectIndexes === true,
             foreignKeys: detectForeignKeys,
+            foundForeignKeys: [] as FoundForeignKeys[],
           }
         : undefined;
     if (tableObjects?.indexes) {
@@ -1081,6 +1125,7 @@ export class SchemaDiff {
     if (tableObjects?.foreignKeys) {
       result.addForeignKeys = [];
       result.alterForeignKeys = [];
+      result.dropForeignKeys = [];
     }
 
     const detectDefaults =
@@ -1467,10 +1512,22 @@ export class SchemaDiff {
       await compareRenamed.get(rename.tableName)?.(rename);
     }
 
+    if (tableObjects?.foreignKeys) {
+      await this.detectReplacedForeignKeys(result, tableObjects, queryRunner, dialect);
+    }
+
     if (dialect === "mysql" && result.alterColumns.some((c) => c.typeChanged !== false)) {
+      const dropped = result.dropForeignKeys ?? [];
       const linked = linkColumnChanges(
         result.alterColumns,
-        await this.getJoinedForeignKeys(queryRunner, result.renamedColumns ?? []),
+        (await this.getJoinedForeignKeys(queryRunner, result.renamedColumns ?? [])).filter(
+          (fk) =>
+            !dropped.some(
+              (change) =>
+                change.constraintName === fk.name &&
+                change.tableName.toLowerCase() === fk.tableName.toLowerCase(),
+            ),
+        ),
       );
       if (linked.length > 0) result.linkedColumns = linked;
     }
@@ -1518,6 +1575,7 @@ export class SchemaDiff {
       namingStrategy: NamingStrategy;
       indexes: boolean;
       foreignKeys: boolean;
+      foundForeignKeys: FoundForeignKeys[];
     },
     queryRunner: QueryRunner,
     dialect: SchemaDialect,
@@ -1579,23 +1637,34 @@ export class SchemaDiff {
     }
 
     if (tableObjects.foreignKeys && dialect === "sqlite") {
+      const found = await this.getSqliteForeignKeys(queryRunner, tableName);
       this.compareSqliteForeignKeys(
         result,
         entity,
         tableName,
         tableObjects.generator,
-        await this.getSqliteForeignKeys(queryRunner, tableName),
+        found,
       );
+      tableObjects.foundForeignKeys.push({
+        entity,
+        tableName,
+        pin,
+        keys: found.map((fk) => ({
+          columns: fk.columns,
+          referencedTable: fk.referencedTable,
+          definition: sqliteForeignKeyClause(fk),
+        })),
+      });
     } else if (tableObjects.foreignKeys) {
+      const found = await this.getDbForeignKeys(
+        queryRunner,
+        tableName,
+        dialect,
+        lookupSchema,
+      );
+      tableObjects.foundForeignKeys.push({ entity, tableName, pin, keys: found });
       const existing = new Map<string, DbForeignKey | undefined>(
-        (
-          await this.getDbForeignKeys(
-            queryRunner,
-            tableName,
-            dialect,
-            lookupSchema,
-          )
-        ).map((fk) => [catalogName(fk.name, dialect), fk]),
+        found.map((fk) => [catalogName(fk.name, dialect), fk]),
       );
       for (const def of tableObjects.generator.generateForeignKeyDefs(entity)) {
         const key = catalogName(def.name, dialect);
@@ -1661,6 +1730,122 @@ export class SchemaDiff {
     }
   }
 
+  /**
+   * Adds to `dropForeignKeys` the constraints a declared one takes the place
+   * of. A constraint's name holds the table it references, so a relation
+   * that references another table declares a new one, and with the old one
+   * left in place a row has to satisfy both. One that references another
+   * column of the same table keeps its name; it is dropped and added again.
+   *
+   * Runs once the renamed columns are known: the catalog has the old names.
+   */
+  private async detectReplacedForeignKeys(
+    result: SchemaDiffResult,
+    tableObjects: {
+      generator: SchemaGenerator;
+      namingStrategy: NamingStrategy;
+      foundForeignKeys: FoundForeignKeys[];
+    },
+    queryRunner: QueryRunner,
+    dialect: SchemaDialect,
+  ): Promise<void> {
+    const same = (a: string, b: string) =>
+      dialect === "postgres" ? a === b : a.toLowerCase() === b.toLowerCase();
+    const sameColumns = (a: readonly string[], b: readonly string[]) =>
+      a.length === b.length && a.every((column, i) => same(column, b[i]));
+    const renamed = (tableName: string, columns: readonly string[]) =>
+      columns.map(
+        (column) =>
+          (result.renamedColumns ?? []).find(
+            (rename) => same(rename.tableName, tableName) && same(rename.oldColumnName, column),
+          )?.newColumnName ?? column,
+      );
+    const tableKey = ({ tableName, pin }: FoundForeignKeys) =>
+      `${pin.schema ?? ""}\0${tableName}`.toLowerCase();
+
+    // Several entities may be mapped to one table: what one of them declares
+    // is not left over for another.
+    const declaredOn = new Map<string, ReturnType<SchemaGenerator["declaredForeignKeys"]>>();
+    for (const found of tableObjects.foundForeignKeys) {
+      const key = tableKey(found);
+      declaredOn.set(key, [
+        ...(declaredOn.get(key) ?? []),
+        ...tableObjects.generator.declaredForeignKeys(found.entity),
+      ]);
+    }
+
+    const seen = new Set<string>();
+    for (const found of tableObjects.foundForeignKeys) {
+      const { entity, tableName, pin, keys } = found;
+      if (seen.has(tableKey(found))) continue;
+      seen.add(tableKey(found));
+      const declared = declaredOn.get(tableKey(found))!;
+      let createTable: string | undefined;
+      for (const { name, columns, referencedTable, referencedColumns, definition } of keys) {
+        if (!columns || !referencedTable) continue;
+        const drop = (constraintName: string, replacedBy: string) =>
+          result.dropForeignKeys!.push({
+            tableName,
+            ...pin,
+            constraintName,
+            columns,
+            referencedTable,
+            replacedBy,
+            definition,
+            entity,
+          });
+
+        const byStrategy = tableObjects.namingStrategy.foreignKeyName(
+          tableName,
+          columns.join("_"),
+          referencedTable,
+        );
+        const isNamed = (fk: { name: string }) =>
+          catalogName(fk.name, dialect) === catalogName(name ?? byStrategy, dialect);
+        const current = declared.find(isNamed);
+        if (current) {
+          if (
+            name === undefined ||
+            !referencedColumns ||
+            sameColumns(renamed(referencedTable, referencedColumns), current.referencedColumns)
+          ) {
+            continue;
+          }
+          drop(name, current.name);
+          result.alterForeignKeys = result.alterForeignKeys!.filter(
+            (change) => change.tableName !== tableName || change.constraintName !== current.name,
+          );
+          result.addForeignKeys!.push({ tableName, ...pin, constraintName: current.name, entity });
+          continue;
+        }
+
+        const replacement = declared.find((fk) =>
+          sameColumns(renamed(tableName, columns), fk.columns),
+        );
+        if (!replacement) continue;
+        if (name === undefined) {
+          createTable ??= await this.sqliteCreateTable(queryRunner, tableName);
+          const clause = `CONSTRAINT ${sqliteQuote(byStrategy)} FOREIGN KEY`;
+          if (createTable.toLowerCase().includes(clause.toLowerCase())) {
+            drop(byStrategy, replacement.name);
+          }
+        } else if (catalogName(name, dialect) === catalogName(byStrategy, dialect)) {
+          drop(name, replacement.name);
+        }
+      }
+    }
+  }
+
+  /** The CREATE TABLE statement of a SQLite table, or "" without one. */
+  private async sqliteCreateTable(queryRunner: QueryRunner, tableName: string): Promise<string> {
+    const [row] = this.normalizeRows(
+      await queryRunner.query(
+        sql`SELECT sql AS definition FROM sqlite_master WHERE type = 'table' AND name = ${tableName} COLLATE NOCASE`,
+      ),
+    ) as any[];
+    return String(row?.definition ?? "");
+  }
+
   /** The foreign keys on a SQLite table, from `PRAGMA foreign_key_list`. */
   private async getSqliteForeignKeys(
     queryRunner: QueryRunner,
@@ -1715,6 +1900,7 @@ export class SchemaDiff {
         ...(result.alterDefaults ?? []),
         ...(result.addForeignKeys ?? []),
         ...(result.alterForeignKeys ?? []),
+        ...(result.dropForeignKeys ?? []),
       ].map((change) => change.tableName),
     );
     for (const [tableName, { entity, dbColumns }] of tables) {
@@ -2040,13 +2226,17 @@ export class SchemaDiff {
           onDelete,
           onUpdate,
           columns: String(row.columns ?? "").split(","),
+          referencedTable: String(row.referenced_table),
+          ...(row.referenced_columns
+            ? { referencedColumns: String(row.referenced_columns).split(",") }
+            : {}),
           definition: `FOREIGN KEY (${list(row.columns)}) REFERENCES ${referenced} (${list(row.referenced_columns)}) ON DELETE ${onDelete} ON UPDATE ${onUpdate}`,
         };
       });
     }
     const rows = this.normalizeRows(
       await queryRunner.query(
-        sql`SELECT con.conname AS name, con.confdeltype AS delete_action, con.confupdtype AS update_action, pg_get_constraintdef(con.oid) AS definition FROM pg_constraint con JOIN pg_class rel ON rel.oid = con.conrelid JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace WHERE con.contype = 'f' AND nsp.nspname = ${schema ?? "public"} AND rel.relname = ${tableName}`,
+        sql`SELECT con.conname AS name, con.confdeltype AS delete_action, con.confupdtype AS update_action, pg_get_constraintdef(con.oid) AS definition, ref.relname AS referenced_table, ARRAY(SELECT a.attname::text FROM unnest(con.conkey) WITH ORDINALITY AS k(num, ord) JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.num ORDER BY k.ord) AS columns, ARRAY(SELECT a.attname::text FROM unnest(con.confkey) WITH ORDINALITY AS k(num, ord) JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.num ORDER BY k.ord) AS referenced_columns FROM pg_constraint con JOIN pg_class rel ON rel.oid = con.conrelid JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace JOIN pg_class ref ON ref.oid = con.confrelid WHERE con.contype = 'f' AND nsp.nspname = ${schema ?? "public"} AND rel.relname = ${tableName}`,
       ),
     ) as any[];
     return rows.map((row) => ({
@@ -2054,6 +2244,13 @@ export class SchemaDiff {
       onDelete: PG_ACTIONS[String(row.delete_action)] ?? "NO ACTION",
       onUpdate: PG_ACTIONS[String(row.update_action)] ?? "NO ACTION",
       definition: String(row.definition),
+      ...(Array.isArray(row.columns) && Array.isArray(row.referenced_columns)
+        ? {
+            columns: row.columns.map(String),
+            referencedTable: String(row.referenced_table),
+            referencedColumns: row.referenced_columns.map(String),
+          }
+        : {}),
     }));
   }
 

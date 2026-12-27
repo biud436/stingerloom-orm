@@ -9,6 +9,7 @@ import {
   IndexDropChange,
   ColumnDefaultChange,
   ForeignKeyActionChange,
+  ForeignKeyDropChange,
   TableRebuild,
   type SqliteForeignKey,
   sqliteForeignKeyClause,
@@ -247,6 +248,7 @@ export class SchemaDiffMigrationGenerator {
         dropIndexes: rest(diff.dropIndexes),
         addForeignKeys: rest(diff.addForeignKeys),
         alterForeignKeys: rest(diff.alterForeignKeys),
+        dropForeignKeys: rest(diff.dropForeignKeys),
       },
     };
   }
@@ -259,8 +261,9 @@ export class SchemaDiffMigrationGenerator {
    * SQLite cannot rename a table while a view refers to its name.
    *
    * up() builds each table as its entity declares it. Columns the entity
-   * does not declare, foreign keys it does not declare and UNIQUE
-   * constraints come along as the database had them. down() builds the
+   * does not declare, foreign keys it does not declare (except those in
+   * `dropForeignKeys`) and UNIQUE constraints come along as the database had
+   * them. down() builds the
    * table from the CREATE TABLE statement the database had.
    */
   private rebuildSql(
@@ -412,7 +415,17 @@ export class SchemaDiffMigrationGenerator {
     const declared = this.schemaGenerator("sqlite").declaredForeignKeys(rebuild.entity);
     const kept: SqliteForeignKey[] = [];
     const replaced: SqliteForeignKey[] = [];
+    const dropped = (diff.dropForeignKeys ?? []).filter(
+      (change) => change.tableName === rebuild.tableName,
+    );
     for (const current of rebuild.foreignKeys) {
+      const isDropped = dropped.some(
+        (change) =>
+          sameName(change.referencedTable, current.referencedTable) &&
+          change.columns.length === current.columns.length &&
+          change.columns.every((column, i) => sameName(column, current.columns[i])),
+      );
+      if (isDropped) continue;
       const fk = { ...current, columns: current.columns.map(renamed) };
       const over = declared.filter(
         (key) =>
@@ -833,6 +846,12 @@ export class SchemaDiffMigrationGenerator {
       sqls.push(...this.buildEnumUpSql(ec, dialect));
     }
 
+    // Foreign keys a declared one replaces, first: a column's type cannot
+    // change while a constraint joins it to one of the old type.
+    for (const change of diff.dropForeignKeys ?? []) {
+      sqls.push(this.replacedForeignKeySql(change, "up", dialect));
+    }
+
     // Rename columns, before the changes made under their new names
     for (const rename of diff.renamedColumns ?? []) {
       sqls.push(this.buildRenameColumnSql(rename, dialect));
@@ -952,6 +971,11 @@ export class SchemaDiffMigrationGenerator {
       sqls.push(...this.alterForeignKeySql(change, "down", dialect));
     }
 
+    // Reverse of the replaced foreign keys, once their columns are as before
+    for (const change of diff.dropForeignKeys ?? []) {
+      sqls.push(this.replacedForeignKeySql(change, "down", dialect));
+    }
+
     // Reverse of enum changes, last: up() creates a type before the columns
     // and tables that use it, and PostgreSQL refuses to drop a type in use.
     for (const ec of diff.enumChanges ?? []) {
@@ -978,6 +1002,16 @@ export class SchemaDiffMigrationGenerator {
       for (const sqlStr of this.buildEnumUpSql(ec, dialect)) {
         stmts.push(this.wrapSqlInQuery(sqlStr));
       }
+    }
+
+    // Foreign keys a declared one replaces, first, as in buildUpSql()
+    for (const change of diff.dropForeignKeys ?? []) {
+      stmts.push(
+        change.constraintName === change.replacedBy
+          ? `// ${change.constraintName}: ${change.entity.name} references another column, so it is added again below`
+          : `// ${change.constraintName}: ${change.entity.name} declares ${change.replacedBy} in its place`,
+        this.wrapSqlInQuery(this.replacedForeignKeySql(change, "up", dialect)),
+      );
     }
 
     // Rename columns, before the changes made under their new names
@@ -1171,6 +1205,11 @@ export class SchemaDiffMigrationGenerator {
       for (const sqlStr of this.alterForeignKeySql(change, "down", dialect)) {
         stmts.push(this.wrapSqlInQuery(sqlStr));
       }
+    }
+
+    // Reverse of the replaced foreign keys, once their columns are as before
+    for (const change of diff.dropForeignKeys ?? []) {
+      stmts.push(this.wrapSqlInQuery(this.replacedForeignKeySql(change, "down", dialect)));
     }
 
     // Reverse of enum changes, after the columns and tables that use them
@@ -1435,6 +1474,38 @@ export class SchemaDiffMigrationGenerator {
       def.drop,
       `ALTER TABLE ${table} ADD CONSTRAINT ${this.escapeId(change.constraintName, dialect)} ${change.definition}`,
     ];
+  }
+
+  /**
+   * A foreign key a declared one replaces: dropped in up(), added back in
+   * down() as the database had it.
+   */
+  private replacedForeignKeySql(
+    change: ForeignKeyDropChange,
+    direction: "up" | "down",
+    dialect: SchemaDialect,
+  ): string {
+    if (dialect === "sqlite") {
+      throw new OrmError(
+        OrmErrorCode.UNSUPPORTED_OPERATION,
+        `Cannot drop foreign key constraint "${change.constraintName}" from the existing SQLite table "${change.tableName}"`,
+        `SQLite declares foreign keys only in CREATE TABLE. Diff with detectTableRebuilds, or recreate the table by hand.`,
+      );
+    }
+    // The table as the statement that adds the declared constraint has it.
+    const table =
+      this.requireTableObject(
+        this.schemaGenerator(dialect).generateForeignKeyDefs(change.entity),
+        "foreign key constraint",
+        change.replacedBy,
+        change.tableName,
+        change.entity,
+      ).target ?? this.escapeTable(change.tableName, change.schema, dialect);
+    const name = this.escapeId(change.constraintName, dialect);
+    if (direction === "down") return `ALTER TABLE ${table} ADD CONSTRAINT ${name} ${change.definition}`;
+    return dialect === "mysql"
+      ? `ALTER TABLE ${table} DROP FOREIGN KEY ${name}`
+      : `ALTER TABLE ${table} DROP CONSTRAINT IF EXISTS ${name}`;
   }
 
   /**

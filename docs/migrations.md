@@ -854,7 +854,7 @@ SQLite's `ALTER TABLE` cannot change a column's type, nullability or default, an
 
 The rebuild makes every other change the migration has for that table too, such as added columns and new indexes.
 
-What the table has and the entity does not declare comes along: columns, with their type, NOT NULL and default; foreign keys; UNIQUE constraints; indexes and triggers. Views are dropped before the tables are recreated and created again after, because SQLite cannot rename a table while a view refers to it. A CHECK constraint or COLLATE clause written by hand into the table definition does not come along. The migration file says so in a comment, so you can add it to the new CREATE TABLE.
+What the table has and the entity does not declare comes along: columns, with their type, NOT NULL and default; foreign keys, except one a relation replaced by referencing another table; UNIQUE constraints; indexes and triggers. Views are dropped before the tables are recreated and created again after, because SQLite cannot rename a table while a view refers to it. A CHECK constraint or COLLATE clause written by hand into the table definition does not come along. The migration file says so in a comment, so you can add it to the new CREATE TABLE.
 
 The tables that reference the recreated table need foreign keys off: with them on, dropping the old table runs their `ON DELETE` actions, and a `CASCADE` deletes their rows. SQLite turns foreign keys off only outside a transaction, so the generated migration sets `transaction = false` and opens its own:
 
@@ -895,7 +895,7 @@ The generated `down()` recreates the table from the CREATE TABLE statement the d
 
 A table that does not exist yet is created in full, by `synchronize` and by a generated migration alike: its columns, the foreign key column of every relation, its indexes and foreign key constraints, and the join tables of its `@ManyToMany` relations. The generated `down()` drops the same things in reverse.
 
-On a table that already exists, the diff compares columns: their presence, type, length, precision and nullability, plus renames, generated columns and enum values. Both also create the indexes and foreign key constraints an entity adds. `migrate:generate` also drops the indexes an entity removed or redefined, sets the column defaults an entity changed, and replaces the foreign key constraints whose `onDelete` / `onUpdate` an entity changed. On SQLite it recreates a table for the changes SQLite cannot make in place (see [Recreating a SQLite Table](#recreating-a-sqlite-table)). Everything else in the table below stays as it is in the database. Both were measured on PostgreSQL, MariaDB and SQLite:
+On a table that already exists, the diff compares columns: their presence, type, length, precision and nullability, plus renames, generated columns and enum values. Both also create the indexes and foreign key constraints an entity adds. `migrate:generate` also drops the indexes an entity removed or redefined, sets the column defaults an entity changed, and replaces the foreign key constraints whose `onDelete` / `onUpdate` or referenced table an entity changed. On SQLite it recreates a table for the changes SQLite cannot make in place (see [Recreating a SQLite Table](#recreating-a-sqlite-table)). Everything else in the table below stays as it is in the database. Both were measured on PostgreSQL, MariaDB and SQLite:
 
 | Change to an existing table | `synchronize` | `migrate:generate` |
 |-----------------------------|---------------|--------------------|
@@ -917,6 +917,8 @@ On a table that already exists, the diff compares columns: their presence, type,
 | Column `default` declared or changed, `default: null` included | Not compared | Generated -- on SQLite the table is recreated |
 | Column `default` removed from the entity | Left in place | Left in place |
 | Relation `onDelete` / `onUpdate` changed | Not compared | Constraint dropped and added again -- on SQLite the table is recreated |
+| Relation references another table | New constraint created; **the old one stays and is still enforced** -- SQLite: only the old one | The old constraint is dropped and the new one added -- on SQLite the table is recreated |
+| Relation references another column of the same table | **Constraint left as it was** | Constraint dropped and added again -- on SQLite the table is recreated |
 | `precision` or `scale` removed from a `decimal` column in the entity | Not compared | Not compared |
 | `@ComputedColumn` expression changed | Not compared | Not compared |
 | Entity removed | Table kept | Table kept |
@@ -971,6 +973,15 @@ A server rewrites a default when it stores it: PostgreSQL adds a cast (`'draft':
 - A relation that declares no action means `NO ACTION`.
 - MySQL / MariaDB check `NO ACTION` and `RESTRICT` the same way, and MariaDB reports a constraint created without actions as `RESTRICT`, so there the two count as one. PostgreSQL checks them at different times, so there they differ.
 - SQLite declares foreign keys only in CREATE TABLE, so a migration generated there recreates the table.
+
+When a relation references another table, a constraint to the old table would still require every row to exist there. The generated `up()` drops it before it changes any column and adds the new one at the end, and `down()` does the reverse:
+
+- The old constraint is dropped when an entity declares another one on the same columns, no entity declares the old one, and its name is the one the naming strategy gives it. A constraint named by hand stays, so drop it in the migration yourself.
+- The values already in the column have to exist in the new table. If they do not, the database refuses the new constraint. Add the statements that change them to the migration, between the drop and the new constraint.
+- MySQL / MariaDB commit each of these statements at once, so there the old constraint is gone already when the new one is refused.
+- An earlier version left the old constraint in place. The next generated migration drops it, except on SQLite when a migration already recreated the table: the constraint lost its name there and counts as one written by hand.
+
+`synchronize` keeps the old constraint in every mode. After such a change, generate a migration instead.
 
 On MySQL / MariaDB, a foreign key constraint needs an index on its column, and the server makes one when the table has none. If a generated migration adds an index that leads with the column of a constraint the table already had, say an index on `(author_id, created_at)` where `author_id` has a foreign key, the server uses that index for the constraint and refuses to drop it. The generated `down()` therefore takes the constraint off, drops the index and adds the constraint back, which gives it its own index again. When a generated migration drops an index such a constraint uses, `up()` does the same around the drop.
 
