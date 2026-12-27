@@ -183,7 +183,7 @@ export function describePrimaryKeyDifference({
         ]),
     ...(notGenerated !== undefined
       ? [
-          `${entity.name} declares "${notGenerated}" of "${tableName}" generated, but the database does not generate it, so an INSERT without a value fails.`,
+          `${entity.name} declares "${notGenerated}" of "${tableName}" generated, but the database does not generate it: every new row needs a value for it.`,
         ]
       : []),
   ];

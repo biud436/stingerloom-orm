@@ -993,9 +993,9 @@ Neither `synchronize` nor `migrate:generate` changes the primary key of an exist
 WARN [SchemaRegistrar] [sync] The primary key of "orders" is on (id) in the database, and Order declares it on (id, region). Neither synchronize nor migrate:generate changes a primary key. Write a migration for it (see docs/migrations.md#what-the-schema-diff-does-not-compare).
 ```
 
-- A key the entity declares auto-increment is reported when the database does not generate its value. A key with any default counts as generated.
-- When the database's key has every declared column and others too, only `migrate:generate` warns. Rows still save there, and a partitioned table has to have such a key.
-- The order of the columns is not compared.
+- A key the entity declares auto-increment is reported when the database does not generate its value. A key with any default counts as generated. The key of a JOINED child, or one on a table with a BEFORE INSERT trigger, is not reported.
+- In two cases only `migrate:generate` and `migrate:check` warn about the columns: when the database's key has every declared column and others too, as a partitioned table's has to, and when the declared columns have a unique index. Neither refuses a row the declared key allows.
+- The order of the key columns is not compared.
 - A table without a primary key is not reported, because an entity may be mapped to a view.
 - On SQLite, a migration that recreates the table for another change creates it with the declared key.
 

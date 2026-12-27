@@ -386,11 +386,12 @@ export interface PrimaryKeyDifference {
   /** The key's columns as the entity declares them. */
   declared: string[];
   /**
-   * How the columns differ, their order aside: `wider` when the database's
-   * key has every declared column and others too. Rows of the entity still
-   * save there, and a partitioned table has to have such a key.
+   * How the columns differ, their order aside. `compatible`: the database's
+   * key has every declared column and others too, as a partitioned table's
+   * has to, or the declared columns have a unique index. Neither refuses a
+   * row the declared key allows.
    */
-  columns: "same" | "wider" | "other";
+  columns: "same" | "compatible" | "other";
   /** A key column the entity declares generated and the database does not generate. */
   notGenerated?: string;
 }
@@ -1951,11 +1952,20 @@ export class SchemaDiff {
     const hasDeclared = declared.every((col) =>
       current.some(({ key }) => key === nameKey(col.name)),
     );
-    const columns = !hasDeclared
-      ? "other"
-      : current.length === declared.length
-        ? "same"
-        : "wider";
+    let columns: PrimaryKeyDifference["columns"] = "compatible";
+    if (hasDeclared && current.length === declared.length) columns = "same";
+    else if (!hasDeclared) {
+      const indexes = await this.getDbIndexes(queryRunner, tableName, dialect, table.schema);
+      const isUnique = indexes.some(
+        (index) =>
+          index.unique &&
+          index.columns?.length === declared.length &&
+          index.columns.every((column) =>
+            declared.some((col) => nameKey(col.name) === nameKey(nameNow(column))),
+          ),
+      );
+      if (!isUnique) columns = "other";
+    }
 
     const notGenerated = declared.find((col) => {
       if (!col.options?.autoIncrement) return false;

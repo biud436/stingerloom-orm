@@ -167,7 +167,7 @@ export function definePrimaryKeyNoticeSuite(
         options().type === "sqlite"
           ? []
           : [
-              `[sync] Order declares "id" of "pkn_order" generated, but the database does not generate it, so an INSERT without a value fails. ${HINT}`,
+              `[sync] Order declares "id" of "pkn_order" generated, but the database does not generate it: every new row needs a value for it. ${HINT}`,
             ],
       );
     }, 60000);
@@ -194,6 +194,30 @@ export function definePrimaryKeyNoticeSuite(
 
       expect(await warnings(() => boot(order("generated")))).toEqual([]);
       if (options().type === "postgres") await run(["DROP FUNCTION pkn_fill() CASCADE"]);
+    }, 60000);
+
+    it("is not reported on a boot when the declared key has a unique index of its own", async () => {
+      await boot(order("id"));
+      await run([
+        `ALTER TABLE ${q("pkn_order")} ADD COLUMN ${q("code")} VARCHAR(20)`,
+        `CREATE UNIQUE INDEX pkn_order_code ON ${q("pkn_order")} (${q("code")})`,
+      ]);
+      const byCode = () => {
+        @Entity({ name: "pkn_order" })
+        class Order {
+          @PrimaryColumn({ type: "varchar", length: 20 }) code!: string;
+          @Column({ type: "int" }) id!: number;
+          @Column({ type: "int" }) region!: number;
+        }
+        return [Order];
+      };
+
+      expect(await warnings(() => boot(byCode, "safe"))).toEqual([]);
+      if (options().type !== "sqlite") {
+        expect(await warnings(() => generate(byCode))).toEqual([
+          `The primary key of "pkn_order" is on (id) in the database, and Order declares it on (code). ${HINT}`,
+        ]);
+      }
     }, 60000);
 
     it("is not reported for a table without a primary key", async () => {

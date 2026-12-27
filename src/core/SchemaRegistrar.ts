@@ -1108,8 +1108,8 @@ export class SchemaRegistrar {
     }
 
     for (const difference of diff.primaryKeyDifferences ?? []) {
-      // Not on every boot when rows still save (see PrimaryKeyDifference).
-      if (difference.columns === "wider" && difference.notGenerated === undefined) continue;
+      // Not on every boot when it refuses no row (see PrimaryKeyDifference).
+      if (difference.columns === "compatible" && difference.notGenerated === undefined) continue;
       this.logger.warn(`[sync] ${describePrimaryKeyDifference(difference)}`);
     }
 
