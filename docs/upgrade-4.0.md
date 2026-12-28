@@ -1,6 +1,6 @@
 # Upgrading to 4.0
 
-4.0 reports failures as typed `OrmError`s instead of the driver's own errors, refuses relation declarations the schema cannot build, and closes paths that lost data in `save()` round trips and the write buffer. It also removes the Prisma schema importer. Most applications upgrade by changing the version number, then checking two places: error handlers that read driver error codes, and the first `synchronize` against an existing database.
+4.0 reports failures as typed `OrmError`s instead of the driver's own errors, refuses relation declarations the schema cannot build, and closes paths that lost data in `save()` round trips and the write buffer. It also removes the Prisma schema importer. Most applications upgrade by changing the version number, then checking three places: error handlers that read driver error codes, the first `synchronize` against an existing database, and migrations with statements that cannot run in a transaction.
 
 MySQL and MariaDB projects also need `mysql2` 3.23.1 or later ([details](#mysql2-3-23-1-or-later)).
 
@@ -10,9 +10,9 @@ pnpm add @stingerloom/orm@4
 
 ## Start here
 
-Three checks find nearly everything this page describes.
+Five checks find nearly everything this page describes.
 
-1. Run the type checker and your test suite, with logging enabled. A declaration that 4.0 refuses fails `register()` with the reason, and the rest shows up as an exception or a warning.
+1. Run the type checker and your test suite, with logging enabled. A declaration that 4.0 refuses fails `register()` with the reason, and most of the rest shows up as an exception or a warning. The items under [Things that return different results](#things-that-return-different-results) can change without either, so read that section.
 
    ```bash
    npx tsc --noEmit
@@ -26,7 +26,11 @@ Three checks find nearly everything this page describes.
    await em.register({ /* ... */, synchronize: "dry-run" });
    ```
 
-   It logs the DDL without running it. Expect changes for `double` columns, the join column of each owning `@OneToOne`, and MySQL / MariaDB `ENUM` value lists ([Schema changes](#schema-changes-the-first-synchronize-applies)).
+   It logs the column changes of existing tables as SQL without running them. Expect changes for `double` and `t.decimal()` columns, join columns, and MySQL / MariaDB `ENUM` value lists. Indexes are not in this output: a table gets one line, `Would register FKs/indexes for <table>`. [Schema changes](#schema-changes-the-first-synchronize-applies) lists the indexes the first boot creates.
+
+4. Search your migrations for `CONCURRENTLY`, `VACUUM`, `ALTER TYPE ... ADD VALUE`, `PRAGMA foreign_keys` and `BEGIN`. Include the ones already applied: a new database runs them all, and a rollback runs their `down()`. A migration with such a statement usually needs `transaction = false` now. Adding that field to an applied migration does not trigger the [changed-migration warning](./migrations.md#changed-migrations) ([Migrations run in a transaction](#migrations-run-in-a-transaction)).
+
+5. Search for methods with `@Transactional()` above another decorator, such as `@UseGuards()` or `@Cron()`. The decorator below it takes effect now ([details](#transactional-keeps-the-decorators-below-it)).
 
 ## The Prisma schema importer is removed
 
@@ -118,6 +122,11 @@ About sixty places in the expression helpers, the write buffer and other public 
 
 In both new cases the error that failed the transaction is `cause`. A `@Transactional` method whose ROLLBACK fails reports the same codes instead of throwing the ROLLBACK's error. See [Errors](./api-reference.md#errors) and [troubleshooting](./troubleshooting.md#a-transaction-failed-with-orm-transaction-outcome-unknown).
 
+Two other failures no longer report `ORM_TRANSACTION_ROLLBACK_FAILED`:
+
+- A COMMIT that the database refuses fails with the error of the COMMIT, such as `ORM_FK_VIOLATION` for a deferred constraint.
+- A transaction that gets no connection from the pool fails with `ORM_CONNECTION_FAILED`.
+
 ### An error caught inside a transaction
 
 A transaction that the database had already given up used to look like a success when the callback caught the error. It now fails with `ORM_TRANSACTION_ROLLED_BACK`.
@@ -142,7 +151,19 @@ An existing column declared `double` now differs from the entity. `synchronize: 
 price!: number;
 ```
 
+This column reads as a `number` in 4.0. To keep the string 3.x returned on MySQL, MariaDB and PostgreSQL, add `decimalMode: "string"`.
+
 `precision` / `scale` on a `double` column now fail at `register()` and in `migrate:generate` with `ORM_INVALID_CONFIG`.
+
+### `t.decimal()` is a decimal column
+
+`t.decimal(10, 2)` of `defineEntity` created an integer column. `12.34` was stored as `12` on MariaDB and refused on PostgreSQL. It now creates `DECIMAL(10, 2)` / `NUMERIC(10, 2)`, and `synchronize: true` changes an existing column on MySQL, MariaDB and PostgreSQL. The fractions 3.x cut off do not come back; correct those values from their source. SQLite cannot change a column's type: it kept the fraction in 3.x too, and logs a warning until the table is recreated.
+
+### A join column takes the type of the column it references
+
+In 3.x, a relation with `references` / `referencedColumn` to a column other than the primary key, and no `type` in its `@RelationColumn`, got a join column with the type of the primary key, such as an integer for a `VARCHAR(40)` target. It now gets the type of the column it references. `synchronize: true` changes an existing join column that is shorter or of another type. Check its values too: given a related object, `save()` in 3.x stored the primary key of that object instead of the referenced value.
+
+PostgreSQL cannot change `INTEGER` to `UUID`. Drop such a join column before you run `synchronize`, which then adds it as `UUID`. The old values are lost. SQLite logs a warning until the table is recreated.
 
 ### The owning side of a `@OneToOne` gets a unique index
 
@@ -153,6 +174,22 @@ The join column of an owning `@OneToOne` was a plain foreign key, so two owners 
 ```typescript
 @OneToOne(() => Profile, { unique: false })
 ```
+
+### More indexes are created
+
+`synchronize` also creates two kinds of index that 3.x left out, on existing tables too:
+
+- An index that a `SINGLE_TABLE` child declares, on the root's table. A unique one cannot be created while rows hold duplicates, so clean them up first. Otherwise `synchronize` logs the error or stops the boot, as for the `@OneToOne` index above.
+- A `@JsonIndex` on PostgreSQL.
+
+### Changes the server refused in 3.x
+
+3.x logged a warning at each boot for these changes, or did not notice them. With `synchronize: true`, 4.0 carries them out, so read the `"dry-run"` output for them first:
+
+- A PostgreSQL column that holds text gets another type, such as `VARCHAR` to `INTEGER`.
+- On MySQL / MariaDB, a key and the foreign keys that reference it change type together, such as `INT` to `BIGINT`.
+- The columns of a `@ManyToMany` join table get the type of the keys they reference. SQLite leaves them as they are.
+- A column the entity no longer declares is dropped with its values, also when an index uses it. SQLite kept such a column in 3.x, and MariaDB kept one of a unique index over several columns. Copy the values you still need first.
 
 ### MySQL / MariaDB `ENUM` value lists are synchronized
 
@@ -199,20 +236,73 @@ Each of these was previously a silent wrong answer, or a failure far from its ca
 
 | What you write | 3.x | 4.0 |
 | --- | --- | --- |
-| `WriteBuffer.flush()` with a `@ManyToOne` / owning `@OneToOne` set to a new instance that is neither persisted in the buffer nor saved | Wrote the foreign key as NULL | `InvalidQueryError`, rolled back, queue kept. Persist the related instance and flush again |
+| `WriteBuffer.flush()` with a `@ManyToOne` / owning `@OneToOne` set to a new instance that is neither persisted in the buffer nor saved. In a buffer with `cascade: false` and `manyToManySync: true`, also such an instance in a `@ManyToMany` collection | Wrote the foreign key as NULL, or left the link out | `InvalidQueryError`, rolled back, queue kept. Persist the related instance and flush again |
 | `@RelationColumn({ referencedColumn })` on a `@OneToOne`, naming a column other than the target's primary key | Ignored: every path used the primary key | `ORM_SCHEMA_ERROR` at `register()`. Use a `@ManyToOne` with `referencedColumn` and a `@UniqueIndex` on its join column |
 | `references` / `referencedColumn` on a `@ManyToOne` naming no column of the target | Written into the constraint as it was | `ORM_SCHEMA_ERROR` at `register()`. A property name resolves to its column |
-| A `@ManyToOne` / owning `@OneToOne` to an entity with a composite primary key, without `referencedColumn` | A foreign key to the first key column, then `foreign key mismatch` on every write | `ORM_SCHEMA_ERROR` at `register()` |
+| A `@ManyToOne` / owning `@OneToOne` to an entity with a composite primary key, without `referencedColumn` | A foreign key to the first key column, then `foreign key mismatch` on every write | `ORM_SCHEMA_ERROR` at `register()`. List one column per key column in `@RelationColumn([...])` ([Composite Foreign Keys](./relations-composite-keys.md)) |
 | Two `@ManyToMany` relations naming one `joinTable.name` with different columns | The second used the first one's table | `ORM_SCHEMA_ERROR` at `register()` naming both |
 | `@Entity({ name })` on a child of a `SINGLE_TABLE` root, with a name other than the root's table | Every read and write failed with "no such table" | `ORM_SCHEMA_ERROR` at declaration |
 | `createQueryBuilder().where(5)`, `.where(new Date())`, `.where(undefined)`, a string given to `createUpdateBuilder().where()` | Read every row, no row, or updated nothing | `InvalidQueryError` naming the call |
 | An unknown name in the conflict columns of `upsert()`, `insertIgnore()`, `batchUpsert()`, `createInsertBuilder().onConflict()` | The driver's unknown-column error, or nothing on MySQL | `InvalidQueryError` with the closest name. Property keys and FK shadow properties map to their columns |
 | `SelectQueryBuilder.hint()` with text containing `*/` | Ended the comment, and the rest ran as SQL | `InvalidQueryError` |
 | `insertIgnore()`, `createInsertBuilder().doNothing()` or `attachRelation()` on MySQL / MariaDB with a row the server would change or drop (a NULL in a NOT NULL column, a value that is too long, a broken foreign key) | Stored the changed value, or dropped the row and reported `affected: 0` | `ForeignKeyViolationError` for a foreign key; `ORM_INVALID_QUERY` with the server's `errno` and `sqlMessage` on `cause` otherwise. A duplicate key is still skipped |
-| `timezone: "local"`, or a zone name such as `"Asia/Seoul"` on MySQL / MariaDB | Warned as an unknown option and ignored | `INVALID_CONFIG` at `register()`. Leave the option unset, or give an offset such as `"+09:00"` |
+| `timezone: "local"`, or a zone name such as `"Asia/Seoul"` on MySQL / MariaDB | Warned as an unknown option and ignored | `ORM_INVALID_CONFIG` at `register()`. Leave the option unset, or give an offset such as `"+09:00"` |
 | `REQUIRES_NEW` inside a transaction on SQLite | Rolled the outer transaction back and committed the rest of its work statement by statement | `ORM_UNSUPPORTED_OPERATION` before BEGIN; the outer transaction is unchanged |
+| With `tenantStrategy: "tenant_column"`, a write whose relation, or `@Column({ name: "tenant_id" })` property, names another tenant | Stored the row for that tenant | `ORM_TENANT_MISMATCH` |
+| `register()` of an entity that another EntityManager uses, with a `namingStrategy` that changes its names | Renamed the columns the first EntityManager was querying | `ORM_INVALID_CONFIG`. The first EntityManager keeps working. Give both the same `namingStrategy` |
+| A statement of a `Promise.all` in a transaction, issued after another one failed | An error without a code; the statement could also be committed on its own | `ORM_NOT_CONNECTED`; it is not run ([Statements in parallel](./transactions.md#statements-in-parallel)) |
+| `replication` with `type: "sqlite"` | Accepted | `ORM_INVALID_CONFIG` at `register()` |
 
 ## Things that return different results
+
+### Migrations run in a transaction
+
+On PostgreSQL and SQLite, the statements of `up()` or `down()` and the row in `__migrations` are committed or rolled back together. 3.x sent each statement on its own, so a migration that failed halfway kept its first statements.
+
+Some statements cannot run in a transaction:
+
+- PostgreSQL refuses `CREATE INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY`, `REINDEX ... CONCURRENTLY` and `VACUUM`. It also refuses a statement that uses a value the same migration added with `ALTER TYPE ... ADD VALUE`.
+- SQLite ignores `PRAGMA foreign_keys` in a transaction, so the runner refuses it. A migration that sends `VACUUM` or its own `BEGIN` fails too.
+
+A migration with such a statement fails until you set `transaction = false` on it:
+
+```typescript
+export class AddEmailIndex extends Migration {
+  readonly transaction = false;
+  // ...
+}
+```
+
+MySQL and MariaDB run migrations without a transaction, as before ([Migrations Run in a Transaction](./migrations.md#migrations-run-in-a-transaction)).
+
+The first `migrate:run`, `migrate:rollback` or `migrate:status` also adds a `checksum` column to `__migrations`, so the database user needs the right to alter that table. On SQLite, a run takes a lock in a file beside the database, such as `app.db-stingerloom_migration_lock`. The directory must be writable. The file stays there, so ignore it in version control.
+
+### `migrate:generate` compares more
+
+It now compares the indexes, foreign keys and column defaults of existing tables. The first file after the upgrade can therefore hold statements for differences that were there before: a missing index, a changed `onDelete`, a `DROP INDEX` for an index the entity no longer declares, or a recreated SQLite table. It also holds the column changes of [Schema changes the first synchronize applies](#schema-changes-the-first-synchronize-applies). Read the file before you run it ([What the Schema Diff Does Not Compare](./migrations.md#what-the-schema-diff-does-not-compare)).
+
+### `@Transactional()` keeps the decorators below it
+
+`@Transactional()` dropped what a decorator below it had stored on the method. In 3.x a guard written like this did not run:
+
+```typescript
+@Transactional()
+@UseGuards(AdminGuard) // ignored in 3.x, applies in 4.0
+async remove(id: number) { /* ... */ }
+```
+
+The same goes for other decorators that store metadata, such as `@UsePipes()` and `@Cron()`. Check each such method: a guard may now refuse requests, and a job may start to run. A route decorator such as `@Get()` below `@Transactional()` answered 404 in 3.x, and serves requests now.
+
+### A property named like the key of a relation
+
+This concerns an entity with a relation `club` and a separate column property `clubId`. When the join column of `club` is another column, `club_ref`, 3.x mixed the two up:
+
+- Without a `@Column` for `club_ref`, every read put the key of the club into `clubId`, and saving the row wrote it over the value of that column.
+- With `@Column({ name: "club_ref" }) clubRef`, saving the row wrote the value of `clubId` into `club_ref`.
+
+The two columns no longer affect each other. A key without a `@Column` is in the property `club_ref` of the row you read, or in the one that `fkProperty` names. Check the values of both columns in existing rows.
+
+A join column declared under its own name is read under that name. With `@Column() club_id` beside `@RelationColumn({ name: "club_id" }) club`, read `club_id`; 3.x filled `clubId` instead.
 
 ### A to-one relation a read did not load is left off
 
@@ -238,7 +328,15 @@ An entity without `@DeletedAt` reads the same rows as before ([Soft-Deleted Rows
 
 ### Pages are ordered by the primary key too
 
-`find()` and `findAndCount()` with `skip`, `take` or a `limit` tuple, `findWithPage()` and the query builder's `paginate()` add the primary key to the end of `orderBy`, and order by it when there is none. In 3.x, rows with equal values could change places between two pages, so some rows were on no page and others on two.
+These reads add the primary key to the end of `orderBy`, and order by it when there is none:
+
+- `find()` and `findAndCount()` with `skip`, `take` or a `limit` tuple
+- `findWithPage()`
+- `paginate()` and `paginatePartial()` of the query builder
+- `stream()` and `streamBatch()` of the EntityManager, the repository and the query builder
+- `em.pipe()`
+
+In 3.x, rows with equal values could change places between two pages or batches, so some rows were on none and others on two.
 
 - The SQL of these reads changes. Update tests that compare it.
 - Rows with equal values come back in the order of the primary key, in the direction of the last `orderBy` column. Name another order in `orderBy` when you need it.
@@ -248,6 +346,15 @@ An index on the ordered column still serves these reads ([Rows With Equal Values
 
 ### Smaller differences
 
+- After `select()` with aggregates or `.as()`, `getMany()` and `getPartialMany()` rows are typed by alias, where 3.x gave `any`. `count()` is `string | number`, and `sum()` and `avg()` can also be `null`, so `rows[0].total.toFixed()` no longer compiles. Convert the value first.
+- `cascade` on a `@ManyToMany` did nothing in 3.x. With `"insert"`, `"update"` or `true`, `save()` now saves the rows of the collection and links them. Remove the option if you do not want the collection saved. New rows in it are then reported under the `unknownWriteKeys` policy ([cascade on @ManyToMany](./relations.md#cascade-on-manytomany)).
+- Inside a transaction on one connection, an EntityManager on another connection runs its statements on its own database, and they are not rolled back with that transaction. In 3.x they ran on the connection of the open transaction ([Transactions on more than one connection](./transactions.md#transactions-on-more-than-one-connection)).
+- `retryOnDeadlock` takes effect only on the call that opens the transaction. Move the option to the outer `em.transaction()`. `@Transactional()` does not take it, so a `@Transactional()` method outside has to become an `em.transaction()` call.
+- Saving a row with an unloaded `lazy: true` relation and `cascade` stored an empty row in the related table. It no longer does. Look for such rows that nothing references, and delete them.
+- `save()` applies the `transformer` of a key to the join columns that hold it. If you converted the key of a related object by hand, pass the entity's value.
+- After an `...AndSelect()` join on a `JOINED` entity, `getRawMany()` and `getPartialMany()` name the columns of the entity with the alias (`d_id` instead of `id`), as for other entities.
+- When a subclass declares an inherited column again under another `name`, 3.x wrote two columns. 4.0 writes one: that of the subclass when it only extends a base class, and that of the first declaration in an `@Inheritance` hierarchy. `synchronize: true` drops the other one. In the other modes, drop it yourself or make it nullable ([Declaring an Inherited Column Again](./inheritance-mapping.md#declaring-an-inherited-column-again)).
+- The write buffer also writes a `@ManyToMany` changed on its `mappedBy` side, and an array assigned to a collection that was not loaded. The array adds rows and removes none. For a `@OneToMany`, this needs `cascade: ["insert"]` ([Assigning to a collection that was not loaded](./write-buffer.md#assigning-to-a-collection-that-was-not-loaded)).
 - `explain()` plans the statement `find()` runs, joins and inheritance included, instead of a statement of its own.
 - `batchUpsert()` rows that state different columns are written as `upsert()` writes them, so a column a row leaves out is no longer overwritten with NULL.
 - A row of a multi-row INSERT that leaves out a column other rows set gets the column's default, not NULL.
@@ -255,7 +362,7 @@ An index on the ordered column still serves these reads ([Rows With Equal Values
 - `@UniqueIndex`, `@Index` and conflict targets accept a relation's property name and use its join column.
 - `insertMany()`, `upsert()` and the other methods that write row objects store the key of the related row when a row holds both the relation and its key property, as `save()` does. In 3.x these methods stored the property ([@RelationColumn Decorator](./relations.md#relationcolumn-decorator)).
 - On MySQL / MariaDB, `upsert()`, `batchUpsert()` and `insertIgnore()` log a warning once per entity when another unique key can decide the conflict.
-- `save()`, the bulk writes, cascades and the write buffer write an object of an `@Inheritance` subclass as its own class, also where you name the root. The bulk writes refuse an object of a `JOINED` subclass ([Saving a Subclass Through the Root](./inheritance-mapping.md#saving-a-subclass-through-the-root)).
+- `save()`, the bulk writes, cascades and the write buffer write an object of an `@Inheritance` subclass as its own class, also where you name the root. The bulk writes refuse an object of a `JOINED` subclass. Rows that 3.x stored as the root class stay so, and saving a subclass object over one does not turn it into a row of the subclass. Correct them in the database first ([Saving a Subclass Through the Root](./inheritance-mapping.md#saving-a-subclass-through-the-root)).
 - The write buffer writes the foreign key of a `@ManyToOne` / owning `@OneToOne`, runs the entity's lifecycle hooks on flush, and checks the tenant of both rows before it links a `@ManyToMany` collection.
 - The write buffer's `batchUpdate` writes through `saveMany()`, so validation, lifecycle hooks and subscribers run for those rows too, and a stale `@Version` fails the flush.
 - `saveMany()` writes a batch of stored rows with batched UPDATE statements. All `beforeUpdate` hooks run before the statement and all `afterUpdate` hooks after it, instead of alternating per row ([Updating existing rows](./entity-manager-writes.md#updating-existing-rows)).
