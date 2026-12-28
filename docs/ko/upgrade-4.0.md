@@ -2,7 +2,7 @@
 
 4.0에서 바뀐 것은 크게 세 가지입니다. 첫째, 드라이버 에러를 그대로 던지던 곳에서 이제 코드가 있는 `OrmError`를 던집니다. 둘째, 스키마로 만들 수 없는 관계 선언은 `register()`에서 거부합니다. 셋째, 조회한 엔티티를 그대로 `save()`할 때와 쓰기 버퍼에서 데이터가 사라지던 경로를 막았습니다. 그리고 Prisma 스키마 임포터(importer)를 제거했습니다.
 
-대부분의 애플리케이션은 버전을 올린 뒤 두 곳만 확인하면 됩니다. 하나는 드라이버 에러 코드를 읽는 에러 처리 코드입니다. 다른 하나는 기존 데이터베이스에서 처음 실행하는 `synchronize`입니다.
+대부분의 애플리케이션은 버전을 올린 뒤 세 곳만 확인하면 됩니다. 첫째는 드라이버 에러 코드를 읽는 에러 처리 코드입니다. 둘째는 기존 데이터베이스에서 처음 실행하는 `synchronize`입니다. 셋째는 트랜잭션 안에서 실행할 수 없는 SQL 문이 있는 마이그레이션입니다.
 
 MySQL과 MariaDB 프로젝트는 `mysql2`도 3.23.1 이상으로 올려야 합니다. 자세한 내용은 [`mysql2` 최소 버전 3.23.1](#mysql2-최소-버전-3-23-1)에 있습니다.
 
@@ -12,9 +12,9 @@ pnpm add @stingerloom/orm@4
 
 ## 업그레이드 전 점검
 
-아래 세 가지를 확인하면 손볼 곳이 거의 다 나옵니다.
+아래 다섯 가지를 확인하면 손볼 곳이 거의 다 나옵니다.
 
-1. 타입 검사를 실행합니다. 그리고 로깅을 켜고 테스트를 실행합니다. 4.0이 거부하는 선언이 있으면 `register()`가 그 이유를 담은 에러로 실패합니다. 나머지는 실행 중의 에러나 경고로 나타납니다.
+1. 타입 검사를 실행합니다. 그리고 로깅을 켜고 테스트를 실행합니다. 4.0이 거부하는 선언이 있으면 `register()`가 그 이유를 담은 에러로 실패합니다. 나머지는 대부분 실행 중의 에러나 경고로 나타납니다. 다만 [결과가 달라지는 경우](#결과가-달라지는-경우)의 항목은 에러나 경고 없이 바뀌기도 합니다. 그러므로 이 절은 직접 읽어 보세요.
 
    ```bash
    npx tsc --noEmit
@@ -28,7 +28,11 @@ pnpm add @stingerloom/orm@4
    await em.register({ /* ... */, synchronize: "dry-run" });
    ```
 
-   `"dry-run"`은 DDL을 실행하지 않고 로그로만 남깁니다. `double` 컬럼, 소유 측 `@OneToOne`의 조인 컬럼, MySQL과 MariaDB의 `ENUM` 값 목록에서 변경이 나올 수 있습니다. 자세한 내용은 [첫 synchronize가 적용하는 스키마 변경](#첫-synchronize가-적용하는-스키마-변경)에 있습니다.
+   `"dry-run"`은 기존 테이블의 컬럼을 변경하는 SQL을 실행하지 않고 로그로만 남깁니다. `double`과 `t.decimal()` 컬럼, 조인 컬럼, MySQL과 MariaDB의 `ENUM` 값 목록에서 변경이 나올 수 있습니다. 인덱스를 생성하는 SQL은 로그에 나오지 않습니다. 테이블마다 `Would register FKs/indexes for <table>` 한 줄만 나옵니다. 첫 부팅에서 생성되는 인덱스는 [첫 synchronize가 적용하는 스키마 변경](#첫-synchronize가-적용하는-스키마-변경)에 있습니다.
+
+4. 마이그레이션에서 `CONCURRENTLY`, `VACUUM`, `ALTER TYPE ... ADD VALUE`, `PRAGMA foreign_keys`, `BEGIN`을 찾습니다. 이미 적용한 마이그레이션도 확인합니다. 새 데이터베이스에서는 모든 마이그레이션을 처음부터 실행하고 롤백할 때는 `down()`을 실행하기 때문입니다. 이런 SQL 문을 쓰는 마이그레이션에는 이제 대부분 `transaction = false`를 지정해야 합니다. 이미 적용한 마이그레이션에 이 필드를 추가해도 [수정 경고](./migrations.md#마이그레이션-수정-감지)는 나오지 않습니다. 자세한 내용은 [트랜잭션 안에서 실행되는 마이그레이션](#트랜잭션-안에서-실행되는-마이그레이션)에 있습니다.
+
+5. `@Transactional()`을 `@UseGuards()`나 `@Cron()` 같은 다른 데코레이터보다 위에 쓴 메서드를 찾습니다. 이제 아래에 쓴 데코레이터가 적용됩니다. 자세한 내용은 [`@Transactional()` 아래의 데코레이터](#transactional-아래의-데코레이터)에 있습니다.
 
 ## Prisma 스키마 임포터 제거
 
@@ -137,6 +141,11 @@ if ((e.cause as { code?: string })?.code === "23505") { /* 중복 */ }
 
 두 코드 모두 `cause`에는 트랜잭션을 실패시킨 에러가 들어 있습니다. `@Transactional` 메서드도 ROLLBACK이 실패하면 같은 코드로 보고합니다. 예전에는 ROLLBACK의 에러를 대신 던졌습니다. 자세한 내용은 [에러](./api-reference.md#에러)와 [문제 해결](./troubleshooting.md#orm-transaction-outcome-unknown으로-실패한-트랜잭션)에 있습니다.
 
+`ORM_TRANSACTION_ROLLBACK_FAILED`로 보고하던 두 경우의 코드도 바뀌었습니다.
+
+- 데이터베이스가 COMMIT을 거부하면 COMMIT의 에러를 그대로 보고합니다. 예를 들어 지연된 외래 키 제약 조건을 위반하면 `ORM_FK_VIOLATION`입니다.
+- 풀에서 연결을 얻지 못한 트랜잭션은 `ORM_CONNECTION_FAILED`로 실패합니다.
+
 ### 트랜잭션 안에서 잡은 에러
 
 3.x에서는 콜백이 에러를 잡으면 커밋할 수 없게 된 트랜잭션도 성공한 것처럼 끝났습니다. 이제 이런 트랜잭션은 `ORM_TRANSACTION_ROLLED_BACK`으로 실패합니다.
@@ -161,7 +170,19 @@ if ((e.cause as { code?: string })?.code === "23505") { /* 중복 */ }
 price!: number;
 ```
 
+4.0에서 이 컬럼은 `number`로 조회됩니다. MySQL, MariaDB, PostgreSQL에서 3.x처럼 문자열로 조회하려면 `decimalMode: "string"`을 추가하세요.
+
 `double` 컬럼에 `precision`이나 `scale`을 지정하면 `register()`와 `migrate:generate`가 `ORM_INVALID_CONFIG`로 실패합니다.
+
+### DECIMAL 컬럼이 된 `t.decimal()`
+
+`defineEntity`의 `t.decimal(10, 2)`는 정수 컬럼을 생성했습니다. 그래서 `12.34`를 저장하면 MariaDB에는 `12`가 들어갔고 PostgreSQL은 값을 거부했습니다. 이제 `DECIMAL(10, 2)`나 `NUMERIC(10, 2)`를 생성합니다. MySQL, MariaDB, PostgreSQL에서는 `synchronize: true`가 기존 컬럼도 변경합니다. 하지만 3.x에서 이미 잘린 소수 부분은 복구되지 않습니다. 이런 값은 원본 데이터로 고치세요. SQLite는 컬럼의 타입을 바꿀 수 없습니다. 그래서 테이블을 다시 생성할 때까지 경고를 로그로 남깁니다. 다만 SQLite에서는 3.x에서도 소수 부분이 그대로 저장됐습니다.
+
+### 참조하는 컬럼의 타입을 따르는 조인 컬럼
+
+3.x는 `references`나 `referencedColumn`으로 기본 키가 아닌 컬럼을 참조하는 관계에서도 조인 컬럼을 기본 키의 타입으로 생성했습니다. `@RelationColumn`에 `type`을 지정하지 않은 경우입니다. 예를 들어 `VARCHAR(40)` 컬럼을 참조해도 조인 컬럼은 정수였습니다. 이제 조인 컬럼은 참조하는 컬럼의 타입을 따릅니다. 기존 조인 컬럼의 타입이 다르거나 길이가 짧으면 `synchronize: true`가 변경합니다. 기존 행의 조인 컬럼 값도 확인하세요. 3.x의 `save()`는 관련 객체를 받으면 참조하는 컬럼의 값 대신 그 객체의 기본 키를 저장했습니다.
+
+PostgreSQL은 `INTEGER`를 `UUID`로 바꿀 수 없습니다. 이런 조인 컬럼은 `synchronize`를 실행하기 전에 삭제하세요. 그러면 `synchronize`가 `UUID` 컬럼을 새로 생성합니다. 삭제한 컬럼의 값은 남지 않습니다. SQLite는 테이블을 다시 생성할 때까지 경고를 로그로 남깁니다.
 
 ### 고유 인덱스가 생기는 소유 측 `@OneToOne`
 
@@ -172,6 +193,22 @@ price!: number;
 ```typescript
 @OneToOne(() => Profile, { unique: false })
 ```
+
+### 새로 생성되는 인덱스
+
+3.x의 `synchronize`가 생성하지 않던 인덱스 두 가지도 생성합니다. 기존 테이블에도 생성합니다.
+
+- `SINGLE_TABLE` 계층의 자식이 선언한 인덱스. 루트의 테이블에 생성합니다. 중복된 값이 있으면 고유 인덱스를 생성할 수 없으므로 먼저 중복을 정리하세요. 정리하지 않으면 위의 `@OneToOne` 고유 인덱스처럼 에러를 로그로 남기거나 부팅을 멈춥니다.
+- PostgreSQL의 `@JsonIndex` 인덱스.
+
+### 3.x에서 적용되지 않던 변경
+
+3.x의 `synchronize`는 아래 변경을 적용하지 않았습니다. 부팅할 때마다 경고만 남기거나 변경을 감지하지 못했습니다. 4.0의 `synchronize: true`는 이 변경을 적용합니다. 그러므로 `"dry-run"`의 로그에서 먼저 확인하세요.
+
+- PostgreSQL에서 텍스트 컬럼을 다른 타입으로 바꾸는 변경. `VARCHAR`를 `INTEGER`로 바꾸는 경우가 그 예입니다.
+- MySQL과 MariaDB에서 기본 키와 이 키를 참조하는 조인 컬럼의 타입을 함께 바꾸는 변경. `INT`를 `BIGINT`로 바꾸는 경우가 그 예입니다.
+- `@ManyToMany` 조인 테이블의 컬럼 타입을 각 컬럼이 참조하는 기본 키의 타입에 맞추는 변경. SQLite에서는 바꾸지 않습니다.
+- 엔티티에서 제거했지만 인덱스가 사용하는 컬럼을 삭제하는 변경. 3.x에서 SQLite는 이런 컬럼을 남겨 두었습니다. MariaDB는 여러 컬럼의 고유 인덱스가 사용하는 컬럼을 남겨 두었습니다. 컬럼을 삭제하면 값도 사라집니다. 필요한 값은 먼저 옮기세요.
 
 ### 동기화되는 MySQL과 MariaDB의 `ENUM` 값 목록
 
@@ -218,20 +255,73 @@ WHERE animal.owner_id <> dog.owner_id;
 
 | 작성한 코드 | 3.x | 4.0 |
 | --- | --- | --- |
-| `@ManyToOne`이나 소유 측 `@OneToOne`에 새 인스턴스를 넣고 버퍼에 persist하지도 저장하지도 않은 채 `WriteBuffer.flush()` | 외래 키를 NULL로 저장 | `InvalidQueryError`와 롤백. 큐는 유지되므로 관련 인스턴스를 persist하고 다시 flush하면 됩니다 |
+| `@ManyToOne`이나 소유 측 `@OneToOne`에 새 인스턴스를 넣고 버퍼에 persist하지도 저장하지도 않은 채 `WriteBuffer.flush()`. `cascade: false`와 `manyToManySync: true`를 지정한 버퍼에서는 `@ManyToMany` 컬렉션에 넣은 새 인스턴스도 해당합니다 | 외래 키를 NULL로 저장하거나 연결을 저장하지 않음 | `InvalidQueryError`와 롤백. 큐는 유지되므로 관련 인스턴스를 persist하고 다시 flush하면 됩니다 |
 | `@OneToOne`에 대상의 기본 키가 아닌 컬럼을 가리키는 `@RelationColumn({ referencedColumn })` | 무시하고 기본 키를 사용 | `register()`에서 `ORM_SCHEMA_ERROR`. `referencedColumn`을 지정한 `@ManyToOne`과 조인 컬럼의 `@UniqueIndex`를 대신 씁니다 |
 | 대상에 없는 컬럼을 가리키는 `@ManyToOne`의 `references`나 `referencedColumn` | 그 이름을 제약 조건에 그대로 씀 | `register()`에서 `ORM_SCHEMA_ERROR`. 속성 이름은 컬럼 이름으로 바꿔 해석합니다 |
-| 복합 기본 키 엔티티를 가리키면서 `referencedColumn`이 없는 `@ManyToOne`이나 소유 측 `@OneToOne` | 첫 번째 키 컬럼을 가리키는 외래 키를 생성한 뒤 모든 쓰기가 `foreign key mismatch`로 실패 | `register()`에서 `ORM_SCHEMA_ERROR` |
+| 복합 기본 키 엔티티를 가리키면서 `referencedColumn`이 없는 `@ManyToOne`이나 소유 측 `@OneToOne` | 첫 번째 키 컬럼을 가리키는 외래 키를 생성한 뒤 모든 쓰기가 `foreign key mismatch`로 실패 | `register()`에서 `ORM_SCHEMA_ERROR`. `@RelationColumn([...])`에 키 컬럼마다 조인 컬럼을 하나씩 적습니다([복합 외래 키](./relations-composite-keys.md)) |
 | 같은 `joinTable.name`에 다른 컬럼을 선언한 `@ManyToMany` 두 개 | 두 번째 관계가 첫 번째 관계의 테이블을 사용 | `register()`에서 두 관계를 함께 알리는 `ORM_SCHEMA_ERROR` |
 | `SINGLE_TABLE` 루트의 서브클래스에 루트와 다른 테이블 이름을 준 `@Entity({ name })` | 모든 읽기와 쓰기가 "no such table"로 실패 | 선언 시점에 `ORM_SCHEMA_ERROR` |
 | `createQueryBuilder().where(5)`, `.where(new Date())`, `.where(undefined)`, `createUpdateBuilder().where()`에 넘긴 문자열 | 모든 행을 조회하거나 아무 행도 조회하지 않거나 아무것도 갱신하지 않음 | 메서드 이름을 알리는 `InvalidQueryError` |
 | `upsert()`, `insertIgnore()`, `batchUpsert()`, `createInsertBuilder().onConflict()`의 충돌 컬럼으로 지정한 존재하지 않는 이름 | 드라이버의 unknown column 에러. MySQL에서는 아무 반응 없음 | 가장 가까운 이름을 알리는 `InvalidQueryError`. 속성 키와 외래 키 섀도 속성은 컬럼 이름으로 바꿉니다 |
 | `*/`가 든 텍스트를 넘긴 `SelectQueryBuilder.hint()` | 주석이 끝나고 나머지가 SQL로 실행됨 | `InvalidQueryError` |
 | MySQL과 MariaDB에서 서버가 값을 바꾸거나 행을 버리는 `insertIgnore()`, `createInsertBuilder().doNothing()`, `attachRelation()`. NOT NULL 컬럼의 NULL, 너무 긴 값, 외래 키 위반이 이런 경우입니다 | 바뀐 값을 저장하거나 행을 버리고 `affected: 0`을 반환 | 외래 키 위반은 `ForeignKeyViolationError`. 그 밖에는 `ORM_INVALID_QUERY`이고 `cause`에 서버의 `errno`와 `sqlMessage`가 들어 있습니다. 중복 키는 예전처럼 건너뜁니다 |
-| `timezone: "local"`, MySQL과 MariaDB에서 `"Asia/Seoul"` 같은 타임존 이름을 준 `timezone` | 알 수 없는 옵션이라고 경고하고 무시 | `register()`에서 `INVALID_CONFIG`. 옵션을 지정하지 않거나 `"+09:00"` 같은 오프셋을 씁니다 |
+| `timezone: "local"`, MySQL과 MariaDB에서 `"Asia/Seoul"` 같은 타임존 이름을 준 `timezone` | 알 수 없는 옵션이라고 경고하고 무시 | `register()`에서 `ORM_INVALID_CONFIG`. 옵션을 지정하지 않거나 `"+09:00"` 같은 오프셋을 씁니다 |
 | SQLite에서 트랜잭션 안의 `REQUIRES_NEW` | 바깥 트랜잭션을 롤백하고 나머지 작업을 SQL 문 하나씩 커밋 | BEGIN 전에 `ORM_UNSUPPORTED_OPERATION`. 바깥 트랜잭션은 그대로입니다 |
+| `tenantStrategy: "tenant_column"`에서 관계나 `@Column({ name: "tenant_id" })` 속성이 다른 테넌트를 가리키는 쓰기 | 그 테넌트의 행으로 저장 | `ORM_TENANT_MISMATCH` |
+| 다른 EntityManager가 사용하는 엔티티를 이름이 달라지는 `namingStrategy`로 `register()` | 첫 번째 EntityManager가 조회하던 컬럼의 이름까지 바꿈 | `ORM_INVALID_CONFIG`. 첫 번째 EntityManager는 계속 동작합니다. 두 EntityManager에 같은 `namingStrategy`를 지정하세요 |
+| 트랜잭션 안의 `Promise.all`에서 다른 SQL 문이 실패한 뒤에 보낸 SQL 문 | 코드가 없는 에러. SQL 문이 따로 커밋되는 경우도 있음 | `ORM_NOT_CONNECTED`. SQL 문은 실행되지 않습니다([병렬 SQL 문](./transactions.md#statements-in-parallel)) |
+| `type: "sqlite"`에 지정한 `replication` | 허용 | `register()`에서 `ORM_INVALID_CONFIG` |
 
 ## 결과가 달라지는 경우
+
+### 트랜잭션 안에서 실행되는 마이그레이션
+
+PostgreSQL과 SQLite에서는 `up()`이나 `down()`의 SQL 문과 `__migrations`의 기록을 함께 커밋하거나 롤백합니다. 3.x는 SQL 문을 하나씩 커밋했습니다. 그래서 마이그레이션이 중간에 실패하면 앞에서 실행한 SQL 문의 결과가 남았습니다.
+
+트랜잭션 안에서 실행할 수 없는 SQL 문도 있습니다.
+
+- PostgreSQL은 `CREATE INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY`, `REINDEX ... CONCURRENTLY`, `VACUUM`을 거부합니다. `ALTER TYPE ... ADD VALUE`로 추가한 값을 같은 마이그레이션에서 쓰는 SQL 문도 거부합니다.
+- SQLite는 트랜잭션 안에서 `PRAGMA foreign_keys`를 무시합니다. 그래서 러너가 이 SQL 문을 거부합니다. `VACUUM`이나 `BEGIN`을 직접 실행하는 마이그레이션도 실패합니다.
+
+이런 SQL 문이 있는 마이그레이션은 이제 실패합니다. 실행하려면 `transaction = false`를 지정하세요.
+
+```typescript
+export class AddEmailIndex extends Migration {
+  readonly transaction = false;
+  // ...
+}
+```
+
+MySQL과 MariaDB는 예전처럼 트랜잭션 없이 마이그레이션을 실행합니다. 자세한 내용은 [마이그레이션과 트랜잭션](./migrations.md#마이그레이션과-트랜잭션)에 있습니다.
+
+업그레이드한 뒤 `migrate:run`, `migrate:rollback`, `migrate:status` 중 하나를 처음 실행하면 `__migrations`에 `checksum` 컬럼이 추가됩니다. 그래서 데이터베이스 사용자에게 이 테이블을 변경할 권한이 있어야 합니다. SQLite에서는 데이터베이스 파일과 같은 디렉터리에 잠금 파일을 생성합니다. `app.db`의 잠금 파일은 `app.db-stingerloom_migration_lock`입니다. 이 디렉터리에는 쓰기 권한이 있어야 합니다. 잠금 파일은 실행이 끝난 뒤에도 남으므로 버전 관리에서 제외하세요.
+
+### 비교 항목이 늘어난 `migrate:generate`
+
+이제 기존 테이블의 인덱스, 외래 키, 컬럼 기본값도 비교합니다. 그래서 업그레이드한 뒤 처음 생성한 파일에는 예전부터 있던 차이를 고치는 SQL 문이 들어갈 수 있습니다. 빠진 인덱스를 생성하는 SQL 문, 바뀐 `onDelete`를 적용하는 SQL 문, 엔티티에서 제거한 인덱스를 삭제하는 `DROP INDEX`, SQLite 테이블을 다시 생성하는 SQL 문이 그 예입니다. [첫 synchronize가 적용하는 스키마 변경](#첫-synchronize가-적용하는-스키마-변경)에 있는 컬럼 변경도 이 파일에 들어갑니다. 실행하기 전에 파일을 읽어 보세요. 비교하지 않는 항목은 [Schema Diff가 비교하지 않는 항목](./migrations.md#schema-diff가-비교하지-않는-항목)에 있습니다.
+
+### `@Transactional()` 아래의 데코레이터
+
+3.x의 `@Transactional()`은 아래에 쓴 데코레이터가 메서드에 저장한 메타데이터를 없앴습니다. 그래서 아래처럼 쓴 가드는 실행되지 않았습니다.
+
+```typescript
+@Transactional()
+@UseGuards(AdminGuard) // 3.x에서는 무시되고 4.0에서는 적용됩니다
+async remove(id: number) { /* ... */ }
+```
+
+`@UsePipes()`와 `@Cron()`처럼 메타데이터를 저장하는 다른 데코레이터도 같습니다. 이런 메서드를 하나씩 확인하세요. 가드가 요청을 거부하기 시작하거나 실행되지 않던 작업이 실행될 수 있습니다. `@Get()` 같은 라우트 데코레이터를 아래에 쓴 메서드도 확인하세요. 3.x에서 404로 응답하던 라우트가 이제 요청을 처리합니다.
+
+### 관계의 키와 이름이 같은 속성
+
+관계 `club`과 별개의 컬럼 속성 `clubId`가 함께 있는 엔티티라면 이 항목을 확인하세요. `club`의 조인 컬럼이 `club_ref`이면 3.x는 두 컬럼의 값을 섞었습니다.
+
+- `club_ref`를 `@Column`으로 선언하지 않은 경우: 조회할 때마다 `club`의 키가 `clubId`에 들어갔습니다. 그 행을 저장하면 `clubId` 컬럼의 값이 이 키로 바뀌었습니다.
+- `@Column({ name: "club_ref" }) clubRef`를 선언한 경우: 행을 저장하면 `clubId`의 값이 `club_ref`에 들어갔습니다.
+
+이제 두 컬럼은 서로 영향을 주지 않습니다. `@Column`으로 선언하지 않은 조인 컬럼의 키는 조회한 엔티티의 `club_ref` 속성에 들어갑니다. 관계에 `fkProperty`를 지정했으면 그 속성에 들어갑니다. 기존 행에서 두 컬럼의 값이 맞는지 확인하세요.
+
+조인 컬럼을 같은 이름의 속성으로 선언하면 외래 키 값은 그 속성에만 들어갑니다. 예를 들어 `@RelationColumn({ name: "club_id" }) club`과 `@Column() club_id`를 함께 선언했다면 `club_id`를 읽으세요. 3.x는 `club_id` 대신 `clubId`에 값을 넣었습니다.
 
 ### 엔티티에서 빠지는 로드하지 않은 단일 값 관계
 
@@ -257,7 +347,15 @@ em.pipe(User, { withDeleted: true });
 
 ### 페이지 조회의 기본 키 정렬
 
-`skip`이나 `take`, `limit` 튜플을 지정한 `find()`와 `findAndCount()`, 그리고 `findWithPage()`와 쿼리 빌더의 `paginate()`는 `orderBy` 뒤에 기본 키를 추가합니다. `orderBy`가 없으면 기본 키로 정렬합니다. 3.x에서는 정렬 값이 같은 행의 순서가 페이지마다 달라질 수 있었습니다. 그래서 어떤 행은 어느 페이지에도 나오지 않고 어떤 행은 두 페이지에 나왔습니다.
+아래 조회는 `orderBy` 뒤에 기본 키를 추가합니다. `orderBy`가 없으면 기본 키로 정렬합니다.
+
+- `skip`, `take`, `limit` 튜플을 지정한 `find()`와 `findAndCount()`
+- `findWithPage()`
+- 쿼리 빌더의 `paginate()`와 `paginatePartial()`
+- EntityManager, 리포지토리, 쿼리 빌더의 `stream()`과 `streamBatch()`
+- `em.pipe()`
+
+3.x에서는 정렬 값이 같은 행의 순서가 페이지나 배치마다 달라질 수 있었습니다. 그래서 어떤 행은 어디에도 나오지 않고 어떤 행은 두 번 나왔습니다.
 
 - 이런 조회의 SQL이 바뀝니다. SQL을 비교하는 테스트가 있으면 고치세요.
 - 정렬 값이 같은 행은 기본 키 순서로 반환합니다. 방향은 `orderBy`의 마지막 컬럼을 따릅니다. 다른 순서가 필요하면 `orderBy`에 지정하세요.
@@ -267,6 +365,15 @@ em.pipe(User, { withDeleted: true });
 
 ### 그 밖의 변경
 
+- `select()`에 집계 함수나 `.as()` 표현식을 넘기면 `getMany()`와 `getPartialMany()`가 반환하는 행의 타입에 별칭마다 속성이 생깁니다. 3.x에서는 `any`였습니다. `count()`의 타입은 `string | number`이고 `sum()`과 `avg()`는 `null`일 수도 있습니다. 그래서 `rows[0].total.toFixed()`는 컴파일되지 않습니다. 값을 먼저 변환하세요.
+- 3.x에서 `@ManyToMany`의 `cascade`는 아무 동작도 하지 않았습니다. 이제 `"insert"`, `"update"`, `true`를 지정하면 `save()`가 컬렉션의 행을 저장하고 연결합니다. 컬렉션을 저장하지 않으려면 이 옵션을 제거하세요. 그러면 컬렉션에 든 새 행은 저장하지 않고 `unknownWriteKeys` 정책에 따라 보고합니다. 자세한 내용은 [@ManyToMany의 cascade](./relations.md#manytomany의-cascade)에 있습니다.
+- 한 연결의 트랜잭션 안에서 다른 연결의 EntityManager를 쓰면 SQL 문은 그 EntityManager의 데이터베이스에서 실행됩니다. 그래서 바깥 트랜잭션을 롤백해도 이 SQL 문은 롤백되지 않습니다. 3.x에서는 열려 있는 트랜잭션의 연결에서 실행됐습니다. 자세한 내용은 [여러 연결에 걸친 트랜잭션](./transactions.md#transactions-on-more-than-one-connection)에 있습니다.
+- `retryOnDeadlock`은 트랜잭션을 여는 호출에서만 적용됩니다. 안쪽 호출에 지정했다면 트랜잭션을 여는 `em.transaction()`으로 옮기세요. `@Transactional()`은 이 옵션을 지원하지 않습니다. 그래서 바깥이 `@Transactional()` 메서드이면 `em.transaction()` 호출로 바꿔야 합니다.
+- 3.x에서는 `cascade`를 지정한 `lazy: true` 관계를 로드하지 않고 행을 저장하면 관련 테이블에 빈 행이 생겼습니다. 이제는 생기지 않습니다. 아무 행도 참조하지 않는 빈 행이 남아 있는지 확인하고 삭제하세요.
+- `save()`는 키의 `transformer`를 그 키를 담는 조인 컬럼에도 적용합니다. 관련 객체의 키를 직접 변환해서 넘기던 코드는 엔티티의 값을 그대로 넘기도록 고치세요.
+- `JOINED` 엔티티에서 `...AndSelect()` 조인을 쓰면 `getRawMany()`와 `getPartialMany()`는 엔티티의 컬럼 이름에 별칭을 붙입니다. 예를 들어 `id`가 아니라 `d_id`입니다. 다른 엔티티는 원래 이렇게 동작했습니다.
+- 서브클래스가 상속받은 컬럼을 다른 `name`으로 다시 선언하면 3.x는 두 컬럼에 모두 값을 썼습니다. 4.0은 한 컬럼에만 씁니다. 일반 부모 클래스를 상속한 엔티티는 서브클래스가 지정한 컬럼에 씁니다. `@Inheritance` 계층은 첫 선언의 컬럼에 씁니다. `synchronize: true`는 쓰지 않는 컬럼을 삭제합니다. 다른 모드에서는 그 컬럼을 직접 삭제하거나 NULL을 허용하도록 바꾸세요. 자세한 내용은 [상속받은 컬럼 다시 선언하기](./inheritance-mapping.md#상속받은-컬럼-다시-선언하기)에 있습니다.
+- 쓰기 버퍼는 `@ManyToMany`의 `mappedBy` 쪽에서 바꾼 내용도 저장합니다. 로드하지 않은 컬렉션에 할당한 배열도 저장합니다. 이때 배열의 행을 추가하기만 하고 기존 행은 제거하지 않습니다. `@OneToMany`에는 `cascade: ["insert"]`가 필요합니다. 자세한 내용은 [로드하지 않은 컬렉션에 할당](./write-buffer.md#로드하지-않은-컬렉션에-할당)에 있습니다.
 - `explain()`은 자체 SQL 문 대신 `find()`가 실행하는 SQL 문의 계획을 보여 줍니다. 조인과 상속도 반영합니다.
 - `batchUpsert()`에서 행마다 지정한 컬럼이 다르면 `upsert()`와 같은 방식으로 씁니다. 그래서 행에서 생략한 컬럼을 더 이상 NULL로 덮어쓰지 않습니다.
 - 여러 행을 삽입하는 INSERT에서 어떤 행만 생략한 컬럼에는 NULL 대신 컬럼의 기본값이 들어갑니다.
@@ -274,7 +381,7 @@ em.pipe(User, { withDeleted: true });
 - `@UniqueIndex`, `@Index`, 충돌 대상에 관계의 속성 이름을 쓰면 그 관계의 조인 컬럼으로 해석합니다.
 - `insertMany()`와 `upsert()`처럼 행 객체를 받는 쓰기 메서드가 외래 키를 정하는 기준이 `save()`와 같아졌습니다. 한 행에 관계와 외래 키 속성을 모두 지정하면 관계로 지정한 행의 키를 저장합니다. 3.x에서 이 메서드들은 외래 키 속성의 값을 저장했습니다. 자세한 내용은 [@RelationColumn 데코레이터](./relations.md#relationcolumn-데코레이터)에 있습니다.
 - MySQL과 MariaDB에서 다른 고유 키가 충돌을 판정할 수 있으면 `upsert()`, `batchUpsert()`, `insertIgnore()`가 엔티티마다 한 번 경고를 남깁니다.
-- `save()`와 일괄 쓰기 메서드, 캐스케이드, 쓰기 버퍼는 `@Inheritance` 서브클래스의 객체를 실제 클래스로 저장합니다. 루트 엔티티를 지정해도 같습니다. 다만 일괄 쓰기 메서드는 `JOINED` 서브클래스의 객체를 거부합니다. 자세한 내용은 [루트로 서브클래스 저장하기](./inheritance-mapping.md#루트로-서브클래스-저장하기)에 있습니다.
+- `save()`와 일괄 쓰기 메서드, 캐스케이드, 쓰기 버퍼는 `@Inheritance` 서브클래스의 객체를 실제 클래스로 저장합니다. 루트 엔티티를 지정해도 같습니다. 다만 일괄 쓰기 메서드는 `JOINED` 서브클래스의 객체를 거부합니다. 3.x가 루트 클래스로 저장한 행은 그대로 남습니다. 이런 행을 서브클래스의 객체로 다시 저장해도 서브클래스의 행으로 바뀌지 않습니다. 먼저 데이터베이스에서 행을 고치세요. 자세한 내용은 [루트로 서브클래스 저장하기](./inheritance-mapping.md#루트로-서브클래스-저장하기)에 있습니다.
 - 쓰기 버퍼는 `@ManyToOne`과 소유 측 `@OneToOne`의 외래 키 값을 저장합니다. flush할 때 엔티티의 생명주기 훅도 실행합니다. 그리고 `@ManyToMany` 컬렉션을 연결하기 전에 양쪽 행의 테넌트를 확인합니다.
 - 쓰기 버퍼에서 `batchUpdate`를 켜면 `saveMany()`로 저장합니다. 그래서 배치 UPDATE로 갱신하는 행에도 검증과 생명주기 훅이 실행되고 구독자가 호출됩니다. 그리고 `@Version`이 오래된 행이 있으면 flush가 실패합니다.
 - `saveMany()`는 저장된 행만 담은 배치를 배치 UPDATE로 갱신합니다. 이때 모든 `beforeUpdate` 훅은 UPDATE 전에 실행되고 모든 `afterUpdate` 훅은 UPDATE 뒤에 실행됩니다. 3.x에서는 행마다 `beforeUpdate`와 `afterUpdate`가 번갈아 실행됐습니다. 자세한 내용은 [기존 행 갱신](./entity-manager-writes.md#기존-행-갱신)에 있습니다.
