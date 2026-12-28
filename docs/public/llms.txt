@@ -2,10 +2,10 @@
 
 > Stingerloom is a TypeScript ORM for PostgreSQL, MySQL/MariaDB and SQLite on Node.js. Entities are defined with the decorator-free `defineEntity` builder, which infers the row type, or with decorators. It provides a typed query DSL without code generation, multi-tenancy scoped by AsyncLocalStorage, an opt-in Unit of Work, schema-diff migrations with a CLI, and a NestJS module.
 
-- Package: `@stingerloom/orm` on npm, MIT license, current major version 3.x
+- Package: `@stingerloom/orm` on npm, MIT license, current major version 4.x
 - Runtime: Node.js 22 or later; CommonJS and ES module builds with type declarations
-- Runtime dependencies: one (`sql-template-tag`). Database drivers and integrations are optional peer dependencies, installed only when used: `pg`, `mysql2`, `better-sqlite3`, `reflect-metadata`, `class-transformer`, `@nestjs/common` / `@nestjs/core`, `fast-glob`
-- CLI: `npx stingerloom migrate:run | migrate:rollback | migrate:status | migrate:generate | introspect`
+- Runtime dependencies: one (`sql-template-tag`). Database drivers and integrations are optional peer dependencies, installed only when used: `pg`, `mysql2`, `better-sqlite3` (or `node:sqlite`, which needs no package), `reflect-metadata`, `class-transformer`, `@nestjs/common` / `@nestjs/core`, `fast-glob`
+- CLI: `npx stingerloom migrate:run | migrate:rollback | migrate:status | migrate:generate | migrate:check | introspect`
 - Source: https://github.com/biud436/stingerloom-orm
 - Changelog: https://github.com/biud436/stingerloom-orm/blob/main/CHANGELOG.md
 
@@ -59,6 +59,7 @@ await em.propagateShutdown({ closeConnections: true });
 
 - [Getting Started](https://biud436.github.io/stingerloom-orm/getting-started): Install, define a first entity, and run create/read/update/delete in about five minutes
 - [Configuration](https://biud436.github.io/stingerloom-orm/configuration): Every `register()` option, from a minimal setup to production settings
+- [Upgrading to 4.0](https://biud436.github.io/stingerloom-orm/upgrade-4.0): What changed from 3.x and what to update
 - [Upgrading to 3.0](https://biud436.github.io/stingerloom-orm/upgrade-3.0): What changed from 2.x and what to update
 - [Upgrading to 2.0](https://biud436.github.io/stingerloom-orm/upgrade-2.0): What changed from 1.x and what to update
 
@@ -68,7 +69,11 @@ await em.propagateShutdown({ closeConnections: true });
 - [Entities & Columns (Decorators)](https://biud436.github.io/stingerloom-orm/entities): Class-based entities with `@Entity`, `@Column` and the other decorators
 - [Decorator-Free Reference](https://biud436.github.io/stingerloom-orm/decorator-free): The decorator-free equivalent of every decorator, with runnable examples
 - [Relations](https://biud436.github.io/stingerloom-orm/relations): ManyToOne, OneToMany, OneToOne and ManyToMany, eager and lazy loading, and cascades
+- [Composite Foreign Keys](https://biud436.github.io/stingerloom-orm/relations-composite-keys): Relations to an entity whose primary key has several columns
 - [Inheritance Mapping](https://biud436.github.io/stingerloom-orm/inheritance-mapping): Class hierarchies as single-table, joined (TPT) or table-per-class (TPC) tables
+- [Single Table (STI)](https://biud436.github.io/stingerloom-orm/inheritance-sti): One table for the whole hierarchy
+- [Joined / TPT](https://biud436.github.io/stingerloom-orm/inheritance-tpt): A table per class, joined by the key
+- [Table Per Class (TPC)](https://biud436.github.io/stingerloom-orm/inheritance-tpc): A complete table per concrete class
 
 ## Reading and writing
 
@@ -97,7 +102,7 @@ await em.propagateShutdown({ closeConnections: true });
 ## Schema and migrations
 
 - [Migrations](https://biud436.github.io/stingerloom-orm/migrations): Writing and running migrations, and generating them from a schema diff
-- [Migration CLI](https://biud436.github.io/stingerloom-orm/cli): The `stingerloom` command: `migrate:run`, `migrate:rollback`, `migrate:status`, `migrate:generate`, `introspect`
+- [Migration CLI](https://biud436.github.io/stingerloom-orm/cli): The `stingerloom` command: `migrate:run`, `migrate:rollback`, `migrate:status`, `migrate:generate`, `migrate:check`, `introspect`
 - [Seeding](https://biud436.github.io/stingerloom-orm/seeding): Filling a database with initial or test data
 - [Introspection](https://biud436.github.io/stingerloom-orm/introspection): Generating entity code from an existing database
 

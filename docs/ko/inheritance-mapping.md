@@ -648,6 +648,28 @@ await em.save(Store, { name: "Electronics Store", payments: [card] });
 - **다른 클래스의 키**: STI와 TPT에서 `CreditCardPayment`의 키를 `Payment`나 `BankTransferPayment`의 행이 이미 쓰고 있으면 `save()`가 에러를 던집니다.
 - **TPC 루트**: 루트 테이블에는 루트 클래스의 행만 있습니다. 그래서 루트를 참조하는 외래 키와 조인 테이블은 서브클래스의 행을 거부합니다. 자세한 내용은 [루트에서 관계 다루기](./inheritance-tpc.md#루트에서-관계-다루기)를 참고하세요.
 
+## 상속받은 컬럼 다시 선언하기
+
+상속받은 컬럼을 서브클래스에서 다시 선언하면 옵션을 바꿀 수 있습니다. 서브클래스의 선언이 상속받은 선언을 대신합니다. 그래서 테이블에는 컬럼이 하나만 생성됩니다.
+
+```typescript
+class BaseContent {
+  @PrimaryGeneratedColumn()
+  id!: number;
+
+  @Column({ type: "varchar", length: 100 })
+  title!: string;
+}
+
+@Entity()
+export class Article extends BaseContent {
+  @Column({ type: "varchar", length: 300 }) // Article.title은 VARCHAR(300)
+  title!: string;
+}
+```
+
+다만 `@Inheritance` 계층에서는 컬럼 이름이 첫 선언의 이름으로 유지됩니다. 다른 `name`을 지정하면 경고를 로그로 남깁니다. `SINGLE_TABLE`과 `JOINED`에서 이 컬럼은 루트의 테이블에 있습니다. 그래서 타입과 길이는 루트의 선언을 따릅니다.
+
 ## 쓰기 버퍼와 함께 사용하기
 
 쓰기 버퍼는 상속 엔티티를 별도 설정 없이 지원합니다. `find()`, `findOne()`, 변경 추적(dirty checking) 모두 상속 계층에서 정상적으로 동작합니다.

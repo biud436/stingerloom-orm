@@ -141,7 +141,7 @@ When you add a new `@Column()` to an entity or create a brand new entity class, 
 | `false` | **No sync** (default) -- schema is never modified | Production. You control the schema through migrations. |
 | `true` | **Full sync** -- creates tables, and adds, alters and drops columns to match entities | Development only. If you remove a column from an entity, the database column and all its data are dropped. |
 | `"safe"` | **Safe sync** -- creates new tables and adds new columns; never alters, drops, or renames | Staging. New things appear, old things are left alone. No data loss. |
-| `"dry-run"` | **Dry run** -- logs the DDL that would be executed, without running it | Pre-deployment review. You see exactly what SQL would change your schema. |
+| `"dry-run"` | **Dry run** -- logs the DDL that would be executed, without running it | Pre-deployment review. Column changes of existing tables are logged as SQL. A new table is one line without its columns, `Would CREATE TABLE <table>`. Indexes and foreign keys are not logged as SQL either: each table gets one line, `Would register FKs/indexes for <table>`, whether or not there is one to create. |
 
 ```typescript
 await em.register({
@@ -190,7 +190,7 @@ await em.register({
   synchronize: {
     mode: "safe",                  // base mode (true | "safe" | "dry-run")
     continueOnError: false,         // abort registerEntities() on first DDL failure
-    failOnDestructiveChange: true,  // throw before DROP COLUMN / narrowing ALTER
+    failOnDestructiveChange: true,  // throw before DROP COLUMN / RENAME COLUMN / narrowing ALTER
     logDDL: true,                   // log every emitted DDL statement
   },
 });
@@ -201,7 +201,7 @@ await em.register({
 | `mode` | required | Base mode — same as the bare-form values. |
 | `continueOnError` | `true` | When `false`, the first DDL failure throws `OrmError(SCHEMA_SYNC_FAILED)` instead of degrading to a warning. Use this when you'd rather see boot fail loudly than discover a half-migrated schema in the logs. Whatever its value, boot fails when the existing tables cannot be read to compare them with the entities, and on a column type that is neither built in nor registered with `ColumnTypeRegistry` — those are not failing statements. |
 | `failOnDestructiveChange` | `false` | When `true`, DROP COLUMN, narrowing ALTER (e.g. `varchar(255) → int`, `varchar(255) → varchar(64)`, a MySQL `ENUM` that loses a value) and RENAME COLUMN throw `OrmError(SCHEMA_SYNC_DESTRUCTIVE_CHANGE)` before executing — useful as a production tripwire. (Tables are never dropped by synchronize, so there is nothing to guard there.) |
-| `logDDL` | `false` | When `true`, every emitted DDL is logged at info level (CREATE TABLE, ALTER, RENAME, DROP, FULLTEXT INDEX, etc.). Under `"safe"` it also logs the statements the mode skipped, prefixed with `[skipped: safe mode]`. Pairs well with `"dry-run"` for full visibility. |
+| `logDDL` | `false` | When `true`, every emitted DDL is logged at info level (CREATE TABLE, ALTER, RENAME, DROP, FULLTEXT INDEX, etc.). Under `"safe"` it also logs the statements the mode skipped, prefixed with `[skipped: safe mode]`. |
 
 The bare forms (`true`, `"safe"`, `"dry-run"`, `false`) still work and normalize to the same defaults above — no migration is required.
 
@@ -840,12 +840,16 @@ Only the overridden method changes; all other identifiers continue to use the de
 ```typescript
 interface DatabaseClientOptions {
   type: "mysql" | "mariadb" | "postgres" | "sqlite";
-  host: string;
+  host: string;                  // SQLite needs only type, database and entities
   port: number;
   username: string;
   password: string;
   database: string;
-  entities: AnyEntity[];
+  ssl?: boolean | SslOptions;    // TLS (default: none)
+  serverPublicKey?: string | Buffer;   // MySQL 8 login without TLS: the server's RSA key (PEM)
+  allowPublicKeyRetrieval?: boolean;   // MySQL 8 login without TLS: lets mysql2 ask the server for that key
+  sqliteModule?: "better-sqlite3" | "node:sqlite"; // SQLite: the module that opens the file (default: "better-sqlite3")
+  entities: (AnyEntity | string)[];    // classes, or glob patterns (needs fast-glob)
   synchronize?: boolean | "safe" | "dry-run" | SynchronizeOptions;  // mode, or object { mode, continueOnError, failOnDestructiveChange, logDDL } (default: false)
   schema?: string;               // PostgreSQL schema (default: "public")
   charset?: string;              // MySQL charset
@@ -853,8 +857,10 @@ interface DatabaseClientOptions {
   timezone?: string;             // Session time zone: "Z", "+09:00", or an IANA name on PostgreSQL (see Dates and Timezones)
   queryTimeout?: number;         // Global query timeout (ms)
   unknownWriteKeys?: "warn" | "throw" | "ignore"; // unknown keys, and related rows no write persists, in save/insert/upsert payloads: log once, reject, or drop silently (default: "warn")
+  cache?: boolean | QueryCacheOptions; // query result cache defaults { ttl, maxEntries, store }; false turns it off
   pool?: PoolOptions;            // Connection pool settings
   retry?: RetryOptions;          // Connection retry settings
+  onConnectionError?: (error: OrmError) => void; // a pooled connection lost outside a statement (default: a logged warning)
   logging?: boolean | LoggingOptions;  // Query logging
   replication?: ReplicationConfig;     // Read Replica settings
   namingStrategy?: NamingStrategy;     // Custom FK/index naming strategy
@@ -863,6 +869,13 @@ interface DatabaseClientOptions {
   tenantColumnType?: "varchar" | "uuid" | "int" | "bigint"; // tenant_column strategy: column type (default: "varchar")
   tenantColumnLength?: number;         // tenant_column strategy: varchar length (default: 64)
   tenantOnMissingContext?: "throw" | "warn" | "allow"; // tenant_column strategy: read/update/delete policy when no tenant context is active (default: "warn")
+  tenantDatabaseResolver?: (tenantId: string) =>  // database strategy: connection name or options of a tenant
+    string | DatabaseClientOptions | Promise<string | DatabaseClientOptions>;
+  tenantDatabaseMap?: Record<string, string>;     // database strategy: tenant id to connection name, checked first
+  eagerProvisionTenants?: string[];    // database strategy: tenants to connect during register()
+  publicTenantBehavior?: "default" | "throw"; // database strategy: a query outside a tenant context (default: "default")
+  tenantConnectionTtlMs?: number;      // database strategy: close a pool idle for this long (default: 0, never)
+  versionOverride?: string;            // use this server version instead of detecting it
   plugins?: StingerloomPlugin[];       // Auto-install plugins on register()
 }
 ```
@@ -891,10 +904,13 @@ Subpath exports are also dual:
 | `@stingerloom/orm/sqlite` | SQLite dialect |
 | `@stingerloom/orm/metadata` | Layered metadata (multi-tenancy) |
 | `@stingerloom/orm/migration` | Migration system |
+| `@stingerloom/orm/seeding` | Seeders and `SeederRunner` |
+| `@stingerloom/orm/introspection` | Entity generation from an existing database |
 | `@stingerloom/orm/schema` | Decorator-free entity definitions |
 | `@stingerloom/orm/errors` | Error classes |
 | `@stingerloom/orm/plugin` | Plugin system |
 | `@stingerloom/orm/nestjs` | NestJS integration module |
+| `@stingerloom/orm/testing` | Test helpers |
 
 The `exports` field in `package.json` maps each subpath to the appropriate `import` (ESM) or `require` (CJS) entry point. No configuration needed on your side. Granular subpath imports reduce bundle size when used with tree-shaking bundlers.
 

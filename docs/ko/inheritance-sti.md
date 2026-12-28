@@ -103,6 +103,8 @@ await em.register({
 
 자식은 루트의 테이블을 함께 쓰므로 자기 테이블 이름을 따로 가질 수 없습니다. 자식에 루트 테이블과 다른 이름으로 `@Entity({ name: "..." })`을 붙이면 클래스를 선언하는 시점에 ORM이 `ORM_SCHEMA_ERROR`를 던집니다.
 
+자식이 선언한 인덱스(`@Index`, `@UniqueIndex`, `@FullTextIndex`)는 루트의 테이블에 생성됩니다. 다른 자식의 행에서는 인덱스를 건 컬럼이 NULL입니다. 고유 인덱스는 NULL을 중복으로 보지 않습니다.
+
 ## INSERT: 구분 값이 설정되는 방식
 
 구분 값은 직접 설정하지 않습니다. ORM이 `@DiscriminatorValue("credit_card")`에서 값을 읽어 모든 INSERT에 자동으로 주입합니다.
@@ -690,7 +692,7 @@ DELETE FROM "payment" WHERE "payment_type" = 'credit_card';
 | 다형성 쿼리가 간단합니다 | 자식 타입이 많으면 테이블이 넓어집니다 |
 | INSERT/UPDATE/DELETE가 SQL 문 하나로 끝납니다 | 자식 필드에 DB 수준 NOT NULL을 적용할 수 없습니다 |
 | `instanceof` 검사가 런타임에 동작합니다 | 자식 타입이 10개 이상이면 스키마가 복잡해집니다 |
-| 인덱스 하나가 계층 전체를 커버합니다 | 자식 전용 컬럼에는 모든 행을 대상으로 하는 UNIQUE 제약 조건을 걸 수 없습니다 |
+| 인덱스 하나가 계층 전체를 커버합니다 | 자식 전용 컬럼에 고유 인덱스를 걸어도 값이 필수가 되지는 않습니다. 다른 자식의 행에서는 이 컬럼이 NULL입니다 |
 
 ## STI를 사용해야 하는 경우
 

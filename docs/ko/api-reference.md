@@ -256,6 +256,7 @@ interface FindOption<T> {
   useMaster?: boolean;
   lock?: LockMode;
   cache?: boolean | number | { ttl?: number; tag?: string };  // opt-in 쿼리 결과 캐시
+  withoutTenantScope?: boolean;  // tenant_column 전략: 모든 테넌트의 행을 조회
 }
 
 enum LockMode {
@@ -360,6 +361,9 @@ class SelectQueryBuilder<T, TResult = T, TRaw = Record<string, unknown>> {
   addSelect(expr: Sql | string, alias: string): ...;  // { [alias]: unknown }
   addSelect(expr: Sql | string): this;
   addSelectSubquery(sub: SubqueryInput, alias: string): ...;  // { [alias]: unknown }
+  selectRaw(columns: string[]): this;         // SELECT 목록 교체
+  // Zod / Valibot / Effect 스키마로 행을 검증합니다. TResult는 스키마의 출력 타입입니다.
+  selectSchema<S extends { parse(data: unknown): unknown }>(schema: S): SelectQueryBuilder<T, Output, TRaw>;
   setDistinct(value?: boolean): this;
   withCount(relation: string, alias?: string,           // { [alias ?? `${relation}_count`]: number | string }
             fn?: (sub: SelectQueryBuilder<any>) => void): ...;
@@ -377,6 +381,9 @@ class SelectQueryBuilder<T, TResult = T, TRaw = Record<string, unknown>> {
   whereNotNull(column: keyof T & string): this;
   whereBetween(column: keyof T & string, min: any, max: any): this;
   whereLike(column: keyof T & string, pattern: string): this;
+  // 괄호로 묶은 조건 그룹을 AND나 OR로 잇습니다.
+  andWhereGroup(fn: (group: WhereGroupBuilder<T>) => void): this;
+  orWhereGroup(fn: (group: WhereGroupBuilder<T>) => void): this;
 
   // 관계 기반 EXISTS / NOT EXISTS 서브쿼리.
   whereHas(relation: string,
@@ -389,11 +396,24 @@ class SelectQueryBuilder<T, TResult = T, TRaw = Record<string, unknown>> {
                   sub: SelectQueryBuilder<any>): this;
   whereNotInSubquery(column: keyof T & string,
                      sub: SelectQueryBuilder<any>): this;
+  whereExistsSubquery(sub: SubqueryInput): this;
+  whereNotExistsSubquery(sub: SubqueryInput): this;
 
   // ── JOIN / GROUP / ORDER ───────────────────────────────
   leftJoin(table: string, alias: string, condition: Sql | string): this;
   innerJoin(table: string, alias: string, condition: Sql | string): this;
   rightJoin(table: string, alias: string, condition: Sql | string): this;
+  // 엔티티를 조인하고 그 컬럼을 SELECT에 넣습니다. ON 절은 타입 있는 빌더로 작성합니다.
+  leftJoinAndSelect<U>(entity: ClazzType<U>, alias: string,
+                       on: (join: JoinOnBuilder) => JoinOnBuilder): this;
+  innerJoinAndSelect<U>(entity: ClazzType<U>, alias: string,
+                        on: (join: JoinOnBuilder) => JoinOnBuilder): this;
+  // @ManyToOne / @OneToMany / @OneToOne을 속성 이름으로 조인합니다. ON 절은 메타데이터로 만듭니다.
+  leftJoinRelation(property: string, alias: string): this;
+  innerJoinRelation(property: string, alias: string): this;
+  leftJoinRelationAndSelect(property: string, alias: string): this;
+  innerJoinRelationAndSelect(property: string, alias: string): this;
+  loadRelation(property: string, alias?: string): this;  // leftJoinRelationAndSelect()의 줄임
   orderBy(spec: { [K in keyof T & string]?: "ASC" | "DESC" }): this;
   addOrderBy(column: string | ScalarExpression, direction: "ASC" | "DESC"): this;
   addOrderBy(expr: OrderExpression): this;
@@ -419,6 +439,8 @@ class SelectQueryBuilder<T, TResult = T, TRaw = Record<string, unknown>> {
   ignoreIndex(indexName: string): this;        // MySQL
   hint(hintText: string): this;                // PostgreSQL (pg_hint_plan)
   withDeleted(): this;
+  withoutTenantScope(): this;                  // tenant_column 전략
+  cache(option?: boolean | number | { ttl?: number; tag?: string }): this;  // 기본값: true
   appendSql(fragment: Sql): this;
 
   // ── 합성 (Composition) ─────────────────────────────────
@@ -430,6 +452,7 @@ class SelectQueryBuilder<T, TResult = T, TRaw = Record<string, unknown>> {
   pipe<R = this>(fn: (qb: this) => R): R;
   // 엔티티 클래스의 `static scopes`에 선언된 명명 스코프 적용.
   applyScope(name: string): this;
+  clone(): SelectQueryBuilder<T, TResult, TRaw>;  // 독립된 복사본
 
   // ── 검증 (Validation) ──────────────────────────────────
   validate(validator: RowValidator<TResult>): this;
@@ -479,6 +502,16 @@ class SelectQueryBuilder<T, TResult = T, TRaw = Record<string, unknown>> {
   // mysql2 BIGINT/DECIMAL, pg NUMERIC, 날짜 컬럼이 그 예입니다.
   getRawMany<T = TRaw>(options?: RawResultOptions<T>): Promise<T[]>;
   getRawOne<T = TRaw>(options?: RawResultOptions<T>): Promise<T | null>;
+
+  // ── 실행: 배치 단위 ────────────────────────────────────
+  // orderBy() 뒤에 기본 키로도 정렬합니다. 배치 크기의 기본값은 1000입니다.
+  stream(batchSize?: number): AsyncGenerator<TResult>;
+  streamBatch(batchSize?: number): AsyncGenerator<TResult[]>;
+
+  // ── 내부 설정 ──────────────────────────────────────────
+  // em.createQueryBuilder()가 아래 메서드를 호출합니다. 빌더를 직접 생성할 때만 호출하세요.
+  setPropertyToColumnMap(map: Map<string, string>): this;
+  setDialectExpression(expr: DialectExpression): this;
 }
 
 // RawResultOptions<T>: 키별 coercion 맵.
@@ -580,7 +613,14 @@ interface CursorPaginationOption<T> {
   cursor?: string;             // Base64 cursor
   orderBy?: keyof T & string;  // Sort column (default: PK)
   direction?: "ASC" | "DESC";  // Sort direction (default: "ASC")
-  where?: Partial<T>;          // WHERE conditions
+  where?: WhereClause<T>;      // WHERE 조건
+  withDeleted?: boolean;       // 소프트 삭제된 행 포함
+  relations?: RelationsOption<T>;  // FindOption과 같음. 페이지마다 관계당 배치 쿼리 하나
+  withCount?: WithCountOption<T>;
+  useMaster?: boolean;
+  timeout?: number;            // ms
+  withoutTenantScope?: boolean;
+  cache?: boolean | number | { ttl?: number; tag?: string };
 }
 
 interface CursorPaginationResult<T> {
@@ -629,6 +669,11 @@ interface ColumnOption {
   enumValues?: string[];   // PostgreSQL ENUM
   enumName?: string;       // PostgreSQL ENUM type name
   renamedFrom?: string;    // 예전 DB 컬럼 이름: 이름 변경을 drop + add로 보지 않게 합니다
+  transformer?: ColumnTransformer;  // { to, from }: 쓸 때와 읽을 때 값을 변환
+  generationStrategy?: "increment" | "uuid" | "uuid-v7";  // 기본 키 생성 방식
+  arrayElementType?: ColumnType;    // PostgreSQL "array" 컬럼의 요소 타입 (기본값: "text")
+  bigintMode?: "number" | "string" | "bigint";  // 조회한 "bigint" 값의 타입 (기본값: "number")
+  decimalMode?: "number" | "string";            // 조회한 "decimal" 값의 타입 (기본값: "number")
 }
 ```
 
@@ -645,7 +690,7 @@ type KnownColumnType =
 type ColumnType = KnownColumnType | (string & {});
 ```
 
-내장 `KnownColumnType` 값 20개는 자동 완성으로 제공됩니다.
+내장 `KnownColumnType` 값 21개는 자동 완성으로 제공됩니다.
 [`ColumnTypeRegistry`](#columntyperegistry)에 등록한 임의 문자열도 허용합니다.
 `"geometry"`, `"vector"`가 그 예입니다.
 다이얼렉트별 DDL은 등록된 정의로 해석합니다.
@@ -656,6 +701,7 @@ type ColumnType = KnownColumnType | (string & {});
 interface ManyToOneOption {
   joinColumn?: string;        // Deprecated on decorators — prefer @RelationColumn({ name }); still the contract for defineEntity/EntitySchema
   references?: string;        // Target reference column (defaults to PK)
+  fkProperty?: string;        // 키를 담는 속성의 이름 (QueryDSL용)
   eager?: boolean;
   lazy?: boolean;
   cascade?: CascadeOption;
@@ -673,12 +719,13 @@ interface OneToManyOption<T> {
 interface OneToOneOption<T> {
   joinColumn?: string;        // Deprecated on decorators — prefer @RelationColumn({ name }); still the contract for defineEntity/EntitySchema
   inverseSide?: Extract<keyof T, string> | (string & {});  // IntelliSense supported
+  fkProperty?: string;        // 키를 담는 속성의 이름 (QueryDSL용)
   eager?: boolean;
   cascade?: CascadeOption;
   onDelete?: ReferentialAction;  // 'CASCADE' | 'SET NULL' | 'SET DEFAULT' | 'RESTRICT' | 'NO ACTION'
   onUpdate?: ReferentialAction;  // default: 'NO ACTION'
   createForeignKeyConstraints?: boolean;  // false to skip FK constraint in DDL
-  unique?: boolean;           // false to skip the join column's unique index (default: true)
+  unique?: boolean;           // false면 조인 컬럼의 고유 인덱스를 생성하지 않음 (기본값: true)
 }
 
 interface ManyToManyOption<T> {
@@ -707,24 +754,43 @@ interface RelationColumnOption {
 ```typescript
 interface DatabaseClientOptions {
   type: "mysql" | "mariadb" | "postgres" | "sqlite";
-  host: string;
+  host: string;                 // SQLite는 type, database, entities만 필요
   port: number;
   username: string;
   password: string;
   database: string;
-  entities: AnyEntity[];
+  ssl?: boolean | SslOptions;
+  serverPublicKey?: string | Buffer;   // TLS 없는 MySQL 8 로그인: 서버의 RSA 공개 키 (PEM)
+  allowPublicKeyRetrieval?: boolean;   // TLS 없는 MySQL 8 로그인: mysql2가 서버에 공개 키를 요청하도록 허용
+  sqliteModule?: "better-sqlite3" | "node:sqlite";  // SQLite. 기본값: "better-sqlite3"
+  entities: (AnyEntity | string)[];    // 클래스 또는 glob 패턴
   synchronize?: boolean | "safe" | "dry-run" | SynchronizeOptions; // 객체 폼: { mode, continueOnError, failOnDestructiveChange, logDDL }
   schema?: string;
   charset?: string;
   datesStrings?: boolean;
   timezone?: string; // "Z", "+09:00", PostgreSQL은 IANA 타임존 이름도 가능
   queryTimeout?: number;
+  unknownWriteKeys?: "warn" | "throw" | "ignore";  // 기본값: "warn"
+  cache?: boolean | QueryCacheOptions; // 쿼리 결과 캐시의 기본값. false면 캐시를 끔
   pool?: PoolOptions;
   retry?: RetryOptions;
   onConnectionError?: (error: OrmError) => void; // SQL 문을 실행하지 않는 동안 끊긴 풀 연결 (PostgreSQL, MySQL/MariaDB)
   logging?: boolean | LoggingOptions;
   replication?: ReplicationConfig;
-  plugins?: StingerloomPlugin[];  // Auto-install plugins on register()
+  namingStrategy?: NamingStrategy;
+  tenantStrategy?: "search_path" | "schema_qualified" | "tenant_column" | "database"; // 기본값: "search_path"
+  tenantColumnName?: string;           // tenant_column. 기본값: "tenant_id"
+  tenantColumnType?: "varchar" | "uuid" | "int" | "bigint"; // tenant_column. 기본값: "varchar"
+  tenantColumnLength?: number;         // tenant_column. 기본값: 64
+  tenantOnMissingContext?: "throw" | "warn" | "allow"; // tenant_column. 기본값: "warn"
+  tenantDatabaseResolver?: (tenantId: string) =>       // database: 테넌트의 연결 이름이나 연결 옵션
+    string | DatabaseClientOptions | Promise<string | DatabaseClientOptions>;
+  tenantDatabaseMap?: Record<string, string>;          // database: 테넌트 ID별 연결 이름. tenantDatabaseResolver보다 먼저 확인
+  eagerProvisionTenants?: string[];    // database: register()에서 미리 연결할 테넌트
+  publicTenantBehavior?: "default" | "throw"; // database: 테넌트 컨텍스트 밖의 쿼리. 기본값: "default"
+  tenantConnectionTtlMs?: number;      // database: 이 시간 동안 쓰지 않은 풀을 닫음. 기본값: 0 (닫지 않음)
+  versionOverride?: string;            // 서버 버전을 감지하지 않고 이 값을 사용
+  plugins?: StingerloomPlugin[];  // register() 시 플러그인 자동 설치
 }
 
 interface PoolOptions {
@@ -732,12 +798,14 @@ interface PoolOptions {
   min?: number;              // Default: 0
   acquireTimeoutMs?: number; // Default: 30000
   idleTimeoutMs?: number;    // Default: 10000
+  validateOnBorrow?: boolean; // 연결을 쓰기 전에 ping으로 확인. 기본값: false
+  leakDetectionThresholdMs?: number; // 아직 효과가 없음. 이 값을 읽는 드라이버가 없음
 }
 
 interface RetryOptions {
   maxAttempts?: number; // Default: 3
   backoffMs?: number;   // Default: 1000
-  onRetry?: (failure: RetryAttemptFailure) => void; // Each failed attempt but the last
+  onRetry?: (failure: RetryAttemptFailure) => void; // 시도가 실패할 때마다 호출. 마지막 시도는 제외
 }
 
 interface RetryAttemptFailure {
@@ -751,6 +819,9 @@ interface LoggingOptions {
   queries?: boolean;
   slowQueryMs?: number;
   nPlusOne?: boolean;
+  enableQueryTracking?: boolean; // 기본값: nPlusOne이나 slowQueryMs를 설정하면 true
+  maxLogEntries?: number;        // 기본값: 1000. 넘치면 오래된 항목부터 제거
+  ttlMs?: number;                // 이 시간보다 오래된 항목을 제거
 }
 
 interface ReplicationConfig {
@@ -775,6 +846,7 @@ interface ReplicationNodeConfig {
   password: string;
   database: string;
   ssl?: boolean | SslOptions; // 기본값: 연결의 ssl
+  serverPublicKey?: string | Buffer; // MySQL: 이 노드의 공개 키. 기본값: 연결의 serverPublicKey
 }
 ```
 
@@ -790,6 +862,10 @@ interface EntitySubscriber<T = any> {
   afterUpdate?(event: UpdateEvent<T>): void | Promise<void>;
   beforeDelete?(event: DeleteEvent<T>): void | Promise<void>;
   afterDelete?(event: DeleteEvent<T>): void | Promise<void>;
+  beforeSoftDelete?(event: DeleteEvent<T>): void | Promise<void>;
+  afterSoftDelete?(event: DeleteEvent<T>): void | Promise<void>;
+  beforeRestore?(event: DeleteEvent<T>): void | Promise<void>;
+  afterRestore?(event: DeleteEvent<T>): void | Promise<void>;
   beforeTransactionStart?(): void | Promise<void>;
   afterTransactionStart?(): void | Promise<void>;
   beforeTransactionCommit?(): void | Promise<void>;
@@ -799,7 +875,11 @@ interface EntitySubscriber<T = any> {
 }
 
 interface InsertEvent<T> { entity: Partial<T>; manager: EntityManager; }
-interface UpdateEvent<T> { entity: Partial<T>; manager: EntityManager; }
+interface UpdateEvent<T> {
+  entity: Partial<T>;
+  databaseEntity: T | null; // UPDATE 전의 행. 이 행을 조회하지 않는 쓰기에서는 null
+  manager: EntityManager;
+}
 interface DeleteEvent<T> {
   entityClass: new (...args: any[]) => T;
   criteria: any;
@@ -814,7 +894,9 @@ interface DeleteEvent<T> {
 type EntityEventType =
   | "beforeInsert" | "afterInsert"
   | "beforeUpdate" | "afterUpdate"
-  | "beforeDelete" | "afterDelete";
+  | "beforeDelete" | "afterDelete"
+  | "beforeSoftDelete" | "afterSoftDelete"
+  | "beforeRestore" | "afterRestore";
 ```
 
 ### StingerloomPlugin\<TApi\>
@@ -829,6 +911,8 @@ interface StingerloomPlugin<TApi = {}> {
   shutdown?(): Promise<void> | void;
   beforeQuery?(query: QueryInfo): QueryInfo | void;
   afterQuery?(query: QueryInfo, result: any, durationMs: number): void;
+  beforeTransaction?(isolationLevel?: string): void;
+  afterTransaction?(committed: boolean): void;
 }
 
 interface QueryInfo {
@@ -889,6 +973,16 @@ interface SchemaDiffResult {
   addTableEntityMap?: Record<string, ClazzType<any>>;
   enumChanges?: EnumChange[];              // 만들거나 바꿀 PostgreSQL ENUM 타입
   addComputedColumns?: ComputedColumnChange[];
+  linkedColumns?: LinkedColumnChanges[];   // MySQL / MariaDB: 외래 키로 이어진 컬럼의 변경
+  // 아래 항목은 diff()에 해당 옵션(SchemaDiffOptions)을 넘겨야 채워집니다.
+  addJoinTables?: JoinTableChange[];       // detectJoinTables
+  addIndexes?: IndexChange[];              // detectIndexes
+  dropIndexes?: IndexDropChange[];         // detectIndexes
+  addForeignKeys?: ForeignKeyChange[];     // detectForeignKeys
+  alterForeignKeys?: ForeignKeyActionChange[]; // detectForeignKeys: 달라진 onDelete / onUpdate
+  alterDefaults?: ColumnDefaultChange[];   // detectDefaults
+  rebuildTables?: TableRebuild[];          // detectTableRebuilds: 다시 생성할 SQLite 테이블
+  rebuildViews?: SchemaObjectDefinition[]; // detectTableRebuilds: 삭제하고 다시 생성할 뷰
 }
 
 interface ColumnChange {
@@ -913,7 +1007,7 @@ interface RenamedColumn {
 }
 ```
 
-`SchemaDiff#diff(entities, queryRunner, dialect)`가 이 값을 반환합니다. 프로그래밍 방식 흐름은 [마이그레이션](./migrations.md#프로그래밍-방식-api)에 있습니다.
+`SchemaDiff#diff(entities, queryRunner, dialect, schema?, options?)`가 이 값을 반환합니다. 프로그래밍 방식 흐름과 옵션은 [마이그레이션](./migrations.md#프로그래밍-방식-api)에 있습니다.
 
 ### MigrationHooks
 
@@ -954,15 +1048,29 @@ class MigrationCli {
   connect(): Promise<void>;
   close(): Promise<void>;
   execute(command: MigrationCommand): Promise<any>;
+  setGenerateOptions(options: { outputDir?: string; name?: string }): this;
+  migrateRun(): Promise<MigrationResult[]>;
+  migrateRollback(): Promise<MigrationResult[]>;
+  migrateStatus(): Promise<{ executed: string[]; pending: string[] }>;
+  migrateGenerate(): Promise<{ filePath: string; sql: { up: string[]; down: string[] } }>;
+  migrateCheck(): Promise<{
+    ok: boolean;
+    applied: MigrationResult[];
+    differences: string[];
+    reverted: MigrationResult[];
+    remainingTables: string[];
+  }>;
   on(event: "error", listener: (event: MigrationErrorEvent) => void | Promise<void>): this;
   once(event: "error", listener: (event: MigrationErrorEvent) => void | Promise<void>): this;
   off(event: "error", listener: (event: MigrationErrorEvent) => void | Promise<void>): this;
 }
 
-type MigrationCommand = "migrate:run" | "migrate:rollback" | "migrate:status" | "migrate:generate";
+type MigrationCommand =
+  | "migrate:run" | "migrate:rollback" | "migrate:status"
+  | "migrate:generate" | "migrate:check";
 ```
 
-CLI 실행 명령은 `npx stingerloom migrate:run|rollback|status|generate`입니다.
+CLI 실행 명령은 `npx stingerloom migrate:run|rollback|status|generate|check`입니다.
 
 관련 클래스는 `MigrationRunner`, `MigrationCli`, `SchemaDiff`, `SchemaDiffMigrationGenerator`입니다.
 
@@ -1010,6 +1118,7 @@ class DriverRegistry {
   static has(dbType: string): boolean;
   static get(dbType: string): DriverFactory | undefined;
   static getRegisteredTypes(): string[];
+  static clear(): void;
 }
 
 interface DriverFactory {
@@ -1026,9 +1135,11 @@ class ColumnTypeRegistry {
   register(name: string, definition: CustomColumnTypeDefinition): void;
   unregister(name: string): void;
   has(name: string): boolean;
+  get(name: string): CustomColumnTypeDefinition | undefined;
   resolve(name: string, dialect: DialectName): string | undefined;
   getTransformer(name: string): ColumnTransformer | undefined;
   getRegisteredNames(): string[];
+  clear(): void;
 }
 
 interface CustomColumnTypeDefinition {
@@ -1248,7 +1359,7 @@ try {
 | `UniqueConstraintViolationError` | `ORM_UNIQUE_VIOLATION` | SQL 문이 중복된 기본 키나 고유 값을 저장하려 할 때. 드라이버 에러가 `cause`이고 `constraint`, `table`, `columns`도 있음 |
 | `ForeignKeyViolationError` | `ORM_FK_VIOLATION` | 행이 없는 부모를 가리키거나 참조 중인 부모를 삭제하거나 그 키를 바꿀 때. 드라이버 에러가 `cause`이고 `constraint`, `table`도 있음 |
 | `QueryTimeoutError` | `ORM_QUERY_TIMEOUT` | PostgreSQL이나 MySQL/MariaDB가 `timeout` / `queryTimeout`을 넘긴 읽기를 취소했을 때. 드라이버 에러가 `cause` |
-| `DatabaseNotConnectedError` | `ORM_NOT_CONNECTED` | 그 연결 이름으로 등록된 것이 없을 때 (예: `register()` 전의 쿼리) |
+| `DatabaseNotConnectedError` | `ORM_NOT_CONNECTED` | 그 연결 이름으로 등록된 것이 없을 때 (예: `register()` 전의 쿼리). 트랜잭션이 끝난 뒤에 그 트랜잭션에서 보낸 SQL 문도 해당합니다 ([병렬 SQL 문](./transactions.md#statements-in-parallel)) |
 | `DatabaseConnectionFailedError` | `ORM_CONNECTION_FAILED` | 쿼리가 연결을 얻지 못했을 때 (서버 다운, 풀 고갈). 드라이버 에러가 `cause`이고 `status: 500`도 있음 |
 | `NotSupportedDatabaseTypeError` | `ORM_UNSUPPORTED_DATABASE` | `type`이 ORM에 드라이버가 없는 데이터베이스일 때. `status: 500`도 있음 |
 | `TransactionError` | `ORM_TRANSACTION_FAILED` | deprecated. ORM 어디에서도 던지지 않으므로 `instanceof TransactionError`는 맞는 경우가 없습니다. 롤백(rollback) 실패는 `ORM_TRANSACTION_ROLLBACK_FAILED` 코드의 `OrmError`입니다. 연결이 끊겨 롤백하지 못했으면 `ORM_CONNECTION_LOST`입니다 |
@@ -1435,6 +1546,9 @@ interface ColumnSchemaDef {
   transform?: (raw: unknown) => any;          // @deprecated: transformer를 사용
   transformer?: ColumnTransformer;            // @Column({ transformer }): 양방향
   generationStrategy?: "increment" | "uuid" | "uuid-v7";  // @PrimaryGeneratedColumn(strategy)
+  arrayElementType?: ColumnType;              // PostgreSQL "array" 컬럼의 요소 타입
+  bigintMode?: "number" | "string" | "bigint"; // 조회한 "bigint" 값의 타입
+  decimalMode?: "number" | "string";          // 조회한 "decimal" 값의 타입
   jsonIndex?: JsonIndexOptions;               // 이 컬럼의 @JsonIndex()
   tenant?: boolean;                           // @TenantColumn(): 테넌트 구분 컬럼 표시
 
@@ -1460,10 +1574,10 @@ interface ValidationDef {
 
 ```typescript
 type RelationSchemaDef =
-  | { kind: "manyToOne"; target: () => ClazzType; joinColumn?: string; references?: string; eager?: boolean; cascade?: CascadeOption; lazy?: boolean; relationColumn?: RelationColumnOption | RelationColumnOption[] }
+  | { kind: "manyToOne"; target: () => ClazzType; joinColumn?: string; references?: string; eager?: boolean; cascade?: CascadeOption; lazy?: boolean; onDelete?: ReferentialAction; onUpdate?: ReferentialAction; createForeignKeyConstraints?: boolean; relationColumn?: RelationColumnOption | RelationColumnOption[] }
   | { kind: "oneToMany"; target: () => ClazzType; mappedBy: string; cascade?: CascadeOption }
-  | { kind: "oneToOne"; target: () => ClazzType; joinColumn?: string; inverseSide?: string; eager?: boolean; cascade?: CascadeOption; relationColumn?: RelationColumnOption | RelationColumnOption[] }
-  | { kind: "manyToMany"; target: () => ClazzType; joinTable?: JoinTableOption; mappedBy?: string };
+  | { kind: "oneToOne"; target: () => ClazzType; joinColumn?: string; inverseSide?: string; eager?: boolean; cascade?: CascadeOption; onDelete?: ReferentialAction; onUpdate?: ReferentialAction; createForeignKeyConstraints?: boolean; unique?: boolean; relationColumn?: RelationColumnOption | RelationColumnOption[] }
+  | { kind: "manyToMany"; target: () => ClazzType; joinTable?: JoinTableOption; mappedBy?: string; cascade?: CascadeOption };
 ```
 
 > `relationColumn`은 명시적인 외래 키 컬럼 메타데이터를 담습니다(`name`, `type`, `nullable`, `referencedColumn`). `@RelationColumn()`에 대응합니다. 자세한 내용은 [데코레이터 없이 사용하기](./decorator-free.md#외래-키-컬럼-relationcolumn)에 있습니다.

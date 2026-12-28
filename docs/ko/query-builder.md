@@ -109,7 +109,7 @@ const users = await em
 
 ### WHERE: 행 거르기
 
-`where()`는 조건의 복잡도에 따라 네 가지 형태를 받습니다.
+`where()`는 조건의 복잡도에 따라 네 가지 형태를 받습니다. `undefined`처럼 조건이 아닌 값을 넘기면 `InvalidQueryError`를 던집니다. 조건이 있을 때만 적용하려면 [`when()`](./query-builder-patterns.md)을 쓰세요.
 
 **Equals**: 가장 단순한 형태입니다. 컬럼과 값만 넘기면 됩니다.
 

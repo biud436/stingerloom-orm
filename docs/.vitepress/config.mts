@@ -362,6 +362,14 @@ export default defineConfig({
           { text: "Tutorials", link: "/tutorial-iot" },
           { text: "API Reference", link: "/api-reference" },
           {
+            text: "4.0",
+            items: [
+              { text: "Upgrading to 4.0", link: "/upgrade-4.0" },
+              { text: "Changelog", link: "https://github.com/biud436/stingerloom-orm/blob/main/CHANGELOG.md" },
+              { text: "3.x docs", link: "https://github.com/biud436/stingerloom-orm/tree/v3.0.0/docs" },
+            ],
+          },
+          {
             text: "GitHub",
             link: "https://github.com/biud436/stingerloom-orm",
           },
@@ -392,6 +400,14 @@ export default defineConfig({
           },
           { text: "튜토리얼", link: "/ko/tutorial-iot" },
           { text: "API 레퍼런스", link: "/ko/api-reference" },
+          {
+            text: "4.0",
+            items: [
+              { text: "4.0 업그레이드", link: "/ko/upgrade-4.0" },
+              { text: "변경 이력", link: "https://github.com/biud436/stingerloom-orm/blob/main/CHANGELOG.md" },
+              { text: "3.x 문서", link: "https://github.com/biud436/stingerloom-orm/tree/v3.0.0/docs/ko" },
+            ],
+          },
           {
             text: "GitHub",
             link: "https://github.com/biud436/stingerloom-orm",

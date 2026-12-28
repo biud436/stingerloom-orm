@@ -147,6 +147,10 @@ INSERT INTO "__seeds" ("name") VALUES ('RoleSeeder');
 
 The next time you call `runAll()`, the runner checks this table and skips `RoleSeeder` because it has already been executed. Only `DefaultUserSeeder` (if pending) would run.
 
+### Seeding from Several Processes
+
+`runAll()` takes a lock while tracking is on, so two processes do not run the same seeders. The second one waits up to 10 seconds for the lock, and throws `AdvisoryLockError` if it does not get it. SQLite keeps the lock in a file beside the database, so the directory must be writable ([details](./migrations.md#concurrent-safety-with-advisory-locks)). With `trackExecution: false` there is no lock.
+
 ### Checking Status
 
 You can inspect which seeders have been executed and which are still pending:

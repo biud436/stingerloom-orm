@@ -109,7 +109,7 @@ The `"u"` in `createQueryBuilder(User, "u")` is a **table alias**. It's the shor
 
 ### WHERE — Filtering Rows
 
-The `where()` method supports four styles, depending on the complexity of your condition.
+The `where()` method supports four styles, depending on the complexity of your condition. A value that is not a condition, such as `undefined`, throws `InvalidQueryError`; use [`when()`](./query-builder-patterns.md) for a condition that is optional.
 
 **Equals** — the simplest form. Pass a column name and a value.
 

@@ -1637,7 +1637,7 @@ export class Invoice {
 A JS number holds about 15 significant digits, so `"number"` mode reads `DECIMAL(10, 2)` values without loss. A wider column (`DECIMAL(19, 4)` holds 19 digits) needs `decimalMode: "string"` for values past that. Writes accept a number or a digit string in either mode. SQLite has no exact decimal storage: a `decimal` column has NUMERIC affinity there, so values sort and compare as numbers but are stored as integers or 8-byte floats, and the scale is not enforced. In `"string"` mode the value read from SQLite is padded with zeros to the column's scale (`19.9` reads as `"19.90"`), as PostgreSQL and MySQL return it.
 
 ::: warning DDL drift when upgrading
-Before this release `double` created `DECIMAL(10, 2)` on MySQL and `NUMERIC(10, 2)` on PostgreSQL. An existing column declared `double` now diffs against `DOUBLE` / `DOUBLE PRECISION`, and `synchronize: true` converts it. The conversion is reported as a narrowing change, so `failOnDestructiveChange: true` refuses it. To keep the exact column, declare it `decimal` with the precision and scale it has (`@Column({ type: "decimal", precision: 10, scale: 2 })`), and the schema stays as it is. A `double` that declared `precision` / `scale` was always a `DECIMAL`; it now fails at `register()` until it is declared `decimal`. SQLite is unaffected: `double` was and stays `REAL`.
+Before 4.0, `double` created `DECIMAL(10, 2)` on MySQL and `NUMERIC(10, 2)` on PostgreSQL. An existing column declared `double` now diffs against `DOUBLE` / `DOUBLE PRECISION`, and `synchronize: true` converts it. The conversion is reported as a narrowing change, so `failOnDestructiveChange: true` refuses it. To keep the exact column, declare it `decimal` with the precision and scale it has (`@Column({ type: "decimal", precision: 10, scale: 2 })`), and the schema stays as it is. A `double` that declared `precision` / `scale` was always a `DECIMAL`; it now fails at `register()` until it is declared `decimal`. SQLite is unaffected: `double` was and stays `REAL`.
 :::
 
 ### bigint Columns and `bigintMode`
@@ -1811,7 +1811,7 @@ All four relation kinds are supported:
 |--------|---------------------|-----------------|
 | `"manyToOne"` | `@ManyToOne()` | `target`, optionally `joinColumn`, `eager`, `lazy`, `cascade` |
 | `"oneToMany"` | `@OneToMany()` | `target`, `mappedBy` |
-| `"oneToOne"` | `@OneToOne()` | `target`, optionally `joinColumn`, `inverseSide`, `eager`, `cascade` |
+| `"oneToOne"` | `@OneToOne()` | `target`, optionally `joinColumn`, `inverseSide`, `eager`, `cascade`, `unique` (`false` leaves out the unique index on the join column) |
 | `"manyToMany"` | `@ManyToMany()` | `target`, optionally `joinTable` (owning) or `mappedBy` (inverse) |
 
 ### Unique Indexes

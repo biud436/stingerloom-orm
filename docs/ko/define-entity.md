@@ -513,7 +513,7 @@ CREATE INDEX "idx_users_profile_tags_gin"
   ON "users" USING gin ((profile -> 'tags') jsonb_path_ops);
 ```
 
-`path`는 점과 대괄호로 표기합니다. `"contact.email"`, `"tags[0]"`이 그 예입니다. 생략하면 컬럼 전체에 인덱스를 겁니다. `using: "btree"`는 동등 비교나 범위 비교에 쓰는 스칼라 값 하나에 적합합니다. MySQL과 SQLite는 DDL을 내보내지 않고 경고를 로그로 남깁니다. 전체 옵션은 [JSON 경로 인덱스](./entities.md#json-경로-인덱스-jsonindex)를 참고하세요. 이 인덱스를 쓰는 연산자는 [JSON 컬럼 탐색](./query-builder-json.md)에 있습니다.
+`path`는 점과 대괄호로 표기합니다. `"contact.email"`, `"tags[0]"`이 그 예입니다. 생략하면 컬럼 전체에 인덱스를 겁니다. `using: "btree"`는 동등 비교나 범위 비교에 쓰는 스칼라 값 하나에 적합합니다. MySQL과 SQLite에는 인덱스를 생성하지 않습니다. MySQL / MariaDB에서는 `synchronize`가 경고를 로그로 남깁니다. 전체 옵션은 [JSON 경로 인덱스](./entities.md#json-경로-인덱스-jsonindex)를 참고하세요. 이 인덱스를 쓰는 연산자는 [JSON 컬럼 탐색](./query-builder-json.md)에 있습니다.
 
 ## 낙관적 잠금
 
@@ -782,8 +782,8 @@ export interface Post extends InferEntity<typeof Post> {}     // author?: Author
 export type Tag = InferEntity<typeof Tag>;
 ```
 
-::: warning 외래 키 컬럼은 실제 컬럼으로 선언합니다
-`manyToOne`과 소유 측 `oneToOne`의 외래 키 컬럼은 실제 컬럼으로 선언해야 합니다. 그래야 스키마 동기화 때 생성됩니다. `authorId: t.int().name("author_id")`가 그 예입니다. 데코레이터 API에서 `@ManyToOne`에 외래 키용 `@Column`이나 `@RelationColumn`을 짝짓는 것과 같습니다. 그러면 관계의 `joinColumn`이 그 컬럼을 가리킵니다. 관계 옵션에 `relationColumn: { … }`을 넘겨 외래 키 메타데이터를 인라인으로 선언해도 됩니다.
+::: tip 조인 컬럼을 직접 선언하는 경우
+`joinColumn`만 지정하면 참조하는 키와 같은 타입의 nullable 조인 컬럼이 생성됩니다. 키를 속성으로 읽거나 NOT NULL로 만들거나 타입을 직접 정하려면 컬럼을 선언하세요. `authorId: t.int().name("author_id")`가 그 예입니다. 데코레이터 API에서 `@ManyToOne`에 외래 키용 `@Column`이나 `@RelationColumn`을 짝짓는 것과 같습니다. 그러면 관계의 `joinColumn`이 그 컬럼을 가리킵니다. 관계 옵션에 `relationColumn: { … }`을 넘겨 외래 키 메타데이터를 인라인으로 선언해도 됩니다.
 :::
 
 ### 상호 참조
@@ -1116,13 +1116,13 @@ export const Comment = defineEntity("comments", {
 
 **관계 필드가 항상 `undefined`입니다.** 관계는 선택적이며 기본적으로 로드되지 않습니다. 쿼리에서 `relations: ["author"]`로 요청하세요. 요청하지 않으면 필드를 로드하지 않습니다.
 
-**외래 키 컬럼이 테이블에 없습니다.** `manyToOne`과 소유 측 `oneToOne`은 외래 키 컬럼을 스스로 만들지 않습니다. 외래 키를 실제 컬럼으로 선언하고 `joinColumn`이 그 컬럼을 가리키게 하세요. `authorId: t.int().name("author_id")`가 그 예입니다. 관계 옵션에 `relationColumn`을 넘겨도 됩니다.
+**엔티티에 외래 키 속성이 없습니다.** `manyToOne`과 소유 측 `oneToOne`의 조인 컬럼은 테이블에 생성됩니다. 하지만 행 타입에는 이 컬럼의 속성이 없습니다. 외래 키를 실제 컬럼으로 선언하고 `joinColumn`이 그 컬럼을 가리키게 하세요. `authorId: t.int().name("author_id")`가 그 예입니다. 관계 옵션에 `relationColumn`을 넘겨도 됩니다.
 
 **생명주기 훅이 실행되지 않습니다.** 훅은 인스턴스에서 실행됩니다. 평범한 객체 리터럴이 아니라 `new MyEntity({ … })`를 저장하세요. 자세한 내용은 [생명주기 훅](#생명주기-훅)을 참고하세요.
 
 **계산 컬럼이 생성된 테이블에 없습니다.** ORM 버전을 확인하세요. 현재 버전에서는 런타임 `synchronize`가 생성 컬럼을 만듭니다. 2.0 이하에서는 마이그레이션 CLI(`migrate:generate`)에서만 DDL을 만들었습니다. 그리고 PostgreSQL은 생성 컬럼을 STORED로만 만듭니다. 구버전 SQLite는 기존 테이블에 `ALTER TABLE ADD COLUMN ... STORED`를 실행하면 거부합니다. 이 에러는 `continueOnError` 처리 방식에 따라 보고됩니다.
 
-**정말 데코레이터 없이 동작하나요?** 모든 엔티티를 `defineEntity`나 `EntitySchema`로 정의하고 dry-run 동기화를 실행하세요. dry-run은 데이터베이스를 건드리지 않고 실행할 DDL만 로그로 남깁니다. 그래서 컴파일러가 내보낸 메타데이터 없이 모든 컬럼, 인덱스, 관계를 해석했는지 확인할 수 있습니다.
+**정말 데코레이터 없이 동작하나요?** 모든 엔티티를 `defineEntity`나 `EntitySchema`로 정의하고 dry-run 동기화를 실행하세요. dry-run은 데이터베이스를 변경하지 않습니다. 하지만 `register()`는 이때도 모든 관계를 검사하고 해석하지 못한 관계가 있으면 에러를 던집니다. 그래서 컴파일러가 내보낸 메타데이터 없이 관계를 해석했는지 확인할 수 있습니다.
 
 ```typescript
 await em.register({ entities: [User, Post, /* … */], synchronize: "dry-run" });

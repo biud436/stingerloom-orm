@@ -2073,7 +2073,7 @@ describe("Multi-Tenant Isolation", () => {
   });
 
   afterAll(async () => {
-    await em.propagateShutdown();
+    await em.propagateShutdown({ closeConnections: true });
   });
 
   it("tenant A cannot see tenant B data", async () => {
@@ -2143,7 +2143,7 @@ ORM은 TypeScript 객체와 PostgreSQL 사이의 모든 일을 처리합니다. 
 | 테넌트 스키마 마이그레이션 전략 | 필수 | 배포 시 `TenantMigrationRunner.syncTenantSchemas()` 실행 |
 | JWT 공개 키 로테이션 | 중요 | jwks-rsa가 키를 캐시합니다. `cache: true, rateLimit: true` 설정 |
 | 데이터베이스 백업 스케줄 | 필수 | 테넌트별 백업을 위해 `--schema` 플래그와 함께 pg_dump |
-| 그레이스풀 셧다운 | 필수 | NestJS `onModuleDestroy()`에서 `em.propagateShutdown()` 호출 |
+| 그레이스풀 셧다운 | 필수 | NestJS `onModuleDestroy()`에서 `em.propagateShutdown({ closeConnections: true })` 호출 |
 
 ### 그레이스풀 셧다운
 
@@ -2157,13 +2157,13 @@ export class AppModule implements OnModuleDestroy {
   constructor(@Inject(EntityManager) private readonly em: EntityManager) {}
 
   async onModuleDestroy() {
-    await this.em.propagateShutdown();
+    await this.em.propagateShutdown({ closeConnections: true });
     console.log("ORM connections closed gracefully.");
   }
 }
 ```
 
-`propagateShutdown()`은 모든 데이터베이스 연결을 닫습니다. 그리고 이벤트 리스너와 구독자를 정리하고 query tracker 리소스를 해제합니다. 이 호출이 없으면 PostgreSQL 연결이 남아서 프로세스가 종료되지 않고 멈추기도 합니다. Docker나 Kubernetes 같은 컨테이너 환경에서는 남은 연결 때문에 컨테이너가 정상적으로 종료되지 않습니다. 그러면 강제 종료로 이어지고 진행 중인 트랜잭션의 데이터를 잃을 위험이 있습니다.
+`propagateShutdown({ closeConnections: true })`는 데이터베이스 연결을 닫습니다. 그리고 이벤트 리스너와 구독자를 정리하고 query tracker 리소스를 해제합니다. 이 호출이 없으면 PostgreSQL 연결이 남아서 프로세스가 종료되지 않고 멈추기도 합니다. Docker나 Kubernetes 같은 컨테이너 환경에서는 남은 연결 때문에 컨테이너가 정상적으로 종료되지 않습니다. 그러면 강제 종료로 이어지고 진행 중인 트랜잭션의 데이터를 잃을 위험이 있습니다.
 
 ## 다음 단계
 

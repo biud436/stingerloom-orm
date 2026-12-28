@@ -464,7 +464,7 @@ app.get("/feed", async (req, res) => {
 });
 ```
 
-The cursor is an opaque Base64 string — hand `nextCursor` back to the client and accept it unchanged on the next request. Two constraints: sort on a **non-null** column (NULL ordering differs across PostgreSQL, MySQL and SQLite), and prefer a column that is unique or paired with the primary key, or rows sharing a timestamp can straddle a page boundary.
+The cursor is an opaque Base64 string — hand `nextCursor` back to the client and accept it unchanged on the next request. Sort on a **non-null** column: NULL ordering differs across PostgreSQL, MySQL and SQLite. The column may repeat values, because the cursor breaks ties by the primary key.
 
 Deeper comparison, including streaming as a third option, is in [Pagination](./pagination.md).
 

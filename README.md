@@ -189,7 +189,7 @@ A NestJS interceptor or Express middleware wraps the per-request handler in `Met
 | **Transactions** | `@Transactional` decorator, manual BEGIN / COMMIT / ROLLBACK, savepoints, isolation levels, deadlock retry, `NOWAIT` / `SKIP LOCKED` |
 | **Unit of Work** | `em.extend(bufferPlugin())` — Identity Map, dirty checking, cascade, batch flush, lazy proxies, pessimistic locking, `@Version` optimistic locking |
 | **Multi-tenancy** | Layered metadata (OverlayFS model), `MetadataContext.run()`, PostgreSQL schema isolation, `TenantMigrationRunner` |
-| **Migrations** | `SchemaDiff` auto-detection (column rename heuristic), `MigrationGenerator`, CLI runner (`npx stingerloom migrate:run \| rollback \| status \| generate`) |
+| **Migrations** | `SchemaDiff` auto-detection (column rename heuristic), `MigrationGenerator`, CLI runner (`npx stingerloom migrate:run \| rollback \| status \| generate \| check`) |
 | **Observability** | N+1 detection, slow query warnings, `EXPLAIN` analysis, `EntitySubscriber` events, query listeners |
 | **Validation** | `@NotNull`, `@MinLength`, `@MaxLength`, `@Min`, `@Max`, Zod / Valibot schemas via `qb.selectSchema(schema)` |
 | **Schema definition** | Decorators or decorator-free `EntitySchema` |

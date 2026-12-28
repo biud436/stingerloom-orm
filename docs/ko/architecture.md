@@ -262,6 +262,7 @@ src/
 │   ├── ExplainQueryHandler.ts     EXPLAIN query parsing
 │   ├── TenantQueryStrategy.ts     search_path vs schema_qualified
 │   ├── SelectQueryBuilder.ts      Type-safe, entity-aware query builder
+│   ├── select-query-builder/      Its parts: relation joins, row building, execution
 │   ├── BaseRawQueryBuilder.ts     Low-level SQL query construction
 │   ├── RawQueryBuilder.ts         Free-form SQL (UNION, CTE, window functions)
 │   ├── SchemaGenerator.ts         DDL generation

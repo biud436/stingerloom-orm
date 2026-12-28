@@ -271,6 +271,14 @@ interface QueryInfo {
 
 `beforeQuery`에서 수정한 `QueryInfo`를 반환하면 쿼리를 변환할 수 있습니다. `afterQuery`는 결과와 실행 시간(ms)을 받습니다. 그래서 느린 쿼리 경고나 메트릭 수집에 쓸 수 있습니다.
 
+### 훅 실행 순서
+
+1. SQL을 데이터베이스로 보내기 전에 `beforeQuery`를 호출합니다. `QueryInfo` 객체를 반환하면 그 값이 원래 쿼리를 대신합니다. 아무것도 반환하지 않으면 원래 쿼리를 그대로 실행합니다.
+2. 데이터베이스가 쿼리를 실행합니다.
+3. `afterQuery`를 호출합니다. 인자는 쿼리 정보, 드라이버가 반환한 결과, 실행 시간(밀리초)입니다.
+
+훅은 등록한 모든 플러그인에서 설치 순서대로 실행됩니다. 앞 플러그인의 `beforeQuery`가 `QueryInfo`를 반환하면 다음 플러그인의 `beforeQuery`는 그 값을 받습니다. 그래서 여러 플러그인의 변환이 이어서 적용됩니다.
+
 ### 트랜잭션 훅: beforeTransaction / afterTransaction
 
 플러그인은 쿼리마다 호출되는 훅 외에 트랜잭션 경계도 관찰할 수 있습니다. 트랜잭션 훅은 EntityManager가 여는 트랜잭션마다 한 번씩 발생합니다. `em.transaction()`, `ctx.executeInTransaction()`, 쓰기마다 감싸는 암묵적 트랜잭션이 여기에 해당합니다. 트랜잭션 안의 SQL 문마다 발생하지는 않습니다. `@Transactional` 메서드가 여는 트랜잭션은 여기에 포함되지 않습니다. 데코레이터에는 EntityManager가 없으므로 플러그인에 알림이 가지 않습니다.

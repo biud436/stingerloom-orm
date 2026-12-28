@@ -584,7 +584,7 @@ Before reaching for `compile()`, check whether you can sidestep the database cal
 | Situation | Reach for |
 |-----------|-----------|
 | Same row read repeatedly inside one unit of work | [WriteBuffer](./write-buffer.md) identity map -- skips the DB entirely on PK hits |
-| Many inserts/updates flushed as one batch | [`batchInsert()` / `batchUpsert()`](./entity-manager-writes.md) -- one roundtrip, one template |
+| Many inserts/updates flushed as one batch | [`insertMany()` / `batchUpsert()`](./entity-manager-writes.md) -- one roundtrip, one template |
 | Looping over a large result | [`stream()` / `streamBatch()`](#batch-streaming-streambatch) -- one LIMIT/OFFSET query per batch |
 | Aggregating rows in SQL | [RawQueryBuilder](./raw-sql.md) with GROUP BY / window functions -- shift work into the DB |
 

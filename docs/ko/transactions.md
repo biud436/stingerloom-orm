@@ -471,6 +471,19 @@ async placeOrder(order: Order) {
 
 매니저의 작업을 다른 연결에서 실행하는 방법은 `em.transaction(cb, { connectionName })` 하나뿐입니다. 콜백 안에서는 그 매니저의 SQL 문이 지정한 연결의 트랜잭션에 합류합니다. 이전 버전은 모든 매니저의 SQL 문을 그때 활성인 트랜잭션에서 실행했습니다. 그래서 다른 연결의 매니저가 엉뚱한 데이터베이스를 읽고 썼습니다.
 
+### 병렬 SQL 문 {#statements-in-parallel}
+
+콜백이 끝나기 전에 모든 SQL 문을 `await`로 기다리세요. 트랜잭션은 연결 하나에서 실행되고 연결은 SQL 문을 한 번에 하나씩 실행합니다. 그래서 `Promise.all`을 써도 트랜잭션은 빨라지지 않습니다. `Promise.all`에 넣은 SQL 문 하나가 실패하면 콜백이 에러를 던지고 트랜잭션은 롤백됩니다. 그 뒤에 보낸 SQL 문은 실행되지 않고 `ORM_NOT_CONNECTED`로 실패합니다.
+
+```typescript
+await em.transaction(async (tx) => {
+  await tx.save(Order, order);
+  await tx.save(Invoice, invoice);
+});
+```
+
+PostgreSQL과 MySQL에서 트랜잭션 밖의 읽기는 저마다 풀에서 연결을 하나씩 얻습니다. 그래서 `Promise.all`로 나란히 실행됩니다.
+
 ### SQLite의 트랜잭션 {#transactions-on-sqlite}
 
 SQLite에서 ORM이 쓰는 연결은 하나뿐입니다. 그리고 그 위에 열린 트랜잭션은 연결에서 실행되는 모든 SQL 문을 가져갑니다. 그래서 SQLite의 트랜잭션은 차례를 지킵니다. 다른 트랜잭션이 열려 있는 동안 시작한 트랜잭션은 앞의 트랜잭션이 커밋하거나 롤백할 때까지 기다립니다. 열린 트랜잭션 바깥의 읽기와 쓰기도 똑같이 기다립니다. 그래서 아직 커밋되지 않은 행을 보는 일이 없습니다. 트랜잭션 안의 작업은 바로 실행됩니다. 콜백과 콜백이 기다리는 작업이 여기에 해당합니다.

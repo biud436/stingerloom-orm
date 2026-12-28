@@ -141,7 +141,7 @@ await em.register({
 | `false` | **동기화 안 함** (기본값): 스키마를 수정하지 않습니다 | 프로덕션. 마이그레이션으로 스키마를 관리합니다. |
 | `true` | **전체 동기화**: 엔티티에 맞게 테이블을 생성하고 컬럼을 추가, 변경, 삭제합니다 | 개발 전용. 엔티티에서 컬럼을 제거하면 DB 컬럼과 데이터도 함께 삭제됩니다. |
 | `"safe"` | **안전 동기화**: 새 테이블과 컬럼만 추가하고 변경, 삭제, 이름 변경은 하지 않습니다 | 스테이징. 새 테이블과 컬럼은 생기고 기존 것은 그대로 남습니다. 데이터 손실이 없습니다. |
-| `"dry-run"` | **드라이 런**: 실행할 DDL을 로그로만 출력하고 실행하지 않습니다 | 배포 전 검토. 어떤 SQL이 실행될지 미리 확인합니다. |
+| `"dry-run"` | **드라이 런**: 실행할 DDL을 로그로만 출력하고 실행하지 않습니다 | 배포 전 검토. 기존 테이블의 컬럼 변경은 SQL로 출력합니다. 새 테이블은 컬럼 없이 `Would CREATE TABLE <table>` 한 줄로 알립니다. 인덱스와 외래 키도 SQL로 출력하지 않습니다. 생성할 인덱스나 외래 키가 있든 없든 테이블마다 `Would register FKs/indexes for <table>` 한 줄만 남깁니다. |
 
 ```typescript
 await em.register({
@@ -190,7 +190,7 @@ await em.register({
   synchronize: {
     mode: "safe",                  // 기본 모드 (true | "safe" | "dry-run")
     continueOnError: false,         // 첫 DDL 실패에서 registerEntities() 중단
-    failOnDestructiveChange: true,  // DROP COLUMN / 좁히는 ALTER 직전에 throw
+    failOnDestructiveChange: true,  // DROP COLUMN, RENAME COLUMN, 좁히는 ALTER 직전에 에러를 던짐
     logDDL: true,                   // 발생하는 모든 DDL을 info 레벨로 로그 출력
   },
 });
@@ -201,7 +201,7 @@ await em.register({
 | `mode` | 필수 | 기본 모드. 단일 값 폼과 뜻이 같습니다. |
 | `continueOnError` | `true` | `false`이면 DDL이 처음 실패할 때 warn으로 낮추지 않고 `OrmError(SCHEMA_SYNC_FAILED)`를 던집니다. 반쯤 마이그레이션된 스키마를 로그로 찾기보다 부팅을 명시적으로 실패시키고 싶을 때 쓰세요. 값과 상관없이 부팅이 실패하는 경우도 있습니다. 엔티티와 비교하려고 기존 테이블을 읽다가 실패하거나 내장 타입도 아니고 `ColumnTypeRegistry`에 등록되지도 않은 컬럼 타입을 만난 경우입니다. 이런 경우는 DDL 문이 실패한 것이 아니기 때문입니다. |
 | `failOnDestructiveChange` | `false` | `true`이면 DROP COLUMN, 좁히는 ALTER, RENAME COLUMN을 실행하기 전에 `OrmError(SCHEMA_SYNC_DESTRUCTIVE_CHANGE)`를 던집니다. 좁히는 ALTER의 예는 `varchar(255) → int`, `varchar(255) → varchar(64)`, 값을 제거하는 MySQL `ENUM` 변경입니다. 프로덕션 안전망으로 유용합니다. synchronize는 어떤 모드에서도 테이블을 삭제하지 않으므로 테이블 삭제는 막을 대상이 아닙니다. |
-| `logDDL` | `false` | `true`이면 실행하는 모든 DDL을 info 레벨로 로그에 출력합니다. CREATE TABLE, ALTER, RENAME, DROP, FULLTEXT INDEX가 모두 해당합니다. `"safe"`에서는 건너뛴 SQL 문도 `[skipped: safe mode]` 접두어를 붙여 함께 출력합니다. `"dry-run"`과 함께 쓰면 실행할 DDL을 모두 확인합니다. |
+| `logDDL` | `false` | `true`이면 실행하는 모든 DDL을 info 레벨로 로그에 출력합니다. CREATE TABLE, ALTER, RENAME, DROP, FULLTEXT INDEX가 모두 해당합니다. `"safe"`에서는 건너뛴 SQL 문도 `[skipped: safe mode]` 접두어를 붙여 함께 출력합니다. |
 
 단일 값 폼(`true`, `"safe"`, `"dry-run"`, `false`)도 그대로 동작합니다. 같은 기본값으로 정규화하므로 기존 설정을 고치지 않아도 됩니다.
 
@@ -679,6 +679,8 @@ console.log(analyticsEm.getConnectionName()); // "analytics"
 - 등록된 클래스의 상속 관계. 등록된 부모의 STI/TPT 자식이나 등록된 자식의 부모를 조회합니다. 이 조회는 이 연결이 소유한 테이블을 대상으로 하는 다형 조회입니다.
 - 캐스케이드 순회. `attach()`로 붙인 일부 범위 밖의 관계 대상에 도달해도 정상입니다.
 
+### NestJS의 멀티 DB
+
 NestJS 통합 모듈은 이름 있는 연결을 기본으로 지원합니다. `forRoot()`와 `forFeature()`의 두 번째 인자로 연결 이름을 넘기면 됩니다.
 
 ```typescript
@@ -850,12 +852,16 @@ class PrefixedFKStrategy extends DefaultNamingStrategy {
 ```typescript
 interface DatabaseClientOptions {
   type: "mysql" | "mariadb" | "postgres" | "sqlite";
-  host: string;
+  host: string;                  // SQLite는 type, database, entities만 필요
   port: number;
   username: string;
   password: string;
   database: string;
-  entities: AnyEntity[];
+  ssl?: boolean | SslOptions;    // TLS (기본값: 사용 안 함)
+  serverPublicKey?: string | Buffer;   // TLS 없는 MySQL 8 로그인: 서버의 RSA 공개 키 (PEM)
+  allowPublicKeyRetrieval?: boolean;   // TLS 없는 MySQL 8 로그인: mysql2가 서버에 공개 키를 요청하도록 허용
+  sqliteModule?: "better-sqlite3" | "node:sqlite"; // SQLite: 파일을 여는 모듈 (기본값: "better-sqlite3")
+  entities: (AnyEntity | string)[];    // 클래스 또는 glob 패턴 (fast-glob 필요)
   synchronize?: boolean | "safe" | "dry-run" | SynchronizeOptions;  // 모드, 또는 객체 { mode, continueOnError, failOnDestructiveChange, logDDL } (기본값: false)
   schema?: string;               // PostgreSQL 스키마 (기본값: "public")
   charset?: string;              // MySQL 문자 집합
@@ -863,8 +869,10 @@ interface DatabaseClientOptions {
   timezone?: string;             // 세션 타임존: "Z", "+09:00", PostgreSQL은 IANA 타임존 이름도 가능("날짜와 타임존" 참고)
   queryTimeout?: number;         // 전역 쿼리 타임아웃 (ms)
   unknownWriteKeys?: "warn" | "throw" | "ignore"; // save/insert/upsert 페이로드의 미지 키와 쓰이지 않는 관계 행: 한 번 로그 / 거절 / 그냥 버림 (기본값: "warn")
+  cache?: boolean | QueryCacheOptions; // 쿼리 결과 캐시의 기본값 { ttl, maxEntries, store }. false면 캐시를 끔
   pool?: PoolOptions;            // 연결 풀 설정
   retry?: RetryOptions;          // 연결 재시도 설정
+  onConnectionError?: (error: OrmError) => void; // SQL 문을 실행하지 않는 동안 끊긴 풀 연결 (기본값: 경고 로그)
   logging?: boolean | LoggingOptions;  // 쿼리 로깅
   replication?: ReplicationConfig;     // 읽기 레플리카 설정
   namingStrategy?: NamingStrategy;     // 커스텀 외래 키/인덱스 네이밍 전략
@@ -873,6 +881,13 @@ interface DatabaseClientOptions {
   tenantColumnType?: "varchar" | "uuid" | "int" | "bigint"; // tenant_column 전략: 컬럼 타입 (기본값: "varchar")
   tenantColumnLength?: number;         // tenant_column 전략: varchar 길이 (기본값: 64)
   tenantOnMissingContext?: "throw" | "warn" | "allow"; // tenant_column 전략: 테넌트 컨텍스트 부재 시 read/update/delete 정책 (기본값: "warn")
+  tenantDatabaseResolver?: (tenantId: string) =>  // database 전략: 테넌트의 연결 이름이나 연결 옵션
+    string | DatabaseClientOptions | Promise<string | DatabaseClientOptions>;
+  tenantDatabaseMap?: Record<string, string>;     // database 전략: 테넌트 ID별 연결 이름. tenantDatabaseResolver보다 먼저 확인
+  eagerProvisionTenants?: string[];    // database 전략: register()에서 미리 연결할 테넌트
+  publicTenantBehavior?: "default" | "throw"; // database 전략: 테넌트 컨텍스트 밖의 쿼리 (기본값: "default")
+  tenantConnectionTtlMs?: number;      // database 전략: 이 시간 동안 쓰지 않은 풀을 닫음 (기본값: 0, 닫지 않음)
+  versionOverride?: string;            // 서버 버전을 감지하지 않고 이 값을 사용
   plugins?: StingerloomPlugin[];       // register() 시 자동 설치할 플러그인
 }
 ```
@@ -893,10 +908,23 @@ const { EntityManager } = require("@stingerloom/orm");
 
 | 서브패스 | 설명 |
 |---------|------|
-| `@stingerloom/orm` | 코어 ORM (EntityManager, 데코레이터 등) |
+| `@stingerloom/orm` | 전체 ORM (EntityManager, 데코레이터, 다이얼렉트 등) |
+| `@stingerloom/orm/core` | 코어 (EntityManager, 리포지토리, 쿼리 빌더) |
+| `@stingerloom/orm/decorators` | 데코레이터 (@Entity, @Column 등) |
+| `@stingerloom/orm/mysql` | MySQL 다이얼렉트 |
+| `@stingerloom/orm/postgres` | PostgreSQL 다이얼렉트 |
+| `@stingerloom/orm/sqlite` | SQLite 다이얼렉트 |
+| `@stingerloom/orm/metadata` | 레이어드 메타데이터 (멀티테넌시) |
+| `@stingerloom/orm/migration` | 마이그레이션 시스템 |
+| `@stingerloom/orm/seeding` | 시더와 `SeederRunner` |
+| `@stingerloom/orm/introspection` | 기존 데이터베이스에서 엔티티 생성 |
+| `@stingerloom/orm/schema` | 데코레이터 없는 엔티티 정의 |
+| `@stingerloom/orm/errors` | 에러 클래스 |
+| `@stingerloom/orm/plugin` | 플러그인 시스템 |
 | `@stingerloom/orm/nestjs` | NestJS 통합 모듈 |
+| `@stingerloom/orm/testing` | 테스트 도구 |
 
-`package.json`의 `exports` 필드가 각 서브패스를 알맞은 `import`(ESM)나 `require`(CJS) 진입점에 매핑합니다. 별도 설정은 필요 없습니다.
+`package.json`의 `exports` 필드가 각 서브패스를 알맞은 `import`(ESM)나 `require`(CJS) 진입점에 매핑합니다. 별도 설정은 필요 없습니다. 트리 셰이킹(tree shaking)을 하는 번들러에서는 필요한 서브패스만 가져오면 번들 크기가 줄어듭니다.
 
 ## 다음 단계
 

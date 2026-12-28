@@ -148,7 +148,7 @@ UPDATE "user" SET "email" = $1 WHERE "id" = $2
 
 | State | 의미 | 어떻게 진입하나요 | 다음 상태 |
 |-------|------|-------------------|-----------|
-| `NEW` | INSERT 대기 중, 아직 DB에 없음 | 기본 키 없는 객체에 `persist()` | → flush 후 `MANAGED` |
+| `NEW` | INSERT 대기 중, 아직 DB에 없음 | 자동 증가(auto-increment) 키가 비어 있거나 직접 정한 키가 있는 객체에 `persist()` | → flush 후 `MANAGED` |
 | `MANAGED` | 추적 중이며 DB와 동기화됨 | `find()`나 `findOne()`으로 조회했거나 flush됨 | → `DETACHED` 또는 `REMOVED` |
 | `DETACHED` | 더 이상 버퍼가 추적하지 않음 | `detach()` 또는 `untrack()` | → `merge()`/`track()`으로 `MANAGED` |
 | `REMOVED` | 다음 flush에서 DELETE 예정 | `remove()` | → flush 후 삭제됨. flush 전에 `persist()`하면 `MANAGED` |
@@ -280,7 +280,7 @@ UPDATE "user" SET "name" = $1 WHERE "id" = $2
 
 ### persist: 인스턴스 기반 INSERT
 
-`persist()`는 새 엔티티 인스턴스를 INSERT 대기열에 추가합니다. 기본 키는 아직 없거나 `undefined`나 `null`이어야 합니다. flush가 끝나면 데이터베이스가 생성한 기본 키가 원본 객체에 다시 기록됩니다.
+`persist()`는 새 엔티티 인스턴스를 INSERT 대기열에 추가합니다. 자동 증가 기본 키는 비워 두세요(`undefined`나 `null`). 값이 있으면 이미 저장된 행으로 보기 때문입니다. `@PrimaryColumn()`처럼 직접 정하는 키에는 값을 넣어도 됩니다. flush가 끝나면 데이터베이스가 생성한 기본 키가 원본 객체에 다시 기록됩니다.
 
 ```typescript
 const buf = em.buffer();
@@ -306,7 +306,7 @@ INSERT INTO "user" ("name", "email") VALUES ($1, $2) RETURNING "id"
 -- MySQL: LAST_INSERT_ID() gives us the generated id
 ```
 
-인스턴스에 auto-increment 기본 키가 이미 있으면 `persist()`는 기존 엔티티로 판단합니다. 그리고 변경 추적은 `track()`에 위임합니다.
+인스턴스에 자동 증가 기본 키가 이미 있으면 `persist()`는 기존 엔티티로 판단합니다. 그리고 변경 추적은 `track()`에 위임합니다.
 
 애플리케이션이 정하는 키는 다릅니다. `@PrimaryColumn()` 키나 `@PrimaryGeneratedColumn("uuid")` 엔티티에 직접 넣은 uuid는 새 인스턴스에도 이미 들어 있습니다. 버퍼가 이미 추적하는 인스턴스가 아니면 `persist()`는 이 인스턴스를 큐에 넣습니다. 그리고 flush가 그 키의 행이 있는지 확인합니다. 행이 없으면 INSERT합니다. 행이 있으면 UPDATE하고 update로 집계합니다. 이때 키가 아닌 모든 컬럼을 변경 데이터로 담은 `preUpdate`와 `postUpdate` 이벤트가 발생합니다. `preview()`는 데이터베이스를 읽지 않으므로 이런 인스턴스를 INSERT로 표시합니다.
 

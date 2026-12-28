@@ -612,6 +612,14 @@ const diff = await schemaDiff.diff(
   [User, Post, Comment],   // your entity classes
   queryRunner,              // something with a .query() method
   "postgres",               // dialect: "postgres" | "mysql" | "sqlite"
+  undefined,                // PostgreSQL schema (default: "public")
+  {                         // what migrate:generate turns on; without it, only tables and columns
+    detectIndexes: true,
+    detectForeignKeys: true,
+    detectDefaults: true,
+    detectJoinTables: true,
+    detectTableRebuilds: true,   // SQLite
+  },
 );
 
 console.log(diff.addTables);      // ["comment"]
@@ -620,17 +628,12 @@ console.log(diff.addColumns);     // [{ tableName: "users", columnName: "phone",
 console.log(diff.renamedColumns); // [{ tableName: "users", oldColumnName: "phone", newColumnName: "mobile", ... }]
 
 // Step 2: Generate migration code from the diff
-if (diff.addTables.length === 0 &&
-    diff.dropTables.length === 0 &&
-    diff.addColumns.length === 0 &&
-    diff.dropColumns.length === 0 &&
-    diff.alterColumns.length === 0 &&
-    (diff.renamedColumns?.length ?? 0) === 0) {
+const generator = new SchemaDiffMigrationGenerator();
+if (generator.dryRun(diff, "postgres").up.length === 0) {
   console.log("No schema changes");
   return;
 }
 
-const generator = new SchemaDiffMigrationGenerator();
 const content = generator.generate(diff, "postgres");
 await generator.save(content, "./migrations");
 ```
@@ -771,7 +774,7 @@ from legacyNote. If it is a rename, declare
 
 > 이름 변경에도 `synchronize.failOnDestructiveChange`가 적용됩니다. 이 플래그를 켜면 synchronize는 부팅 중에 데이터를 옮기지 않습니다. 대신 이름 변경을 거부하고 `ORM_SCHEMA_SYNC_DESTRUCTIVE_CHANGE`를 던집니다.
 
-> Schema Diff는 테이블과 컬럼의 추가, 삭제, 이름 변경을 감지합니다. 컬럼 타입 변경은 diff 결과의 `alterColumns`로 감지됩니다(예: VARCHAR를 TEXT로 변경). `synchronize: true`와 `migrate:generate`는 이 변경을 SQL 문으로 만듭니다. 적용하기 전에 기존 값이 새 타입에 맞는지 확인하세요. 다만 SQLite에서 `synchronize`는 경고를 남기고 이 변경을 건너뜁니다.
+> Schema Diff는 새 테이블을 감지합니다. 컬럼의 추가, 삭제, 이름 변경도 감지합니다. `migrate:generate`는 인덱스, 외래 키, 기본값, 조인 테이블도 비교합니다. 컬럼 타입 변경은 diff 결과의 `alterColumns`로 감지됩니다(예: VARCHAR를 TEXT로 변경). `synchronize: true`와 `migrate:generate`는 이 변경을 SQL 문으로 만듭니다. 적용하기 전에 기존 값이 새 타입에 맞는지 확인하세요. 다만 SQLite에서 `synchronize`는 경고를 남기고 이 변경을 건너뜁니다.
 
 ### ENUM 값 동기화 (PostgreSQL)
 
@@ -1061,7 +1064,7 @@ diff가 비교하지 않는 항목을 수정한 뒤에 재시작하면 동기화
 INFO [SchemaRegistrar] [sync] synchronize does not apply these to existing tables: changed column defaults, removed or redefined indexes. Write a migration for them (see docs/migrations.md#what-the-schema-diff-does-not-compare).
 ```
 
-`migrate:generate`도 실행한 뒤에 비슷한 목록을 로그로 남깁니다. 다만 인덱스, 기본값, 참조 동작의 변경 가운데서는 diff가 비교하지 않는 것만 나열합니다. 이런 변경은 마이그레이션에 직접 작성하세요. 작성 형태는 [인덱스 추가](#인덱스-추가)를 참고하면 됩니다.
+`migrate:generate`도 실행한 뒤에 비슷한 목록을 로그로 남깁니다. 목록에는 엔티티에서 제거한 기본값, 비교하지 않는 인덱스 변경, 계산 컬럼의 표현식 변경이 들어갑니다. 이런 변경은 마이그레이션에 직접 작성하세요. 작성 형태는 [인덱스 추가](#인덱스-추가)를 참고하면 됩니다.
 
 ---
 

@@ -149,7 +149,7 @@ Every entity instance tracked by the buffer has a lifecycle state:
 
 | State | Meaning | How it gets here | Where it goes |
 |-------|---------|------------------|---------------|
-| `NEW` | Queued for INSERT, not yet in DB | `persist()` on an object without PK | → `MANAGED` after flush |
+| `NEW` | Queued for INSERT, not yet in DB | `persist()` on an object without a generated key, or with a key you chose | → `MANAGED` after flush |
 | `MANAGED` | Tracked and synced with DB | Loaded via `find()`/`findOne()`, or flushed | → `DETACHED` or `REMOVED` |
 | `DETACHED` | No longer tracked by the buffer | `detach()` or `untrack()` | → `MANAGED` via `merge()`/`track()` |
 | `REMOVED` | Marked for DELETE on next flush | `remove()` | → gone after flush, or → `MANAGED` via `persist()` before it |
@@ -281,7 +281,7 @@ UPDATE "user" SET "name" = $1 WHERE "id" = $2
 
 ### persist — Instance-based INSERT
 
-`persist()` queues a new entity instance for INSERT. The entity should not have a primary key yet (or have `undefined`/`null` PK). After flush, the database-generated PK is written back to the original object:
+`persist()` queues a new entity instance for INSERT. Leave an auto-increment primary key unset (`undefined` or `null`): a value there means a stored row. A key you choose yourself, such as a `@PrimaryColumn()`, may be set. After flush, the database-generated PK is written back to the original object:
 
 ```typescript
 const buf = em.buffer();

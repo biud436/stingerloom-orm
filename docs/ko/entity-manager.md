@@ -99,7 +99,7 @@ ALTER TABLE `user` ADD `avatar` VARCHAR(255) NULL;
 synchronize: {
   mode: "safe",                  // 기본 모드 (true | "safe" | "dry-run")
   continueOnError: false,         // 첫 DDL 실패에서 registerEntities() 중단
-  failOnDestructiveChange: true,  // DROP COLUMN과 좁히는 ALTER 직전에 에러를 던짐
+  failOnDestructiveChange: true,  // DROP COLUMN, RENAME COLUMN, 좁히는 ALTER 직전에 에러를 던짐
   logDDL: true,                   // 실행하는 모든 DDL을 info 레벨로 로그 출력
 }
 ```
@@ -108,7 +108,7 @@ synchronize: {
 |--------|--------|------------|
 | `mode` | 필수 | 기본 모드입니다. 단일 값 형태와 의미가 같습니다. |
 | `continueOnError` | `true` | `false`이면 DDL 실패를 warn으로 낮추지 않고 `OrmError(SCHEMA_SYNC_FAILED)`를 던져 부팅을 중단합니다. 비교할 기존 테이블을 읽지 못한 경우와 알 수 없는 컬럼 타입은 이 값과 관계없이 부팅을 중단합니다. |
-| `failOnDestructiveChange` | `false` | `true`이면 DROP COLUMN과 좁히는 ALTER를 실행하기 전에 `OrmError(SCHEMA_SYNC_DESTRUCTIVE_CHANGE)`를 던집니다(예: `varchar(255) → int`, `varchar(255) → varchar(64)`). synchronize는 어떤 모드에서도 테이블을 삭제하지 않습니다. |
+| `failOnDestructiveChange` | `false` | `true`이면 DROP COLUMN, RENAME COLUMN, 좁히는 ALTER, MySQL `ENUM`의 값 제거를 실행하기 전에 `OrmError(SCHEMA_SYNC_DESTRUCTIVE_CHANGE)`를 던집니다. 좁히는 ALTER의 예는 `varchar(255) → int`와 `varchar(255) → varchar(64)`입니다. synchronize는 어떤 모드에서도 테이블을 삭제하지 않습니다. |
 | `logDDL` | `false` | `true`이면 실행하는 모든 DDL을 info 레벨로 출력합니다(CREATE TABLE, ALTER, RENAME, DROP, FULLTEXT INDEX 등). `"safe"`에서는 건너뛴 SQL 문도 `[skipped: safe mode]` 접두어를 붙여 출력합니다. |
 
 단일 값 형태(`true`, `"safe"`, `"dry-run"`, `false`)도 그대로 동작합니다. 이 값은 위와 같은 기본값으로 정규화됩니다. 프로덕션에서 흔히 쓰는 설정은 다음과 같습니다.

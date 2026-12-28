@@ -173,4 +173,80 @@ await em.thisMethodDoesNotExist();
     expect(lines).toEqual(["check-docs-api: scanned 1 files, 0 mismatch(es)"]);
     expect(status).toBe(0);
   });
+
+  it("reports members a reference page leaves out of a type it restates", () => {
+    const blocks = [
+      fence(`
+interface RetryOptions {
+  maxAttempts: number;
+}
+`),
+      fence(`
+class MigrationCli {
+  execute(command: MigrationCommand): Promise<MigrationCommandResult>;
+}
+`),
+      // A `// ...` comment says that the block leaves members out.
+      fence(`
+interface SchemaDiffResult {
+  addedTables: string[];
+  // ...
+}
+`),
+    ].join("\n");
+
+    const { status, lines } = check(write("configuration.md", blocks));
+
+    expect(status).toBe(1);
+    expect(messages(lines)).toEqual([
+      expect.stringMatching(/^RetryOptions leaves out (?!.*maxAttempts)\w+/),
+      expect.stringMatching(/^MigrationCli leaves out (?=.*\bconnect\b)(?=.*\bclose\b)(?!.*\bexecute\b)/),
+      "SchemaDiffResult.addedTables does not exist",
+    ]);
+
+    // Other pages show the part they are about.
+    const other = check(write("retry.md", fence("interface RetryOptions {\n  maxAttempts: number;\n}")));
+    expect(other.lines).toEqual(["check-docs-api: scanned 1 files, 0 mismatch(es)"]);
+  });
+
+  it("reads the options of every variant of a union, and asks for no internal or deprecated member", () => {
+    const file = write(
+      "configuration.md",
+      fence(`
+interface DatabaseClientOptions {
+  type: "mysql" | "mariadb" | "postgres" | "sqlite";
+  sqliteModule?: "better-sqlite3" | "node:sqlite";
+}
+`),
+    );
+
+    const [message, ...rest] = messages(check(file).lines);
+
+    expect(rest).toEqual([]);
+    const missing = message.replace("DatabaseClientOptions leaves out ", "").split(", ");
+    expect(missing).toEqual(expect.arrayContaining(["host", "entities", "synchronize"]));
+    expect(missing).not.toContain("sqliteModule");
+    expect(missing).not.toContain("connectionLimit");
+  });
+
+  it("reports a restated union of strings that differs from the source", () => {
+    const file = write(
+      "commands.md",
+      fence(`
+type MigrationCommand =
+  | "migrate:run"
+  | "migrate:rollback"
+  | "migrate:status"
+  | "migrate:undo";
+`),
+    );
+
+    const { status, lines } = check(file);
+
+    expect(status).toBe(1);
+    expect(messages(lines)).toEqual([
+      '"migrate:undo" is not a MigrationCommand',
+      'MigrationCommand leaves out "migrate:generate", "migrate:check"',
+    ]);
+  });
 });

@@ -405,7 +405,7 @@ The column is still created, but no `ALTER TABLE ... ADD CONSTRAINT FOREIGN KEY`
 SQLite cannot `ALTER TABLE ... ADD FOREIGN KEY`, so on SQLite schema sync embeds FK constraints directly into the `CREATE TABLE` statement instead (including join tables for `@ManyToMany` and the child-to-root FK for TPT inheritance). Two consequences:
 
 - FK constraints are only created **together with the table**. If you add a relation to an entity whose table already exists, `synchronize` adds the join column but no database-level constraint. `migrate:generate` writes a migration that recreates the table with the constraint (see [Recreating a SQLite Table](./migrations.md#recreating-a-sqlite-table)).
-- SQLite only enforces FK constraints when the connection runs `PRAGMA foreign_keys = ON`; the constraints are declared in the DDL either way.
+- SQLite enforces FK constraints only on a connection that ran `PRAGMA foreign_keys = ON`. The ORM runs it on every connection it opens; another client of the same file has to run it too.
 
 ### Mutual References Under ESM (`Relation<T>`)
 
@@ -604,7 +604,7 @@ Naming a lazy relation in `relations` loads it with the read like any other rela
 | Strategy | Queries for 50 cats with owners | Best for |
 |----------|-------------------------------|----------|
 | No loading | 1 (no owners) | When you don't need the relation |
-| `relations: ["owner"]` | 2 (cats + owners) | Explicit per-query control |
+| `relations: ["owner"]` | 1 (JOIN) | Explicit per-query control |
 | `eager: true` | 1 (JOIN) | When the relation is always needed |
 | `lazy: true` | 1 to 51 (depends on access) | When the relation is rarely needed |
 
@@ -673,12 +673,12 @@ CREATE TABLE "user" (
   "profile_id" INTEGER
 );
 
+CREATE UNIQUE INDEX "uq_user_profile_id" ON "user" ("profile_id");
+
 ALTER TABLE "user"
   ADD CONSTRAINT "fk_user_profile_id_c3d4e5f6"
   FOREIGN KEY ("profile_id") REFERENCES "profile" ("id")
   ON DELETE NO ACTION ON UPDATE NO ACTION;
-
-CREATE UNIQUE INDEX "uq_user_profile_id" ON "user" ("profile_id");
 ```
 
 A `profile_id` column with a unique index is created in the user table. Since `eager: true`, the Profile is loaded together when querying User.

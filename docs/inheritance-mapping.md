@@ -240,6 +240,28 @@ This holds for `save()`, `saveMany()`, `insertMany()`, `insertManyAndReturn()`, 
 - **A key of a row of another class** is not taken over: with STI and TPT, `save()` throws for a `CreditCardPayment` whose key belongs to a `Payment` or a `BankTransferPayment`.
 - **A TPC root** holds only its own rows, so a foreign key or join table that references it refuses a subclass row. See [Relations on the Root](./inheritance-tpc.md#relations-on-the-root).
 
+## Declaring an Inherited Column Again
+
+A subclass can declare an inherited column again to change its options. Its declaration replaces the inherited one, so the table has one column.
+
+```typescript
+class BaseContent {
+  @PrimaryGeneratedColumn()
+  id!: number;
+
+  @Column({ type: "varchar", length: 100 })
+  title!: string;
+}
+
+@Entity()
+export class Article extends BaseContent {
+  @Column({ type: "varchar", length: 300 }) // Article.title is VARCHAR(300)
+  title!: string;
+}
+```
+
+In an `@Inheritance` hierarchy, however, the column keeps the name of its first declaration, and another `name` logs a warning. With `SINGLE_TABLE` and `JOINED`, the column is in the root's table and has the type and length the root declares.
+
 ## Using with WriteBuffer
 
 The WriteBuffer plugin (Unit of Work) transparently supports inheritance entities. `find()`, `findOne()`, and dirty tracking all work correctly with inheritance hierarchies.

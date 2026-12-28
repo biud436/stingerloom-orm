@@ -10,7 +10,7 @@ Common issues and how to fix them.
 OrmError [ORM_NOT_CONNECTED]: Database connection has not been established.
 ```
 
-**Cause:** You called a query method before `em.register()` finished.
+**Cause:** You called a query method before `em.register()` finished. With the message "The transaction this statement belongs to has ended", see [Statements in parallel](./transactions.md#statements-in-parallel) instead.
 
 ```typescript
 // Wrong -- register is async
@@ -25,7 +25,7 @@ const users = await em.find(User);
 
 ### "Connection refused" or "ECONNREFUSED"
 
-The database server is not running or the host/port is wrong.
+The database server is not running or the host/port is wrong. `register()` throws `ORM_CONNECTION_FAILED`, and the driver's error is its `cause`. If the database starts later than the application, set [`retry`](./configuration.md#connection-retry).
 
 ```bash
 # Check if the database is running
@@ -507,6 +507,9 @@ OrmError: Invalid relation mapping (connection "default"):
 | `declares neither joinTable nor mappedBy` | No join table is known for the `@ManyToMany`. | Declare `joinTable` on the owning side and `mappedBy` on the other. When the target's side already declares one, the line names it. |
 | `mappedBy "x" names Target.x, which declares no joinTable either` | Both sides of a `@ManyToMany` name each other with `mappedBy`. | Replace one side's `mappedBy` with `joinTable`. |
 | `declares joinTable "x" with columns ..., but Other.prop already declares it with ...` | Two `@ManyToMany` relations name one join table with different columns or for different tables. The schema creates one table per name, so the second relation would use a table built for the first. Checked when `synchronize` builds the schema and by `migrate:generate`. | Give each relation its own join table name. When the two are the sides of one relation, keep `joinTable` on one side and use `mappedBy` on the other. |
+| `references "x", which is not a column of Target` | `references` or `referencedColumn` names no column of the target. | Use a property or column name of the target. |
+| `names @RelationColumn({ referencedColumn: "x" }), which @OneToOne does not support` | A `@OneToOne` always references the primary key. | Use `@ManyToOne` with `referencedColumn`, and put a `@UniqueIndex` on its join column. |
+| `needs a single-column key on X, which has the composite primary key (...)` | The relation has one join column, and the target's key has several. | List one column per key column with [`@RelationColumn([...])`](./relations-composite-keys.md), or reference a unique column. |
 | `targets X, which is not in this connection's entities` | The relation's target is missing from `entities`, so its table is never created. | Add the target to `entities`. A subclass or parent of a listed class counts as listed. |
 | `targets X, which is not an entity` | The target class has no `@Entity()`. | Decorate it. |
 | `targets undefined: the target class was not defined yet` | The target thunk ran before the class was defined, usually because of a circular import. | Keep the target behind `() => Target` and type single-valued properties as `Relation<Target>`. |
@@ -541,7 +544,7 @@ posts!: Post[];
 ### Features not supported in SQLite
 
 SQLite does not support:
-- `ALTER COLUMN` (type changes, rename)
+- `ALTER COLUMN` (type, nullability and default changes). `migrate:generate` writes a migration that [recreates the table](./migrations.md#recreating-a-sqlite-table) instead; `synchronize` logs a warning
 - `DROP COLUMN` (before SQLite 3.35.0)
 - `ENUM` types (use `varchar` instead)
 - Schema namespaces
@@ -564,13 +567,13 @@ await em.register({
 
 This is normal. The ORM creates `__migrations` table to track applied migrations. If you see an error about it already existing, it's likely a race condition from multiple processes. Run migrations from a single process.
 
-### Generated migration has TODOs
+### Generated migration has commented-out statements
 
-If `migrate:generate` produces incomplete SQL with TODO comments, it means the schema diff couldn't determine the exact DDL. Edit the generated file manually before running.
+`migrate:generate` comments out the statements that lose data, such as `DROP COLUMN`, and a rename it is not sure of. Read each one, uncomment the ones you want, then run the migration.
 
 ```bash
 # Generate
-npx stingerloom migrate:generate -n AddUserEmail
+npx stingerloom migrate:generate --name AddUserEmail
 
 # Review and edit the generated file, then run
 npx stingerloom migrate:run

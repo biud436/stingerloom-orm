@@ -461,6 +461,19 @@ With a database per tenant, `@Transactional()` does not cover a tenant's writes.
 
 The one way to run a manager's work on another connection is `em.transaction(cb, { connectionName })`: inside the callback, that manager's statements join the transaction on the named connection. Earlier versions ran every manager's statements in whichever transaction was active, so a manager on another connection read and wrote the wrong database.
 
+### Statements in parallel
+
+Await every statement before the callback returns. A transaction runs on one connection, and a connection runs one statement at a time, so `Promise.all` does not make a transaction faster. When one statement of a `Promise.all` fails, the callback throws and the transaction is rolled back. A statement issued after that is not run: it fails with `ORM_NOT_CONNECTED`.
+
+```typescript
+await em.transaction(async (tx) => {
+  await tx.save(Order, order);
+  await tx.save(Invoice, invoice);
+});
+```
+
+Outside a transaction, on PostgreSQL and MySQL, each read takes a connection of its own from the pool, so `Promise.all` runs them side by side.
+
 ### Transactions on SQLite
 
 SQLite gives the ORM a single connection, and a transaction open on it takes every statement run on it. Transactions on SQLite therefore take turns: one that starts while another is open waits until that one commits or rolls back. Reads and writes outside the open transaction wait the same way, so they never see rows it has not committed. Work inside the transaction, the callback and everything it awaits, runs at once.
