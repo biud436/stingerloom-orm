@@ -282,9 +282,12 @@ The CLI automatically creates a `__migrations` table to track which migrations h
 CREATE TABLE "__migrations" (
   "id"          SERIAL PRIMARY KEY,
   "name"        VARCHAR(255) NOT NULL UNIQUE,
-  "executed_at" TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  "executed_at" TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  "checksum"    VARCHAR(64)
 );
 ```
+
+`checksum` tells a migration that was edited after it ran ([Changed Migrations](./migrations.md#changed-migrations)).
 
 This table is the source of truth. When you run `migrate:run`, the CLI reads this table to determine which migrations have already been applied and skips them. When you run `migrate:rollback`, it finds the last entry and reverses it.
 
@@ -298,10 +301,11 @@ Even worse, if two processes run different migrations simultaneously, they might
 
 ### How Advisory Locks Prevent This
 
-Before running any migration, the CLI acquires a **database advisory lock** -- a cooperative lock that lives in the database itself (not on a file or in memory). Any other process trying to acquire the same lock will wait until the first process releases it.
+Before running any migration, the CLI acquires a **database advisory lock** -- a cooperative lock that every process using the database can see. Any other process trying to acquire the same lock will wait until the first process releases it.
 
 - **PostgreSQL:** `pg_advisory_lock(key)` / `pg_advisory_unlock(key)`
 - **MySQL:** `GET_LOCK(name, timeout)` / `RELEASE_LOCK(name)`
+- **SQLite:** an exclusive transaction on a lock file beside the database, `app.db-stingerloom_migration_lock` for `app.db`. The directory must be writable. An in-memory database takes no lock.
 
 The lock uses a fixed key, so all migration processes across all servers coordinate through the database. If another migration process is already running, the CLI waits up to 10 seconds before throwing an `AdvisoryLockError`.
 
@@ -382,7 +386,7 @@ When you run `npx stingerloom migrate:generate --name schema_update`, the CLI:
 
 **Step 1: Read entity metadata.** It scans your `entities` array and reads all `@Entity()` and `@Column()` decorators to build a picture of what the schema *should* look like.
 
-**Step 2: Read the live database.** It queries `information_schema.tables` and `information_schema.columns` to build a picture of what the schema *currently* looks like.
+**Step 2: Read the live database.** It reads the tables, columns, indexes and foreign keys from the database's catalog to build a picture of what the schema *currently* looks like.
 
 **Step 3: Compare the two.** `SchemaDiff` walks through every entity and every column, checking for differences:
 
@@ -391,66 +395,43 @@ When you run `npx stingerloom migrate:generate --name schema_update`, the CLI:
 | Entity exists in code but not in DB | **New table** -- needs `CREATE TABLE` |
 | Table exists in DB but not in code | *Not detected* -- `migrate:generate` never proposes `DROP TABLE` |
 | Column exists in entity but not in table | **Added column** -- needs `ALTER TABLE ADD COLUMN` |
-| Column exists in table but not in entity | **Dropped column** -- needs `ALTER TABLE DROP COLUMN` |
+| Column exists in table but not in entity | **Dropped column** -- `ALTER TABLE DROP COLUMN`, written commented out |
 | Column type/length/nullable differs | **Altered column** -- needs `ALTER TABLE ALTER COLUMN` |
-| One column was removed and another added with the same type | **Renamed column** -- needs `ALTER TABLE RENAME COLUMN` |
+| One column was removed and another added with the same type and a similar name | **Renamed column** -- needs `ALTER TABLE RENAME COLUMN` |
+| Index, foreign key or `default` declared in code differs from the table | **Index, constraint or default** -- `CREATE INDEX`, `ADD CONSTRAINT`, `SET DEFAULT` and so on |
+| `@ManyToMany` join table not in DB | **New join table** -- needs `CREATE TABLE` |
 
 **Step 4: Generate the migration file.** For our example, the generated file would look like:
 
 ```typescript
 import { Migration, MigrationContext } from "@stingerloom/orm";
 
-export class SchemaUpdate1711234567892 extends Migration {
-  async up({ query, driver }: MigrationContext) {
-    // New table: Post
-    await query(`
-      CREATE TABLE ${driver.escapeIdentifier("post")} (
-        ${driver.escapeIdentifier("id")} SERIAL PRIMARY KEY,
-        ${driver.escapeIdentifier("title")} VARCHAR(255),
-        ${driver.escapeIdentifier("content")} TEXT,
-        ${driver.escapeIdentifier("createdAt")} TIMESTAMP
-      )
-    `);
-
-    // Added column: user.phone
-    await query(
-      `ALTER TABLE ${driver.escapeIdentifier("user")} ADD COLUMN ${driver.escapeIdentifier("phone")} VARCHAR(255)`
-    );
-
-    // Altered column: user.email VARCHAR(255) -> VARCHAR(500)
-    await query(
-      `ALTER TABLE ${driver.escapeIdentifier("user")} ALTER COLUMN ${driver.escapeIdentifier("email")} TYPE VARCHAR(500)`
-    );
+export class AutoMigration_1711234567892 extends Migration {
+  async up({ query }: MigrationContext): Promise<void> {
+    await query(`ALTER TABLE "user" ADD COLUMN "phone" VARCHAR(255) NULL`);
+    await query(`ALTER TABLE "user" ALTER COLUMN "email" TYPE VARCHAR(500)`);
+    await query(`CREATE TABLE IF NOT EXISTS "public"."post" ("id" SERIAL NOT NULL PRIMARY KEY, "title" VARCHAR(255) NOT NULL, "content" TEXT NULL)`);
   }
 
-  async down({ query, driver }: MigrationContext) {
-    // Revert: user.email back to VARCHAR(255)
-    await query(
-      `ALTER TABLE ${driver.escapeIdentifier("user")} ALTER COLUMN ${driver.escapeIdentifier("email")} TYPE VARCHAR(255)`
-    );
-
-    // Revert: drop user.phone
-    await query(
-      `ALTER TABLE ${driver.escapeIdentifier("user")} DROP COLUMN ${driver.escapeIdentifier("phone")}`
-    );
-
-    // Revert: drop post table
-    await query(`DROP TABLE IF EXISTS ${driver.escapeIdentifier("post")}`);
+  async down({ query }: MigrationContext): Promise<void> {
+    await query(`ALTER TABLE "user" DROP COLUMN "phone"`);
+    await query(`DROP TABLE IF EXISTS "post"`);
+    await query(`ALTER TABLE "user" ALTER COLUMN "email" TYPE character varying(255)`);
   }
 }
 ```
 
-The `down()` method reverses every change in the opposite order, so rolling back produces a clean undo.
+The `down()` method reverses every change, in an order the database accepts.
 
 ### Rename Detection
 
-SchemaDiff uses a heuristic to detect column renames. If you renamed `email` to `emailAddress` (same type, same table, one column removed and one added), it generates:
+SchemaDiff treats a removed and an added column as one renamed column when both have the same type and similar names, or when the new one names the old with `@Column({ renamedFrom })`. If you renamed `email` to `emailAddress`, it generates:
 
 ```sql
 ALTER TABLE "user" RENAME COLUMN "email" TO "emailAddress"
 ```
 
-instead of dropping `email` and adding `emailAddress` (which would lose all existing data).
+instead of dropping `email` and adding `emailAddress` (which would lose all existing data). A pair with unrelated names is written as a drop and an add, with the rename as a comment. See [Column Rename Detection](./migrations.md#column-rename-detection).
 
 ### Full Detection Summary
 
@@ -458,11 +439,15 @@ The `migrate:generate` command compares your entity definitions against the live
 
 - **New tables** -- entities not yet in the database
 - **Added columns** -- new `@Column()` decorators
-- **Dropped columns** -- columns removed from entities
+- **Dropped columns** -- columns removed from entities (the `DROP COLUMN` is commented out)
 - **Altered columns** -- type, length, nullable, or precision changes
-- **Renamed columns** -- intelligently matched by type and table (generates `RENAME COLUMN` instead of drop + add)
+- **Renamed columns** -- matched by table, type and similar name, or named with `renamedFrom` (generates `RENAME COLUMN` instead of drop + add)
+- **Indexes, foreign keys and column defaults** -- added or changed ones, and indexes the entity no longer declares
+- **Join tables** of `@ManyToMany`, and new values of PostgreSQL enum types
 
-Table removal is not part of it. A database holds tables that no entity list knows about -- other services, other connections, migration bookkeeping -- so "no entity for this table" is not evidence that the table is obsolete. `migrate:generate` never proposes `DROP TABLE`, and `synchronize` never drops a table in any mode; write that migration by hand.
+On SQLite, a change that `ALTER TABLE` cannot make becomes a migration that [recreates the table](./migrations.md#recreating-a-sqlite-table). [What the Schema Diff Does Not Compare](./migrations.md#what-the-schema-diff-does-not-compare) lists the rest.
+
+`migrate:generate` does not detect removed tables. A database holds tables that no entity list knows about -- other services, other connections, migration bookkeeping -- so "no entity for this table" is not evidence that the table is obsolete. `migrate:generate` never proposes `DROP TABLE`, and `synchronize` never drops a table in any mode; write that migration by hand.
 
 ## Next Steps
 

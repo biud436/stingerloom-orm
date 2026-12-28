@@ -290,9 +290,12 @@ CLI는 적용된 마이그레이션을 추적하려고 `__migrations` 테이블�
 CREATE TABLE "__migrations" (
   "id"          SERIAL PRIMARY KEY,
   "name"        VARCHAR(255) NOT NULL UNIQUE,
-  "executed_at" TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+  "executed_at" TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  "checksum"    VARCHAR(64)
 );
 ```
+
+`checksum`은 실행한 뒤에 수정된 마이그레이션을 찾는 데 씁니다([마이그레이션 수정 감지](./migrations.md#마이그레이션-수정-감지)).
 
 마이그레이션의 적용 여부는 이 테이블을 기준으로 판단합니다. `migrate:run`을 실행하면 CLI는 이 테이블을 읽고 이미 적용된 마이그레이션을 건너뜁니다. `migrate:rollback`을 실행하면 마지막 항목을 찾아 되돌립니다.
 
@@ -306,12 +309,13 @@ CREATE TABLE "__migrations" (
 
 ### 어드바이저리 잠금으로 막는 방법
 
-CLI는 마이그레이션을 실행하기 전에 데이터베이스 어드바이저리 잠금(database advisory lock)을 획득합니다. 어드바이저리 잠금은 파일이나 메모리가 아니라 데이터베이스 안에 존재하는 협력형 잠금입니다. 같은 잠금을 획득하려는 다른 프로세스는 첫 번째 프로세스가 잠금을 해제할 때까지 대기합니다.
+CLI는 마이그레이션을 실행하기 전에 데이터베이스 어드바이저리 잠금(database advisory lock)을 획득합니다. 어드바이저리 잠금은 같은 데이터베이스를 쓰는 모든 프로세스가 함께 확인하는 협력형 잠금입니다. 같은 잠금을 획득하려는 다른 프로세스는 첫 번째 프로세스가 잠금을 해제할 때까지 대기합니다.
 
 - **PostgreSQL:** `pg_advisory_lock(key)` / `pg_advisory_unlock(key)`
 - **MySQL:** `GET_LOCK(name, timeout)` / `RELEASE_LOCK(name)`
+- **SQLite:** 데이터베이스 파일과 같은 디렉터리에 잠금 파일을 생성하고 이 파일에서 배타 트랜잭션을 시작합니다. `app.db`의 잠금 파일은 `app.db-stingerloom_migration_lock`입니다. 이 디렉터리에는 쓰기 권한이 있어야 합니다. 인메모리 데이터베이스에는 잠금을 걸지 않습니다.
 
-잠금은 고정된 키를 씁니다. 그래서 모든 서버의 마이그레이션 프로세스가 데이터베이스를 거쳐 서로 조율됩니다. 다른 마이그레이션 프로세스가 이미 실행 중이면 CLI는 최대 10초간 대기한 뒤 `AdvisoryLockError`를 던집니다.
+잠금은 고정된 키를 씁니다. 그래서 모든 서버의 마이그레이션 프로세스가 데이터베이스를 거쳐 서로 조율됩니다. 다른 마이그레이션 프로세스가 이미 실행 중이면 CLI는 최대 10초간 대기합니다. 그때까지 잠금을 획득하지 못하면 `AdvisoryLockError`를 던집니다.
 
 그러므로 여러 서버에 동시에 배포해도 안전합니다. 서버 하나만 마이그레이션을 실행하고 나머지는 대기합니다.
 
@@ -390,7 +394,7 @@ await cli.close();
 
 **Step 1: 엔티티 메타데이터 읽기.** `entities` 배열을 스캔합니다. 그리고 모든 `@Entity()`와 `@Column()` 데코레이터를 읽어서 스키마가 *어떤 모습이어야 하는지* 파악합니다.
 
-**Step 2: 실제 데이터베이스 읽기.** `information_schema.tables`와 `information_schema.columns`를 쿼리해서 스키마가 *현재 어떤 모습인지* 파악합니다.
+**Step 2: 실제 데이터베이스 읽기.** 데이터베이스의 카탈로그에서 테이블, 컬럼, 인덱스, 외래 키를 조회합니다. 이 정보로 스키마가 *현재 어떤 모습인지* 파악합니다.
 
 **Step 3: 둘을 비교.** `SchemaDiff`가 모든 엔티티와 컬럼을 하나씩 확인하며 차이를 찾습니다.
 
@@ -399,66 +403,43 @@ await cli.close();
 | 코드에는 있지만 DB에 없는 엔티티 | 새 테이블: `CREATE TABLE` 필요 |
 | DB에는 있지만 코드에 없는 테이블 | *감지 안 함*: `migrate:generate`는 `DROP TABLE`을 제안하지 않음 |
 | 엔티티에는 있지만 테이블에 없는 컬럼 | 추가된 컬럼: `ALTER TABLE ADD COLUMN` 필요 |
-| 테이블에는 있지만 엔티티에 없는 컬럼 | 삭제된 컬럼: `ALTER TABLE DROP COLUMN` 필요 |
+| 테이블에는 있지만 엔티티에 없는 컬럼 | 삭제된 컬럼: `ALTER TABLE DROP COLUMN`을 주석으로 처리해서 씀 |
 | 컬럼의 타입/길이/nullable이 다른 경우 | 변경된 컬럼: `ALTER TABLE ALTER COLUMN` 필요 |
-| 같은 타입의 컬럼이 하나 삭제되고 하나 추가된 경우 | 이름 변경된 컬럼: `ALTER TABLE RENAME COLUMN` 필요 |
+| 타입이 같고 이름이 비슷한 컬럼이 하나 삭제되고 하나 추가된 경우 | 이름 변경된 컬럼: `ALTER TABLE RENAME COLUMN` 필요 |
+| 코드에 선언한 인덱스, 외래 키, `default`가 테이블과 다른 경우 | 인덱스, 제약 조건, 기본값: `CREATE INDEX`, `ADD CONSTRAINT`, `SET DEFAULT` 등 |
+| DB에 없는 `@ManyToMany` 조인 테이블 | 새 조인 테이블: `CREATE TABLE` 필요 |
 
 **Step 4: 마이그레이션 파일 생성.** 위 예시에서는 다음 파일이 생성됩니다.
 
 ```typescript
 import { Migration, MigrationContext } from "@stingerloom/orm";
 
-export class SchemaUpdate1711234567892 extends Migration {
-  async up({ query, driver }: MigrationContext) {
-    // New table: Post
-    await query(`
-      CREATE TABLE ${driver.escapeIdentifier("post")} (
-        ${driver.escapeIdentifier("id")} SERIAL PRIMARY KEY,
-        ${driver.escapeIdentifier("title")} VARCHAR(255),
-        ${driver.escapeIdentifier("content")} TEXT,
-        ${driver.escapeIdentifier("createdAt")} TIMESTAMP
-      )
-    `);
-
-    // Added column: user.phone
-    await query(
-      `ALTER TABLE ${driver.escapeIdentifier("user")} ADD COLUMN ${driver.escapeIdentifier("phone")} VARCHAR(255)`
-    );
-
-    // Altered column: user.email VARCHAR(255) -> VARCHAR(500)
-    await query(
-      `ALTER TABLE ${driver.escapeIdentifier("user")} ALTER COLUMN ${driver.escapeIdentifier("email")} TYPE VARCHAR(500)`
-    );
+export class AutoMigration_1711234567892 extends Migration {
+  async up({ query }: MigrationContext): Promise<void> {
+    await query(`ALTER TABLE "user" ADD COLUMN "phone" VARCHAR(255) NULL`);
+    await query(`ALTER TABLE "user" ALTER COLUMN "email" TYPE VARCHAR(500)`);
+    await query(`CREATE TABLE IF NOT EXISTS "public"."post" ("id" SERIAL NOT NULL PRIMARY KEY, "title" VARCHAR(255) NOT NULL, "content" TEXT NULL)`);
   }
 
-  async down({ query, driver }: MigrationContext) {
-    // Revert: user.email back to VARCHAR(255)
-    await query(
-      `ALTER TABLE ${driver.escapeIdentifier("user")} ALTER COLUMN ${driver.escapeIdentifier("email")} TYPE VARCHAR(255)`
-    );
-
-    // Revert: drop user.phone
-    await query(
-      `ALTER TABLE ${driver.escapeIdentifier("user")} DROP COLUMN ${driver.escapeIdentifier("phone")}`
-    );
-
-    // Revert: drop post table
-    await query(`DROP TABLE IF EXISTS ${driver.escapeIdentifier("post")}`);
+  async down({ query }: MigrationContext): Promise<void> {
+    await query(`ALTER TABLE "user" DROP COLUMN "phone"`);
+    await query(`DROP TABLE IF EXISTS "post"`);
+    await query(`ALTER TABLE "user" ALTER COLUMN "email" TYPE character varying(255)`);
   }
 }
 ```
 
-`down()` 메서드는 모든 변경을 역순으로 되돌립니다. 그래서 롤백하면 변경 전 상태로 깔끔하게 돌아갑니다.
+`down()` 메서드는 모든 변경을 되돌립니다. 순서는 데이터베이스가 받아들이는 순서를 따릅니다.
 
 ### 이름 변경 감지
 
-SchemaDiff는 휴리스틱으로 컬럼 이름 변경을 감지합니다. 예를 들어 `email`을 `emailAddress`로 바꿨다고 해 봅시다. 같은 테이블에서 같은 타입의 컬럼이 하나 삭제되고 하나 추가된 경우입니다. 이때 SchemaDiff는 다음 SQL을 생성합니다.
+SchemaDiff는 삭제된 컬럼과 추가된 컬럼의 타입이 같고 이름이 비슷하면 이름을 바꾼 컬럼으로 봅니다. 새 컬럼이 `@Column({ renamedFrom })`으로 이전 이름을 밝힌 경우도 같습니다. 예를 들어 `email`을 `emailAddress`로 바꾸면 다음 SQL을 생성합니다.
 
 ```sql
 ALTER TABLE "user" RENAME COLUMN "email" TO "emailAddress"
 ```
 
-`email`을 삭제하고 `emailAddress`를 추가하면 기존 데이터가 모두 사라집니다. 그래서 삭제와 추가 대신 이름 변경을 사용합니다.
+`email`을 삭제하고 `emailAddress`를 추가하면 기존 데이터가 모두 사라집니다. 그래서 삭제와 추가 대신 이름 변경을 사용합니다. 이름이 비슷하지 않은 쌍은 삭제와 추가로 쓰고 이름 변경은 주석으로 남깁니다. 자세한 내용은 [컬럼 이름 변경 감지](./migrations.md#컬럼-이름-변경-감지)에 있습니다.
 
 ### 감지 요약
 
@@ -466,11 +447,15 @@ ALTER TABLE "user" RENAME COLUMN "email" TO "emailAddress"
 
 - **새 테이블**: 데이터베이스에 아직 없는 엔티티
 - **추가된 컬럼**: 새로운 `@Column()` 데코레이터
-- **삭제된 컬럼**: 엔티티에서 제거된 컬럼
+- **삭제된 컬럼**: 엔티티에서 제거된 컬럼. `DROP COLUMN`은 주석으로 처리합니다.
 - **변경된 컬럼**: 타입, 길이, nullable, precision 변경
-- **이름 변경된 컬럼**: 타입과 테이블을 기준으로 매칭합니다. 삭제와 추가 대신 `RENAME COLUMN`을 생성합니다.
+- **이름 변경된 컬럼**: 같은 테이블에서 타입이 같고 이름이 비슷하거나 `renamedFrom`으로 이전 이름을 밝힌 컬럼. 삭제와 추가 대신 `RENAME COLUMN`을 생성합니다.
+- **인덱스, 외래 키, 컬럼 기본값**: 추가하거나 바꾼 항목과 엔티티에서 제거한 인덱스
+- **조인 테이블과 ENUM 값**: `@ManyToMany`의 조인 테이블과 PostgreSQL ENUM 타입에 추가한 값
 
-테이블 삭제는 여기에 포함되지 않습니다. 데이터베이스에는 엔티티 목록에 없는 테이블이 흔히 함께 있습니다. 다른 서비스의 테이블, 다른 연결이 쓰는 테이블, 마이그레이션 기록용 테이블이 그 예입니다. 그래서 테이블에 대응하는 엔티티가 없다고 해서 그 테이블이 쓸모없다고 볼 수는 없습니다. `migrate:generate`는 `DROP TABLE`을 제안하지 않습니다. `synchronize`도 어떤 모드에서든 테이블을 삭제하지 않습니다. 테이블 삭제는 마이그레이션을 직접 작성해서 처리하세요.
+SQLite에서 `ALTER TABLE`로 적용하지 못하는 변경이 있으면 [테이블을 다시 생성하는 마이그레이션](./migrations.md#sqlite-테이블-재생성)을 작성합니다. 비교하지 않는 항목은 [Schema Diff가 비교하지 않는 항목](./migrations.md#schema-diff가-비교하지-않는-항목)에 있습니다.
+
+테이블 삭제는 감지하는 항목에 포함되지 않습니다. 데이터베이스에는 엔티티 목록에 없는 테이블이 흔히 함께 있습니다. 다른 서비스의 테이블, 다른 연결이 쓰는 테이블, 마이그레이션 기록용 테이블이 그 예입니다. 그래서 테이블에 대응하는 엔티티가 없다고 해서 그 테이블이 쓸모없다고 볼 수는 없습니다. `migrate:generate`는 `DROP TABLE`을 제안하지 않습니다. `synchronize`도 어떤 모드에서든 테이블을 삭제하지 않습니다. 테이블 삭제는 마이그레이션을 직접 작성해서 처리하세요.
 
 ## 다음 단계
 

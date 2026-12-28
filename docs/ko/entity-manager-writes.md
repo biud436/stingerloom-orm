@@ -100,7 +100,7 @@ const users = await em.saveMany(User, [{ name: "Alice" }]);
 |--------|----------------|-----------|--------|
 | `insertMany()` | 전체 | 1 | `{ affected: number }` |
 | `insertManyAndReturn()` | PostgreSQL, SQLite 3.35+, MariaDB 10.5+ | 1 | 엔티티 인스턴스 배열 |
-| `saveMany()` | 전체 | 모든 행이 새 행이고 기본 키가 자동 생성되면 INSERT 1개와 다시 조회하는 SELECT 1개(PostgreSQL은 RETURNING), 그 밖에는 행당 1~2개 | 엔티티 인스턴스 배열 |
+| `saveMany()` | 전체 | 모든 행이 새 행이고 기본 키가 자동 생성되면 INSERT 1개와 다시 조회하는 SELECT 1개(PostgreSQL은 RETURNING). 모든 행이 이미 저장된 행이면 최대 500행마다 UPDATE 1개와 다시 조회하는 SELECT 1개(PostgreSQL은 RETURNING). 그 밖에는 행당 1~2개 | 엔티티 인스턴스 배열 |
 
 삽입한 행이 필요 없고 MySQL도 지원해야 하면 `insertMany()`를 쓰세요. 삽입한 행이 필요하고 대상이 PostgreSQL, SQLite, MariaDB 가운데 하나이면 `insertManyAndReturn()`을 씁니다. MySQL에서 삽입한 행이 필요하면 `saveMany()`를 씁니다. 새 엔티티와 기존 엔티티가 섞인 배치도 `saveMany()`로 처리합니다. 이때는 행마다 INSERT와 UPDATE 가운데 하나를 실행합니다.
 

@@ -1702,7 +1702,7 @@ JS number는 유효 숫자를 15자리 정도 담습니다. 그래서 `"number"`
 SQLite에는 정확한 십진수 저장 방식이 없습니다. `decimal` 컬럼은 NUMERIC affinity를 가지므로 값이 숫자로 정렬되고 비교됩니다. 하지만 값은 정수나 8바이트 부동소수로 저장되고 스케일도 강제되지 않습니다. `"string"` 모드에서는 SQLite가 반환한 값을 컬럼 스케일까지 0으로 채워 PostgreSQL·MySQL과 같은 모양으로 맞춥니다. 예를 들어 `19.9`는 `"19.90"`으로 읽힙니다.
 
 ::: warning 업그레이드 시 DDL 드리프트
-이번 릴리스 전까지 `double`은 MySQL에서 `DECIMAL(10, 2)`를 만들었고 PostgreSQL에서 `NUMERIC(10, 2)`를 만들었습니다. 이제 `double`로 선언된 기존 컬럼은 `DOUBLE` / `DOUBLE PRECISION`과 비교됩니다. 그리고 `synchronize: true`는 컬럼을 변환합니다. 이 변환은 좁히는 변경으로 보고되므로 `failOnDestructiveChange: true`이면 거부됩니다. 정확한 컬럼을 유지하려면 `@Column({ type: "decimal", precision: 10, scale: 2 })`처럼 지금의 정밀도와 스케일로 `decimal`을 선언하세요. 그러면 스키마는 그대로입니다. `precision` / `scale`을 선언한 `double`은 원래 `DECIMAL`이었습니다. 이런 컬럼은 이제 `decimal`로 선언하기 전까지 `register()`에서 실패합니다. SQLite는 영향이 없습니다. `double`은 예전에도 지금도 `REAL`입니다.
+4.0 이전의 `double`은 MySQL에서 `DECIMAL(10, 2)`를 만들었고 PostgreSQL에서 `NUMERIC(10, 2)`를 만들었습니다. 이제 `double`로 선언된 기존 컬럼은 `DOUBLE` / `DOUBLE PRECISION`과 비교됩니다. 그리고 `synchronize: true`는 컬럼을 변환합니다. 이 변환은 좁히는 변경으로 보고되므로 `failOnDestructiveChange: true`이면 거부됩니다. 정확한 컬럼을 유지하려면 `@Column({ type: "decimal", precision: 10, scale: 2 })`처럼 지금의 정밀도와 스케일로 `decimal`을 선언하세요. 그러면 스키마는 그대로입니다. `precision` / `scale`을 선언한 `double`은 원래 `DECIMAL`이었습니다. 이런 컬럼은 이제 `decimal`로 선언하기 전까지 `register()`에서 실패합니다. SQLite는 영향이 없습니다. `double`은 예전에도 지금도 `REAL`입니다.
 :::
 
 ### bigint 컬럼과 `bigintMode`
@@ -1878,7 +1878,7 @@ const PostSchema = new EntitySchema<Post>({
 | -------------- | ----------------- | -------------------------------------------------------------------- |
 | `"manyToOne"`  | `@ManyToOne()`    | `target`, 선택적으로 `joinColumn`, `eager`, `lazy`, `cascade`        |
 | `"oneToMany"`  | `@OneToMany()`    | `target`, `mappedBy`                                                 |
-| `"oneToOne"`   | `@OneToOne()`     | `target`, 선택적으로 `joinColumn`, `inverseSide`, `eager`, `cascade` |
+| `"oneToOne"`   | `@OneToOne()`     | `target`, 선택적으로 `joinColumn`, `inverseSide`, `eager`, `cascade`, `unique`(`false`면 조인 컬럼의 고유 인덱스를 생성하지 않음) |
 | `"manyToMany"` | `@ManyToMany()`   | `target`, 선택적으로 `joinTable` (소유측) 또는 `mappedBy` (역측)     |
 
 ### 고유 인덱스

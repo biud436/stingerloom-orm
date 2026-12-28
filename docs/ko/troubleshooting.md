@@ -10,7 +10,7 @@
 OrmError [ORM_NOT_CONNECTED]: Database connection has not been established.
 ```
 
-원인: `em.register()`가 끝나기 전에 쿼리 메서드를 호출했습니다.
+원인: `em.register()`가 끝나기 전에 쿼리 메서드를 호출했습니다. 메시지가 "The transaction this statement belongs to has ended"이면 [병렬 SQL 문](./transactions.md#statements-in-parallel)을 참고하세요.
 
 ```typescript
 // 잘못된 사용: register는 비동기입니다
@@ -25,7 +25,7 @@ const users = await em.find(User);
 
 ### "Connection refused" 또는 "ECONNREFUSED"
 
-데이터베이스 서버가 실행 중이 아니거나 호스트나 포트가 잘못되었습니다.
+데이터베이스 서버가 실행 중이 아니거나 호스트나 포트가 잘못되었습니다. `register()`는 `ORM_CONNECTION_FAILED`를 던지고 드라이버의 에러를 `cause`에 담습니다. 데이터베이스가 애플리케이션보다 늦게 시작한다면 [`retry`](./configuration.md#연결-재시도)를 설정하세요.
 
 ```bash
 # 데이터베이스가 실행 중인지 확인
@@ -512,6 +512,9 @@ OrmError: Invalid relation mapping (connection "default"):
 | `declares neither joinTable nor mappedBy` | `@ManyToMany`의 조인 테이블을 알 수 없습니다. | 소유 측에 `joinTable`을, 역방향 측에 `mappedBy`를 선언합니다. 대상 쪽에 이미 조인 테이블이 있으면 메시지에 그 속성이 나옵니다. |
 | `mappedBy "x" names Target.x, which declares no joinTable either` | `@ManyToMany` 양쪽이 서로를 `mappedBy`로 가리킵니다. | 한쪽의 `mappedBy`를 `joinTable`로 바꿉니다. |
 | `declares joinTable "x" with columns ..., but Other.prop already declares it with ...` | 두 `@ManyToMany`가 조인 테이블 하나를 서로 다른 컬럼이나 다른 테이블로 선언했습니다. 스키마에는 이름마다 테이블이 하나만 만들어지므로 두 번째 관계는 첫 번째 관계용 테이블을 쓰게 됩니다. `synchronize`가 스키마를 만들 때와 `migrate:generate`에서 검사합니다. | 관계마다 조인 테이블 이름을 따로 줍니다. 두 선언이 관계 하나의 양쪽이라면 한쪽에만 `joinTable`을 두고 다른 쪽은 `mappedBy`로 가리킵니다. |
+| `references "x", which is not a column of Target` | `references`나 `referencedColumn`에 적은 이름의 컬럼이 대상에 없습니다. | 대상의 속성 이름이나 컬럼 이름을 적습니다. |
+| `names @RelationColumn({ referencedColumn: "x" }), which @OneToOne does not support` | `@OneToOne`은 항상 기본 키를 참조합니다. | `@ManyToOne`에 `referencedColumn`을 쓰고 조인 컬럼에 `@UniqueIndex`를 붙입니다. |
+| `needs a single-column key on X, which has the composite primary key (...)` | 관계의 조인 컬럼은 하나인데 대상의 기본 키는 컬럼이 여러 개입니다. | [`@RelationColumn([...])`](./relations-composite-keys.md)에 키 컬럼마다 조인 컬럼을 하나씩 적습니다. 고유한 컬럼을 참조해도 됩니다. |
 | `targets X, which is not in this connection's entities` | 관계 대상이 `entities`에 없어서 테이블이 만들어지지 않습니다. | 대상을 `entities`에 추가합니다. 목록에 있는 클래스의 자식이나 부모는 목록에 있는 것으로 칩니다. |
 | `targets X, which is not an entity` | 대상 클래스에 `@Entity()`가 없습니다. | 데코레이터를 붙입니다. |
 | `targets undefined: the target class was not defined yet` | 클래스가 정의되기 전에 대상 썽크가 실행됐습니다. 대개 순환 임포트 때문입니다. | 대상을 `() => Target` 안에 둡니다. 그리고 단일 값 속성의 타입은 `Relation<Target>`으로 적습니다. |
@@ -551,7 +554,7 @@ posts!: Post[];
 
 SQLite는 다음을 지원하지 않습니다.
 
-- `ALTER COLUMN` (타입 변경, 이름 변경)
+- `ALTER COLUMN` (타입, null 허용 여부, 기본값 변경). 대신 `migrate:generate`가 [테이블을 다시 생성하는 마이그레이션](./migrations.md#sqlite-테이블-재생성)을 작성합니다. `synchronize`는 경고를 로그로 남깁니다.
 - `DROP COLUMN` (SQLite 3.35.0 이전)
 - `ENUM` 타입 (대신 `varchar` 사용)
 - 스키마 네임스페이스
@@ -574,13 +577,13 @@ await em.register({
 
 이 테이블 자체는 정상입니다. ORM은 적용한 마이그레이션을 추적하려고 `__migrations` 테이블을 생성합니다. 이 테이블이 이미 있다는 에러가 보인다면 여러 프로세스가 동시에 마이그레이션을 실행해서 생긴 경쟁 상태(race condition)일 가능성이 큽니다. 마이그레이션은 프로세스 하나에서만 실행하세요.
 
-### 생성된 마이그레이션에 TODO가 있음
+### 생성된 마이그레이션에 주석 처리된 SQL 문이 있음
 
-`migrate:generate`가 TODO 주석이 들어간 불완전한 SQL을 생성했다면 스키마 diff가 정확한 DDL을 결정하지 못했다는 뜻입니다. 실행하기 전에 생성된 파일을 직접 수정하세요.
+`migrate:generate`는 `DROP COLUMN`처럼 데이터를 잃는 SQL 문을 주석으로 처리합니다. 확실하지 않은 이름 변경도 주석으로 처리합니다. 하나씩 읽고 필요한 SQL 문의 주석을 해제한 다음 마이그레이션을 실행하세요.
 
 ```bash
 # 생성
-npx stingerloom migrate:generate -n AddUserEmail
+npx stingerloom migrate:generate --name AddUserEmail
 
 # 생성된 파일을 검토하고 수정한 다음 실행
 npx stingerloom migrate:run

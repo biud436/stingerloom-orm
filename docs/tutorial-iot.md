@@ -2073,7 +2073,7 @@ describe("Multi-Tenant Isolation", () => {
   });
 
   afterAll(async () => {
-    await em.propagateShutdown();
+    await em.propagateShutdown({ closeConnections: true });
   });
 
   it("tenant A cannot see tenant B data", async () => {
@@ -2143,7 +2143,7 @@ Before deploying to production, verify these critical points:
 | Tenant schema migration strategy | Required | Run `TenantMigrationRunner.syncTenantSchemas()` on deploy |
 | JWT public key rotation | Important | jwks-rsa caches keys — set `cache: true, rateLimit: true` |
 | Database backup schedule | Required | pg_dump with `--schema` flag for per-tenant backups |
-| Graceful shutdown | Required | Call `em.propagateShutdown()` in NestJS `onModuleDestroy()` |
+| Graceful shutdown | Required | Call `em.propagateShutdown({ closeConnections: true })` in NestJS `onModuleDestroy()` |
 
 ### Graceful Shutdown
 
@@ -2157,13 +2157,13 @@ export class AppModule implements OnModuleDestroy {
   constructor(@Inject(EntityManager) private readonly em: EntityManager) {}
 
   async onModuleDestroy() {
-    await this.em.propagateShutdown();
+    await this.em.propagateShutdown({ closeConnections: true });
     console.log("ORM connections closed gracefully.");
   }
 }
 ```
 
-`propagateShutdown()` closes all database connections, clears event listeners and subscribers, and releases query tracker resources. Without this, your process may hang on shutdown with dangling PostgreSQL connections. In containerized environments (Docker, Kubernetes), a dangling connection prevents the container from stopping cleanly, which can lead to forced kills and data loss during in-flight transactions.
+`propagateShutdown({ closeConnections: true })` closes the database connections, clears event listeners and subscribers, and releases query tracker resources. Without this, your process may hang on shutdown with dangling PostgreSQL connections. In containerized environments (Docker, Kubernetes), a dangling connection prevents the container from stopping cleanly, which can lead to forced kills and data loss during in-flight transactions.
 
 ## Next Steps
 

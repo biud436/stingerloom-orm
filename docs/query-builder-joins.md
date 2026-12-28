@@ -392,7 +392,7 @@ All references are resolved through the alias registry — `u.col("firstName")` 
 | `leftJoin()` | `LEFT JOIN` | Include rows even if the joined table has no match |
 | `innerJoin()` | `INNER JOIN` | Only rows that have a match in both tables |
 | `rightJoin()` | `RIGHT JOIN` | Include all rows from the joined table |
-| `leftJoinRelation()` | `LEFT JOIN` | Auto ON from `@ManyToOne` / `@OneToMany` metadata |
+| `leftJoinRelation()` | `LEFT JOIN` | Auto ON from `@ManyToOne` / `@OneToMany` / `@OneToOne` metadata |
 | `innerJoinRelation()` | `INNER JOIN` | Auto ON from relation metadata |
 
 ## Next Steps

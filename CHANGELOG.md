@@ -186,6 +186,7 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
 
 ### Internal
 
+- **`docs:check` finds members a reference page leaves out.** It checked only that documented names exist, so options and methods added since 3.0 were missing from the API reference and the configuration reference without a warning. An `interface` or `class` restated on those two pages now has to list every public member, unless a `// ...` comment says it is a part. The missing members are documented.
 - **`SelectQueryBuilder` is split across files.** Its 5,500 lines now sit in five base classes under `src/core/select-query-builder/`: state and column resolution, joins and relation subqueries, inheritance mapping, SQL rendering, and the methods that run the query. `SelectQueryBuilder` keeps the fluent API and `clone()`. The base classes are not exported from the package. The public and protected members that subclasses use are unchanged, and a test pins them with their types.
 
 ## [4.0.0] — 2026-12-05

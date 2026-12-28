@@ -419,7 +419,7 @@ external!: ExternalEntity;
 SQLite는 `ALTER TABLE ... ADD FOREIGN KEY`를 지원하지 않습니다. 그래서 SQLite에서는 스키마 동기화가 외래 키 제약 조건을 `CREATE TABLE` 문에 직접 넣습니다. `@ManyToMany` 조인 테이블과 TPT 상속에서 자식 테이블이 루트 테이블을 가리키는 외래 키도 마찬가지입니다. 이 방식에는 두 가지 결과가 따릅니다.
 
 - 외래 키 제약 조건은 테이블을 생성할 때만 함께 만들어집니다. 테이블이 이미 있는 엔티티에 관계를 추가하면 `synchronize`는 조인 컬럼만 추가합니다. 데이터베이스 수준의 제약 조건은 생기지 않습니다. `migrate:generate`는 제약 조건을 포함해 테이블을 다시 생성하는 마이그레이션을 작성합니다([SQLite 테이블 재생성](./migrations.md#sqlite-테이블-재생성) 참고).
-- SQLite는 연결에서 `PRAGMA foreign_keys = ON`을 실행해야만 외래 키 제약 조건을 강제합니다. 제약 조건 선언은 이 설정과 관계없이 DDL에 들어갑니다.
+- SQLite는 `PRAGMA foreign_keys = ON`을 실행한 연결에서만 외래 키 제약 조건을 검사합니다. ORM은 연결을 열 때마다 이 PRAGMA를 실행합니다. 같은 파일을 쓰는 다른 클라이언트는 직접 실행해야 합니다.
 
 ### ESM에서의 상호 참조 (`Relation<T>`)
 
@@ -618,7 +618,7 @@ SELECT * FROM "owner" WHERE "id" = 3;
 | 전략 | 고양이 50마리와 주인을 조회하는 쿼리 수 | 적합한 경우 |
 |------|--------------------------------------|-------------|
 | 로딩 없음 | 1 (주인 없음) | 관계가 필요 없을 때 |
-| `relations: ["owner"]` | 2 (고양이 + 주인) | 쿼리별 명시적 제어가 필요할 때 |
+| `relations: ["owner"]` | 1 (JOIN) | 쿼리별 명시적 제어가 필요할 때 |
 | `eager: true` | 1 (JOIN) | 관계가 항상 필요할 때 |
 | `lazy: true` | 1 ~ 51 (접근에 따라 다름) | 관계가 거의 필요 없을 때 |
 
@@ -687,12 +687,12 @@ CREATE TABLE "user" (
   "profile_id" INTEGER
 );
 
+CREATE UNIQUE INDEX "uq_user_profile_id" ON "user" ("profile_id");
+
 ALTER TABLE "user"
   ADD CONSTRAINT "fk_user_profile_id_c3d4e5f6"
   FOREIGN KEY ("profile_id") REFERENCES "profile" ("id")
   ON DELETE NO ACTION ON UPDATE NO ACTION;
-
-CREATE UNIQUE INDEX "uq_user_profile_id" ON "user" ("profile_id");
 ```
 
 user 테이블에는 고유 인덱스가 걸린 `profile_id` 컬럼이 생성됩니다. `eager: true`이므로 User를 조회할 때 Profile도 함께 로드됩니다.

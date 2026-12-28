@@ -199,16 +199,11 @@ console.log("Columns to drop:", diff.dropColumns);
 
 **Step 2: Auto-generate migrations**
 
-```typescript
-import { SchemaDiff, SchemaDiffMigrationGenerator } from "@stingerloom/orm";
-
-const diff = await new SchemaDiff().diff([User, Post], em, "postgres");
-const generator = new SchemaDiffMigrationGenerator();
-const content = generator.generate(diff, "postgres");
-const file = await generator.save(content, "./migrations");
-
-console.log(`Migration written to ${file}`);
+```bash
+npx stingerloom migrate:generate --name InitialDifferences
 ```
+
+The command also writes the indexes, foreign keys and column defaults of existing tables. `SchemaDiff` in your own code compares them only with [its options](./migrations.md#using-the-programmatic-api) turned on.
 
 **Step 3: Set up migration CLI**
 
@@ -507,19 +502,20 @@ queryTimeout: 30000
 `propagateShutdown()` safely cleans up `EntityManager`'s internal state.
 
 ```typescript
-em.propagateShutdown(); // This method performs:
+await em.propagateShutdown({ closeConnections: true }); // This method performs:
 // - Remove event listeners (removeAllListeners)
 // - Unsubscribe EntitySubscribers
 // - Reset dirty entities cache
 // - Clean up QueryTracker
-// - Clean up ReplicationRouter
+// - Close the replica pools
+// - Close the main pool (closeConnections: true)
 ```
 
-DB connection pool shutdown is handled through `DatabaseClient`.
+Without `closeConnections: true` the main connection pool stays open, and an idle pool can keep the process from exiting.
 
 ### NestJS `onApplicationShutdown` Integration Example
 
-Graceful Shutdown is already implemented in the ORM service of the example project (`examples/nestjs-cats/`).
+`StingerloomOrmModule` does this for you: it closes its own pool in `onApplicationShutdown` ([NestJS](./nestjs.md)). Write the hook yourself only when you register an `EntityManager` without the module.
 
 ```typescript
 // stingerloom-orm.service.ts
@@ -541,9 +537,8 @@ export class StingerloomOrmService
   }
 
   async onApplicationShutdown(): Promise<void> {
-    // 1. Clean up EntityManager internal state
-    await this.entityManager.propagateShutdown();
-    // 2. DB connection pool shutdown is handled automatically by DatabaseClient
+    // Clean up the EntityManager and close its connection pool
+    await this.entityManager.propagateShutdown({ closeConnections: true });
     console.log("ORM connection released");
   }
 }
@@ -565,7 +560,7 @@ async function main() {
   // Register Graceful Shutdown handler
   const shutdown = async (signal: string) => {
     console.log(`${signal} received — shutting down...`);
-    await em.propagateShutdown();
+    await em.propagateShutdown({ closeConnections: true });
     process.exit(0);
   };
 

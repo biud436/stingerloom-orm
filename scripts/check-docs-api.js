@@ -20,6 +20,11 @@
  *   - an `interface` restating an exported type declares only properties
  *     the type has, and an `enum` restating an exported enum lists all of
  *     its members with their values;
+ *   - on the reference pages (REFERENCE_PAGES), an `interface` or `class`
+ *     restating an exported type also leaves no public member out, unless a
+ *     comment in it starts with `...` (`// ...plus the join methods`).
+ *     `@internal` and `@deprecated` members may be left out. A `type`
+ *     restating a union of strings lists all of them;
  *   - the method tables of api-reference.md name real members with the
  *     required parameters the source declares, its `Export` tables name real
  *     exports, and decorator rows (`@Name(a, b?)`) in any table match the
@@ -43,6 +48,10 @@ const SRC = path.join(ROOT, "src") + path.sep;
 const PKG = "@stingerloom/orm";
 const SKIP_MARKER = "<!-- check-docs-api: skip -->";
 const CODE_LANGS = new Set(["ts", "typescript", "js", "javascript", "tsx", "mts"]);
+/** Pages that promise the whole of a type they restate, in every language. */
+const REFERENCE_PAGES = new Set(["api-reference.md", "configuration.md"]);
+/** `// ...plus the join methods`: the block says that it leaves members out. */
+const LEFT_OUT_MARKER = /^\s*\/\/\s*(?:\.\.\.|\u2026)/m;
 
 // ── The API, as src/ declares it ───────────────────────────────────────
 
@@ -142,6 +151,27 @@ function memberOf(type, name) {
   if (symbol && isPublic(symbol)) return symbol;
   if (type === ENTITY_MANAGER && PLUGIN_MEMBERS.has(name)) return PLUGIN_MEMBERS.get(name);
   return undefined;
+}
+
+/**
+ * The properties of a type by name. A union of options types
+ * (`ServerDatabaseClientOptions | SqliteDatabaseClientOptions`) has those of
+ * every variant, not only the shared ones.
+ */
+function propertiesOf(type) {
+  const properties = new Map();
+  for (const variant of type.isUnion() ? type.types : [type]) {
+    for (const property of checker.getPropertiesOfType(variant)) {
+      if (!properties.has(property.getName())) properties.set(property.getName(), property);
+    }
+  }
+  return properties;
+}
+
+/** Whether a page that restates the whole type has to list the member. */
+function belongsInReference(symbol) {
+  if (!isPublic(symbol) || symbol.getName().startsWith("_")) return false;
+  return !symbol.getJsDocTags(checker).some((tag) => tag.name === "internal" || tag.name === "deprecated");
 }
 
 function typeOfSymbol(symbol) {
@@ -557,12 +587,51 @@ function checkBlock(report, block, scope) {
     if (!symbol || !(symbol.flags & (ts.SymbolFlags.Interface | ts.SymbolFlags.TypeAlias)) || !declaredInSrc(symbol)) return;
     const type = checker.getDeclaredTypeOfSymbol(symbol);
     if (checker.getIndexInfosOfType(type).length) return;
-    const names = new Set(checker.getPropertiesOfType(type).map((p) => p.getName()));
-    if (names.size === 0) return;
+    const properties = propertiesOf(type);
+    if (properties.size > 0) checkMembers(node, properties);
+  };
+
+  /** Reports documented members the type lacks and, on a reference page, those left out. */
+  const checkMembers = (node, properties) => {
+    const documented = new Set();
     for (const member of node.members) {
       const name = member.name && (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) ? member.name.text : undefined;
-      if (name !== undefined && !names.has(name)) report(lineOf(member), `${node.name.text}.${name} does not exist`);
+      if (name === undefined) continue;
+      documented.add(name);
+      if (!properties.has(name)) report(lineOf(member), `${node.name.text}.${name} does not exist`);
     }
+    if (!scope.isReference || LEFT_OUT_MARKER.test(node.getText(source))) return;
+    const missing = [...properties].filter(([name, symbol]) => !documented.has(name) && belongsInReference(symbol));
+    if (missing.length) report(lineOf(node), `${node.name.text} leaves out ${missing.map(([name]) => name).join(", ")}`);
+  };
+
+  /** `class MigrationCli { ... }` restating an exported class, on a reference page. */
+  const visitClass = (node) => {
+    const symbol = scope.isReference && node.name && ROOT_EXPORTS.get(node.name.text);
+    if (!symbol || !(symbol.flags & ts.SymbolFlags.Class) || !declaredInSrc(symbol)) return;
+    const properties = propertiesOf(checker.getDeclaredTypeOfSymbol(symbol));
+    for (const property of checker.getPropertiesOfType(typeOfSymbol(symbol))) {
+      if (declaredInSrc(property) && !properties.has(property.getName())) properties.set(property.getName(), property);
+    }
+    checkMembers(node, properties);
+  };
+
+  /** `type MigrationCommand = "migrate:run" | ...` restating a union of strings. */
+  const visitTypeAlias = (node) => {
+    const symbol = ROOT_EXPORTS.get(node.name.text);
+    if (!symbol || !(symbol.flags & ts.SymbolFlags.TypeAlias) || !declaredInSrc(symbol)) return;
+    const members = ts.isUnionTypeNode(node.type) ? node.type.types : [node.type];
+    if (!members.every((m) => ts.isLiteralTypeNode(m) && ts.isStringLiteral(m.literal))) return;
+    const type = checker.getDeclaredTypeOfSymbol(symbol);
+    const variants = type.isUnion() ? type.types : [type];
+    if (!variants.every((t) => t.isStringLiteral())) return;
+    const documented = new Set(members.map((m) => m.literal.text));
+    const declared = new Set(variants.map((t) => t.value));
+    for (const member of members) {
+      if (!declared.has(member.literal.text)) report(lineOf(member), `"${member.literal.text}" is not a ${node.name.text}`);
+    }
+    const missing = [...declared].filter((value) => !documented.has(value));
+    if (missing.length) report(lineOf(node), `${node.name.text} leaves out ${missing.map((v) => `"${v}"`).join(", ")}`);
   };
 
   /**
@@ -602,6 +671,8 @@ function checkBlock(report, block, scope) {
     if (ts.isDecorator(node)) visitDecorator(node);
     if (ts.isInterfaceDeclaration(node)) visitInterface(node);
     if (ts.isEnumDeclaration(node)) visitEnum(node);
+    if (ts.isClassDeclaration(node)) visitClass(node);
+    if (ts.isTypeAliasDeclaration(node)) visitTypeAlias(node);
 
     // Children first, so a call's receiver is typed before the call itself.
     ts.forEachChild(node, visit);
@@ -803,9 +874,10 @@ function main() {
   for (const file of files) {
     const lines = fs.readFileSync(file, "utf-8").split("\n");
     const report = (line, message) => problems.push(`${path.relative(ROOT, file)}:${line}  ${message}`);
-    const scope = { imported: new Map(), locals: new Map() };
+    const page = path.basename(file);
+    const scope = { imported: new Map(), locals: new Map(), isReference: REFERENCE_PAGES.has(page) };
     for (const block of codeBlocks(lines)) checkBlock(report, block, scope);
-    checkTables(report, lines, path.basename(file) === "api-reference.md");
+    checkTables(report, lines, page === "api-reference.md");
   }
 
   for (const problem of problems) console.error(problem);

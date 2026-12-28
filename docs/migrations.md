@@ -602,6 +602,14 @@ const diff = await schemaDiff.diff(
   [User, Post, Comment],   // your entity classes
   queryRunner,              // something with a .query() method
   "postgres",               // dialect: "postgres" | "mysql" | "sqlite"
+  undefined,                // PostgreSQL schema (default: "public")
+  {                         // what migrate:generate turns on; without it, only tables and columns
+    detectIndexes: true,
+    detectForeignKeys: true,
+    detectDefaults: true,
+    detectJoinTables: true,
+    detectTableRebuilds: true,   // SQLite
+  },
 );
 
 console.log(diff.addTables);      // ["comment"]
@@ -610,17 +618,12 @@ console.log(diff.addColumns);     // [{ tableName: "users", columnName: "phone",
 console.log(diff.renamedColumns); // [{ tableName: "users", oldColumnName: "phone", newColumnName: "mobile", ... }]
 
 // Step 2: Generate migration code from the diff
-if (diff.addTables.length === 0 &&
-    diff.dropTables.length === 0 &&
-    diff.addColumns.length === 0 &&
-    diff.dropColumns.length === 0 &&
-    diff.alterColumns.length === 0 &&
-    (diff.renamedColumns?.length ?? 0) === 0) {
+const generator = new SchemaDiffMigrationGenerator();
+if (generator.dryRun(diff, "postgres").up.length === 0) {
   console.log("No schema changes");
   return;
 }
 
-const generator = new SchemaDiffMigrationGenerator();
 const content = generator.generate(diff, "postgres");
 await generator.save(content, "./migrations");
 ```
@@ -751,7 +754,7 @@ The refused pairs are on the diff result too, as `renameCandidates`, each with t
 
 > A rename is subject to `synchronize.failOnDestructiveChange`: with that flag on, synchronize refuses to rename and throws `ORM_SCHEMA_SYNC_DESTRUCTIVE_CHANGE` rather than move data at boot.
 
-> Schema Diff detects additions, deletions, and renames of tables and columns. Column type changes (e.g., changing VARCHAR to TEXT) are detected as `alterColumns` in the diff result. `synchronize: true` and `migrate:generate` turn them into SQL, so check first that the existing values fit the new type. On SQLite, `synchronize` logs a warning and skips them.
+> Schema Diff detects new tables, and additions, deletions and renames of columns. `migrate:generate` also compares indexes, foreign keys, defaults and join tables. Column type changes (e.g., changing VARCHAR to TEXT) are detected as `alterColumns` in the diff result. `synchronize: true` and `migrate:generate` turn them into SQL, so check first that the existing values fit the new type. On SQLite, `synchronize` logs a warning and skips them.
 
 ### ENUM Value Synchronization (PostgreSQL)
 
@@ -1031,7 +1034,7 @@ A restart after an edit that the diff does not compare would look like a success
 INFO [SchemaRegistrar] [sync] synchronize does not apply these to existing tables: changed column defaults, removed or redefined indexes. Write a migration for them (see docs/migrations.md#what-the-schema-diff-does-not-compare).
 ```
 
-`migrate:generate` logs a similar list after it runs, naming only the index, default and foreign key action changes it does not compare. Write those changes as a migration by hand; [Adding an Index](#adding-an-index) shows the shape.
+`migrate:generate` logs a similar list after it runs: removed column defaults, the index changes it does not compare, and changed computed column expressions. Write those changes as a migration by hand; [Adding an Index](#adding-an-index) shows the shape.
 
 ---
 

@@ -536,7 +536,7 @@ await em.delete(Payment, { amount: 0 });                    // one DELETE per co
 | `softDelete` / `restore` | Stamps or clears `@DeletedAt` in every concrete table |
 | `delete` / `deleteMany` | One `DELETE` per concrete table; `affected` is the sum |
 | `updateMany` with `orderBy` / `limit` | Rejected with `OrmError` (`UNSUPPORTED_OPERATION`): a limit applies per statement and has no hierarchy-wide meaning. Run it on a concrete subclass instead |
-| `save` on the root class | Writes the root table only (the root is a concrete class, not a view of its children) |
+| `save` on the root class | Writes an object of a subclass to that subclass's table, and any other object to the root table ([Saving a Subclass Through the Root](./inheritance-mapping.md#saving-a-subclass-through-the-root)) |
 
 Each per-table statement runs inside the same transaction, so a root-level `delete()` either removes the matching rows from every table or from none.
 

@@ -199,16 +199,11 @@ console.log("Columns to drop:", diff.dropColumns);
 
 **Step 2: 마이그레이션 자동 생성**
 
-```typescript
-import { SchemaDiff, SchemaDiffMigrationGenerator } from "@stingerloom/orm";
-
-const diff = await new SchemaDiff().diff([User, Post], em, "postgres");
-const generator = new SchemaDiffMigrationGenerator();
-const content = generator.generate(diff, "postgres");
-const file = await generator.save(content, "./migrations");
-
-console.log(`Migration written to ${file}`);
+```bash
+npx stingerloom migrate:generate --name InitialDifferences
 ```
+
+이 명령은 기존 테이블의 인덱스, 외래 키, 컬럼 기본값도 마이그레이션에 씁니다. 코드에서 `SchemaDiff`를 직접 쓸 때는 [옵션](./migrations.md#프로그래밍-방식-api)을 켜야 이 항목을 비교합니다.
 
 **Step 3: 마이그레이션 CLI 설정**
 
@@ -507,19 +502,20 @@ queryTimeout: 30000
 `propagateShutdown()`은 `EntityManager`의 내부 상태를 안전하게 정리합니다.
 
 ```typescript
-em.propagateShutdown(); // This method performs:
+await em.propagateShutdown({ closeConnections: true }); // This method performs:
 // - Remove event listeners (removeAllListeners)
 // - Unsubscribe EntitySubscribers
 // - Reset dirty entities cache
 // - Clean up QueryTracker
-// - Clean up ReplicationRouter
+// - Close the replica pools
+// - Close the main pool (closeConnections: true)
 ```
 
-DB 연결 풀은 `DatabaseClient`에서 종료합니다.
+`closeConnections: true`가 없으면 주 연결 풀은 열린 채로 남습니다. 그러면 유휴 상태의 풀 때문에 프로세스가 종료되지 않을 수 있습니다.
 
 ### NestJS `onApplicationShutdown` 연동 예제
 
-Graceful Shutdown은 예제 프로젝트 `examples/nestjs-cats/`의 ORM 서비스에 이미 구현되어 있습니다.
+`StingerloomOrmModule`에는 종료 처리가 이미 들어 있습니다. 모듈은 `onApplicationShutdown`에서 자기 풀을 닫습니다([NestJS](./nestjs.md) 참고). 모듈 없이 `EntityManager`를 직접 등록할 때만 훅을 작성하세요.
 
 ```typescript
 // stingerloom-orm.service.ts
@@ -541,9 +537,8 @@ export class StingerloomOrmService
   }
 
   async onApplicationShutdown(): Promise<void> {
-    // 1. Clean up EntityManager internal state
-    await this.entityManager.propagateShutdown();
-    // 2. DB connection pool shutdown is handled automatically by DatabaseClient
+    // Clean up the EntityManager and close its connection pool
+    await this.entityManager.propagateShutdown({ closeConnections: true });
     console.log("ORM connection released");
   }
 }
@@ -565,7 +560,7 @@ async function main() {
   // Register Graceful Shutdown handler
   const shutdown = async (signal: string) => {
     console.log(`${signal} received — shutting down...`);
-    await em.propagateShutdown();
+    await em.propagateShutdown({ closeConnections: true });
     process.exit(0);
   };
 

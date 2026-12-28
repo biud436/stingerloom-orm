@@ -513,7 +513,7 @@ CREATE INDEX "idx_users_profile_tags_gin"
   ON "users" USING gin ((profile -> 'tags') jsonb_path_ops);
 ```
 
-`path` is dot-bracket (`"contact.email"`, `"tags[0]"`); omit it to index the whole column. `using: "btree"` suits a single scalar leaf for equality/range. MySQL and SQLite emit no DDL (a warning is logged). See [JSON Path Indexes](./entities.md#json-path-indexes-jsonindex) for the full option reference, and [Query Builder — JSON](./query-builder-json.md) for operators that line up with these indexes.
+`path` is dot-bracket (`"contact.email"`, `"tags[0]"`); omit it to index the whole column. `using: "btree"` suits a single scalar leaf for equality/range. MySQL and SQLite create no index; on MySQL / MariaDB `synchronize` logs a warning. See [JSON Path Indexes](./entities.md#json-path-indexes-jsonindex) for the full option reference, and [Query Builder — JSON](./query-builder-json.md) for operators that line up with these indexes.
 
 ## Optimistic locking
 
@@ -782,8 +782,8 @@ export interface Post extends InferEntity<typeof Post> {}     // author?: Author
 export type Tag = InferEntity<typeof Tag>;
 ```
 
-::: warning Declare the foreign-key column
-A `manyToOne` / owning `oneToOne` needs its foreign-key column declared as a real column (`authorId: t.int().name("author_id")`) so it is created during schema sync — exactly as the decorator API pairs `@ManyToOne` with a `@Column`/`@RelationColumn` for the FK. The relation's `joinColumn` then points at that column. Alternatively, pass `relationColumn: { … }` in the relation options to declare the FK metadata inline.
+::: tip When to declare the foreign-key column
+With `joinColumn` alone, the schema gets a nullable foreign-key column with the type of the key it references. Declare the column yourself (`authorId: t.int().name("author_id")`) to read the key as a property, make it NOT NULL or choose its type, exactly as the decorator API pairs `@ManyToOne` with a `@Column`/`@RelationColumn`. The relation's `joinColumn` then points at that column. Alternatively, pass `relationColumn: { … }` in the relation options to declare the FK metadata inline.
 :::
 
 ### Mutual references
@@ -1116,13 +1116,13 @@ Each abstract `ColumnType` is translated to a concrete database type by the driv
 
 **My relation field is always `undefined`.** Relations are optional and lazy — request them with `relations: ["author"]` on the query. Without it, the field is not loaded.
 
-**The FK column is missing from the table.** A `manyToOne`/owning `oneToOne` does not create its own FK column; declare it as a real column (`authorId: t.int().name("author_id")`) and point `joinColumn` at it, or pass `relationColumn` in the relation options.
+**The foreign key is not a property of the entity.** A `manyToOne`/owning `oneToOne` creates its FK column in the table, but the row type has no property for it. Declare it as a real column (`authorId: t.int().name("author_id")`) and point `joinColumn` at it, or pass `relationColumn` in the relation options.
 
 **My lifecycle hook never runs.** Hooks fire on instances. Save `new MyEntity({ … })`, not a plain object literal — see [Lifecycle hooks](#lifecycle-hooks).
 
 **A computed column isn't in the created table.** Check the ORM version — current versions create generated columns during runtime `synchronize`; on versions up to 2.0 the DDL only came from the migration CLI (`migrate:generate`). Also note PostgreSQL creates them as STORED only, and older SQLite rejects `ALTER TABLE ADD COLUMN ... STORED` on existing tables (the error is reported through `continueOnError` handling).
 
-**Am I really decorator-free?** Define every entity with `defineEntity` (or `EntitySchema`) and run a dry sync — it logs the DDL it *would* run without touching the database, confirming every column, index, and relation resolved without any compiler-emitted metadata:
+**Am I really decorator-free?** Define every entity with `defineEntity` (or `EntitySchema`) and run a dry sync. It changes nothing in the database, but `register()` still checks every relation and throws on one it cannot resolve, so a clean run shows that the relations resolved without any compiler-emitted metadata:
 
 ```typescript
 await em.register({ entities: [User, Post, /* … */], synchronize: "dry-run" });

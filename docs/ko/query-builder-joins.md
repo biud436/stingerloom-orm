@@ -381,7 +381,7 @@ qb.where(u.col("age"), ">=", 18);
 | `leftJoin()` | `LEFT JOIN` | 조인 대상에 매칭이 없어도 왼쪽 행을 남기고 싶을 때 |
 | `innerJoin()` | `INNER JOIN` | 양쪽 모두 매칭되는 행만 필요할 때 |
 | `rightJoin()` | `RIGHT JOIN` | 조인 대상의 모든 행을 남기고 싶을 때 |
-| `leftJoinRelation()` | `LEFT JOIN` | `@ManyToOne` / `@OneToMany` 메타데이터로 ON 자동 생성 |
+| `leftJoinRelation()` | `LEFT JOIN` | `@ManyToOne` / `@OneToMany` / `@OneToOne` 메타데이터로 ON 자동 생성 |
 | `innerJoinRelation()` | `INNER JOIN` | 관계 메타데이터로 ON 자동 생성 |
 
 ## 다음 단계

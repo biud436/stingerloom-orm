@@ -2,6 +2,8 @@
 
 This guide walks you through installing Stingerloom ORM, defining your first entity, and performing create/read/update/delete operations step by step. It should take about 5 minutes.
 
+This site describes version 4.0. If `npm ls @stingerloom/orm` shows 3.x in your project, read the [3.x docs](https://github.com/biud436/stingerloom-orm/tree/v3.0.0/docs), or see [Upgrading to 4.0](./upgrade-4.0.md).
+
 ## What Is an ORM?
 
 When you write a web application, your data lives in two very different worlds. In your TypeScript code, data lives in **objects** -- classes with properties and methods. In your database, data lives in **tables** -- rows and columns of raw values.

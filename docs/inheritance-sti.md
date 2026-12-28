@@ -99,6 +99,8 @@ If you omit `@DiscriminatorColumn`, Stingerloom creates a column named `"dtype"`
 
 A child shares the root's table, so it cannot name one of its own: `@Entity({ name: "..." })` on a child with a name other than the root's table throws `ORM_SCHEMA_ERROR` when the class is declared.
 
+The indexes a child declares (`@Index`, `@UniqueIndex`, `@FullTextIndex`) are created on the root's table. The rows of the other children hold NULL in the child's columns, and NULLs do not count as duplicates in a unique index.
+
 ## INSERT -- How Discriminator Values Are Set
 
 You never set the discriminator value yourself. The ORM reads it from `@DiscriminatorValue("credit_card")` and injects it into every INSERT automatically.
@@ -641,7 +643,7 @@ DELETE FROM "payment" WHERE "payment_type" = 'credit_card';
 | Polymorphic queries are trivial | Table grows wide with many child types |
 | Single INSERT/UPDATE/DELETE statement | No DB-level NOT NULL enforcement for child fields |
 | `instanceof` checks work at runtime | Schema becomes confusing with 10+ child types |
-| One index covers the entire hierarchy | Cannot add a UNIQUE constraint on a child-only column across all rows |
+| One index covers the entire hierarchy | A unique index on a child-only column does not make the column required: the rows of other children hold NULL there |
 
 ## When to Use STI
 

@@ -578,7 +578,7 @@ await em.delete(Payment, { amount: 0 });                    // 구체 테이블�
 | `softDelete` / `restore` | 모든 구체 테이블에서 `@DeletedAt` 값을 기록하거나 비움 |
 | `delete` / `deleteMany` | 구체 테이블마다 `DELETE` 한 번, `affected`는 합산 |
 | `orderBy` / `limit`가 있는 `updateMany` | `OrmError`(`UNSUPPORTED_OPERATION`)로 거부합니다. limit는 SQL 문마다 적용되므로 계층 전체로는 의미가 없습니다. 구체 서브클래스에서 실행하세요 |
-| 루트 클래스 `save` | 루트 테이블에만 씁니다. 루트는 자식을 모아 보여 주는 뷰가 아니라 그 자체로 구체 클래스입니다 |
+| 루트 클래스 `save` | 서브클래스의 객체는 그 서브클래스의 테이블에 쓰고 그 밖의 객체는 루트 테이블에 씁니다([루트로 서브클래스 저장하기](./inheritance-mapping.md#루트로-서브클래스-저장하기)) |
 
 테이블별 SQL 문은 모두 같은 트랜잭션 안에서 실행됩니다. 그래서 루트의 `delete()`는 조건에 맞는 행을 모든 테이블에서 삭제하거나 어느 테이블에서도 삭제하지 않습니다.
 

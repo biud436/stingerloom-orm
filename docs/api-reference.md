@@ -256,6 +256,7 @@ interface FindOption<T> {
   useMaster?: boolean;
   lock?: LockMode;
   cache?: boolean | number | { ttl?: number; tag?: string };  // opt-in query result cache
+  withoutTenantScope?: boolean;  // tenant_column strategy: read the rows of every tenant
 }
 
 enum LockMode {
@@ -360,6 +361,9 @@ class SelectQueryBuilder<T, TResult = T, TRaw = Record<string, unknown>> {
   addSelect(expr: Sql | string, alias: string): ...;  // { [alias]: unknown }
   addSelect(expr: Sql | string): this;
   addSelectSubquery(sub: SubqueryInput, alias: string): ...;  // { [alias]: unknown }
+  selectRaw(columns: string[]): this;         // replaces the select list
+  // Validates each row with a Zod / Valibot / Effect schema; TResult is its output type.
+  selectSchema<S extends { parse(data: unknown): unknown }>(schema: S): SelectQueryBuilder<T, Output, TRaw>;
   setDistinct(value?: boolean): this;
   withCount(relation: string, alias?: string,           // { [alias ?? `${relation}_count`]: number | string }
             fn?: (sub: SelectQueryBuilder<any>) => void): ...;
@@ -377,6 +381,9 @@ class SelectQueryBuilder<T, TResult = T, TRaw = Record<string, unknown>> {
   whereNotNull(column: keyof T & string): this;
   whereBetween(column: keyof T & string, min: any, max: any): this;
   whereLike(column: keyof T & string, pattern: string): this;
+  // A parenthesized group, joined with AND or OR.
+  andWhereGroup(fn: (group: WhereGroupBuilder<T>) => void): this;
+  orWhereGroup(fn: (group: WhereGroupBuilder<T>) => void): this;
 
   // Relation-aware EXISTS/NOT EXISTS sub-queries.
   whereHas(relation: string,
@@ -389,11 +396,24 @@ class SelectQueryBuilder<T, TResult = T, TRaw = Record<string, unknown>> {
                   sub: SelectQueryBuilder<any>): this;
   whereNotInSubquery(column: keyof T & string,
                      sub: SelectQueryBuilder<any>): this;
+  whereExistsSubquery(sub: SubqueryInput): this;
+  whereNotExistsSubquery(sub: SubqueryInput): this;
 
   // ── JOIN / GROUP / ORDER ───────────────────────────────
   leftJoin(table: string, alias: string, condition: Sql | string): this;
   innerJoin(table: string, alias: string, condition: Sql | string): this;
   rightJoin(table: string, alias: string, condition: Sql | string): this;
+  // Join an entity with a typed ON builder and select its columns.
+  leftJoinAndSelect<U>(entity: ClazzType<U>, alias: string,
+                       on: (join: JoinOnBuilder) => JoinOnBuilder): this;
+  innerJoinAndSelect<U>(entity: ClazzType<U>, alias: string,
+                        on: (join: JoinOnBuilder) => JoinOnBuilder): this;
+  // Join a @ManyToOne / @OneToMany / @OneToOne by its property; ON comes from the metadata.
+  leftJoinRelation(property: string, alias: string): this;
+  innerJoinRelation(property: string, alias: string): this;
+  leftJoinRelationAndSelect(property: string, alias: string): this;
+  innerJoinRelationAndSelect(property: string, alias: string): this;
+  loadRelation(property: string, alias?: string): this;  // Short for leftJoinRelationAndSelect()
   orderBy(spec: { [K in keyof T & string]?: "ASC" | "DESC" }): this;
   addOrderBy(column: string | ScalarExpression, direction: "ASC" | "DESC"): this;
   addOrderBy(expr: OrderExpression): this;
@@ -419,6 +439,8 @@ class SelectQueryBuilder<T, TResult = T, TRaw = Record<string, unknown>> {
   ignoreIndex(indexName: string): this;        // MySQL
   hint(hintText: string): this;                // PostgreSQL (pg_hint_plan)
   withDeleted(): this;
+  withoutTenantScope(): this;                  // tenant_column strategy
+  cache(option?: boolean | number | { ttl?: number; tag?: string }): this;  // Default: true
   appendSql(fragment: Sql): this;
 
   // ── COMPOSITION ────────────────────────────────────────
@@ -430,6 +452,7 @@ class SelectQueryBuilder<T, TResult = T, TRaw = Record<string, unknown>> {
   pipe<R = this>(fn: (qb: this) => R): R;
   // Apply a named scope declared as `static scopes` on the entity class.
   applyScope(name: string): this;
+  clone(): SelectQueryBuilder<T, TResult, TRaw>;  // An independent copy
 
   // ── VALIDATION ─────────────────────────────────────────
   validate(validator: RowValidator<TResult>): this;
@@ -479,6 +502,16 @@ class SelectQueryBuilder<T, TResult = T, TRaw = Record<string, unknown>> {
   // pg NUMERIC, date columns) to numbers / Dates without hand-written wrappers.
   getRawMany<T = TRaw>(options?: RawResultOptions<T>): Promise<T[]>;
   getRawOne<T = TRaw>(options?: RawResultOptions<T>): Promise<T | null>;
+
+  // ── EXECUTION: in batches ──────────────────────────────
+  // Ordered by the primary key after your orderBy(). Default batch size: 1000.
+  stream(batchSize?: number): AsyncGenerator<TResult>;
+  streamBatch(batchSize?: number): AsyncGenerator<TResult[]>;
+
+  // ── WIRING ─────────────────────────────────────────────
+  // em.createQueryBuilder() calls these. Call them only on a builder you construct yourself.
+  setPropertyToColumnMap(map: Map<string, string>): this;
+  setDialectExpression(expr: DialectExpression): this;
 }
 
 // RawResultOptions<T> — per-key coercion map.
@@ -582,7 +615,14 @@ interface CursorPaginationOption<T> {
   cursor?: string;             // Base64 cursor
   orderBy?: keyof T & string;  // Sort column (default: PK)
   direction?: "ASC" | "DESC";  // Sort direction (default: "ASC")
-  where?: Partial<T>;          // WHERE conditions
+  where?: WhereClause<T>;      // WHERE conditions
+  withDeleted?: boolean;       // Include soft-deleted rows
+  relations?: RelationsOption<T>;  // As in FindOption; one batched query per relation and page
+  withCount?: WithCountOption<T>;
+  useMaster?: boolean;
+  timeout?: number;            // ms
+  withoutTenantScope?: boolean;
+  cache?: boolean | number | { ttl?: number; tag?: string };
 }
 
 interface CursorPaginationResult<T> {
@@ -631,6 +671,11 @@ interface ColumnOption {
   enumValues?: string[];   // PostgreSQL ENUM
   enumName?: string;       // PostgreSQL ENUM type name
   renamedFrom?: string;    // Old DB column name, so a rename is not seen as drop + add
+  transformer?: ColumnTransformer;  // { to, from }: converts on write and on read
+  generationStrategy?: "increment" | "uuid" | "uuid-v7";  // Primary key generation
+  arrayElementType?: ColumnType;    // Element type of an "array" column on PostgreSQL (default: "text")
+  bigintMode?: "number" | "string" | "bigint";  // What a "bigint" column reads as (default: "number")
+  decimalMode?: "number" | "string";            // What a "decimal" column reads as (default: "number")
 }
 ```
 
@@ -647,7 +692,7 @@ type KnownColumnType =
 type ColumnType = KnownColumnType | (string & {});
 ```
 
-The 20 built-in `KnownColumnType` values are autocomplete-friendly. Beyond
+The 21 built-in `KnownColumnType` values are autocomplete-friendly. Beyond
 those, any string registered with [`ColumnTypeRegistry`](#columntyperegistry)
 (e.g. `"geometry"`, `"vector"`) is accepted, and the dialect-specific DDL is
 resolved from the registered definition.
@@ -658,6 +703,7 @@ resolved from the registered definition.
 interface ManyToOneOption {
   joinColumn?: string;        // Deprecated on decorators — prefer @RelationColumn({ name }); still the contract for defineEntity/EntitySchema
   references?: string;        // Target reference column (defaults to PK)
+  fkProperty?: string;        // Name of the property that carries the key, for QueryDSL
   eager?: boolean;
   lazy?: boolean;
   cascade?: CascadeOption;
@@ -675,6 +721,7 @@ interface OneToManyOption<T> {
 interface OneToOneOption<T> {
   joinColumn?: string;        // Deprecated on decorators — prefer @RelationColumn({ name }); still the contract for defineEntity/EntitySchema
   inverseSide?: Extract<keyof T, string> | (string & {});  // IntelliSense supported
+  fkProperty?: string;        // Name of the property that carries the key, for QueryDSL
   eager?: boolean;
   cascade?: CascadeOption;
   onDelete?: ReferentialAction;  // 'CASCADE' | 'SET NULL' | 'SET DEFAULT' | 'RESTRICT' | 'NO ACTION'
@@ -709,23 +756,42 @@ interface RelationColumnOption {
 ```typescript
 interface DatabaseClientOptions {
   type: "mysql" | "mariadb" | "postgres" | "sqlite";
-  host: string;
+  host: string;                 // SQLite needs only type, database and entities
   port: number;
   username: string;
   password: string;
   database: string;
-  entities: AnyEntity[];
+  ssl?: boolean | SslOptions;
+  serverPublicKey?: string | Buffer;   // MySQL 8 login without TLS: the server's RSA key (PEM)
+  allowPublicKeyRetrieval?: boolean;   // MySQL 8 login without TLS: lets mysql2 ask the server for that key
+  sqliteModule?: "better-sqlite3" | "node:sqlite";  // SQLite. Default: "better-sqlite3"
+  entities: (AnyEntity | string)[];    // Classes, or glob patterns
   synchronize?: boolean | "safe" | "dry-run" | SynchronizeOptions; // object form: { mode, continueOnError, failOnDestructiveChange, logDDL }
   schema?: string;
   charset?: string;
   datesStrings?: boolean;
   timezone?: string; // "Z", "+09:00", or an IANA zone name on PostgreSQL
   queryTimeout?: number;
+  unknownWriteKeys?: "warn" | "throw" | "ignore";  // Default: "warn"
+  cache?: boolean | QueryCacheOptions; // Defaults of the query result cache; false turns it off
   pool?: PoolOptions;
   retry?: RetryOptions;
   onConnectionError?: (error: OrmError) => void; // A pooled connection lost outside a statement (PostgreSQL, MySQL/MariaDB)
   logging?: boolean | LoggingOptions;
   replication?: ReplicationConfig;
+  namingStrategy?: NamingStrategy;
+  tenantStrategy?: "search_path" | "schema_qualified" | "tenant_column" | "database"; // Default: "search_path"
+  tenantColumnName?: string;           // tenant_column. Default: "tenant_id"
+  tenantColumnType?: "varchar" | "uuid" | "int" | "bigint"; // tenant_column. Default: "varchar"
+  tenantColumnLength?: number;         // tenant_column. Default: 64
+  tenantOnMissingContext?: "throw" | "warn" | "allow"; // tenant_column. Default: "warn"
+  tenantDatabaseResolver?: (tenantId: string) =>       // database: connection name or options of a tenant
+    string | DatabaseClientOptions | Promise<string | DatabaseClientOptions>;
+  tenantDatabaseMap?: Record<string, string>;          // database: tenant id to connection name, checked first
+  eagerProvisionTenants?: string[];    // database: tenants to connect during register()
+  publicTenantBehavior?: "default" | "throw"; // database: a query outside a tenant context. Default: "default"
+  tenantConnectionTtlMs?: number;      // database: close a pool idle for this long. Default: 0 (never)
+  versionOverride?: string;            // Use this server version instead of detecting it
   plugins?: StingerloomPlugin[];  // Auto-install plugins on register()
 }
 
@@ -734,6 +800,8 @@ interface PoolOptions {
   min?: number;              // Default: 0
   acquireTimeoutMs?: number; // Default: 30000
   idleTimeoutMs?: number;    // Default: 10000
+  validateOnBorrow?: boolean; // Ping a connection before use. Default: false
+  leakDetectionThresholdMs?: number; // Has no effect yet: no driver reads it
 }
 
 interface RetryOptions {
@@ -753,6 +821,9 @@ interface LoggingOptions {
   queries?: boolean;
   slowQueryMs?: number;
   nPlusOne?: boolean;
+  enableQueryTracking?: boolean; // Default: true when nPlusOne or slowQueryMs is set
+  maxLogEntries?: number;        // Default: 1000; the oldest entry is dropped first
+  ttlMs?: number;                // Drop entries older than this
 }
 
 interface ReplicationConfig {
@@ -777,6 +848,7 @@ interface ReplicationNodeConfig {
   password: string;
   database: string;
   ssl?: boolean | SslOptions; // Default: the connection's ssl
+  serverPublicKey?: string | Buffer; // MySQL: the key of this node. Default: the connection's
 }
 ```
 
@@ -792,6 +864,10 @@ interface EntitySubscriber<T = any> {
   afterUpdate?(event: UpdateEvent<T>): void | Promise<void>;
   beforeDelete?(event: DeleteEvent<T>): void | Promise<void>;
   afterDelete?(event: DeleteEvent<T>): void | Promise<void>;
+  beforeSoftDelete?(event: DeleteEvent<T>): void | Promise<void>;
+  afterSoftDelete?(event: DeleteEvent<T>): void | Promise<void>;
+  beforeRestore?(event: DeleteEvent<T>): void | Promise<void>;
+  afterRestore?(event: DeleteEvent<T>): void | Promise<void>;
   beforeTransactionStart?(): void | Promise<void>;
   afterTransactionStart?(): void | Promise<void>;
   beforeTransactionCommit?(): void | Promise<void>;
@@ -801,7 +877,11 @@ interface EntitySubscriber<T = any> {
 }
 
 interface InsertEvent<T> { entity: Partial<T>; manager: EntityManager; }
-interface UpdateEvent<T> { entity: Partial<T>; manager: EntityManager; }
+interface UpdateEvent<T> {
+  entity: Partial<T>;
+  databaseEntity: T | null; // The row before the UPDATE. null for a write that does not read it
+  manager: EntityManager;
+}
 interface DeleteEvent<T> {
   entityClass: new (...args: any[]) => T;
   criteria: any;
@@ -816,7 +896,9 @@ interface DeleteEvent<T> {
 type EntityEventType =
   | "beforeInsert" | "afterInsert"
   | "beforeUpdate" | "afterUpdate"
-  | "beforeDelete" | "afterDelete";
+  | "beforeDelete" | "afterDelete"
+  | "beforeSoftDelete" | "afterSoftDelete"
+  | "beforeRestore" | "afterRestore";
 ```
 
 ### StingerloomPlugin\<TApi\>
@@ -831,6 +913,8 @@ interface StingerloomPlugin<TApi = {}> {
   shutdown?(): Promise<void> | void;
   beforeQuery?(query: QueryInfo): QueryInfo | void;
   afterQuery?(query: QueryInfo, result: any, durationMs: number): void;
+  beforeTransaction?(isolationLevel?: string): void;
+  afterTransaction?(committed: boolean): void;
 }
 
 interface QueryInfo {
@@ -891,6 +975,16 @@ interface SchemaDiffResult {
   addTableEntityMap?: Record<string, ClazzType<any>>;
   enumChanges?: EnumChange[];              // PostgreSQL ENUM types to create or alter
   addComputedColumns?: ComputedColumnChange[];
+  linkedColumns?: LinkedColumnChanges[];   // MySQL / MariaDB: column changes joined by a foreign key
+  // Each of these needs its option of diff() (SchemaDiffOptions).
+  addJoinTables?: JoinTableChange[];       // detectJoinTables
+  addIndexes?: IndexChange[];              // detectIndexes
+  dropIndexes?: IndexDropChange[];         // detectIndexes
+  addForeignKeys?: ForeignKeyChange[];     // detectForeignKeys
+  alterForeignKeys?: ForeignKeyActionChange[]; // detectForeignKeys: other onDelete / onUpdate
+  alterDefaults?: ColumnDefaultChange[];   // detectDefaults
+  rebuildTables?: TableRebuild[];          // detectTableRebuilds: SQLite tables to recreate
+  rebuildViews?: SchemaObjectDefinition[]; // detectTableRebuilds: views to drop and create again
 }
 
 interface ColumnChange {
@@ -915,7 +1009,7 @@ interface RenamedColumn {
 }
 ```
 
-`SchemaDiff#diff(entities, queryRunner, dialect)` returns it; [Migrations](./migrations.md#using-the-programmatic-api) walks through the programmatic flow.
+`SchemaDiff#diff(entities, queryRunner, dialect, schema?, options?)` returns it; [Migrations](./migrations.md#using-the-programmatic-api) walks through the programmatic flow and lists the options.
 
 ### MigrationHooks
 
@@ -956,15 +1050,29 @@ class MigrationCli {
   connect(): Promise<void>;
   close(): Promise<void>;
   execute(command: MigrationCommand): Promise<any>;
+  setGenerateOptions(options: { outputDir?: string; name?: string }): this;
+  migrateRun(): Promise<MigrationResult[]>;
+  migrateRollback(): Promise<MigrationResult[]>;
+  migrateStatus(): Promise<{ executed: string[]; pending: string[] }>;
+  migrateGenerate(): Promise<{ filePath: string; sql: { up: string[]; down: string[] } }>;
+  migrateCheck(): Promise<{
+    ok: boolean;
+    applied: MigrationResult[];
+    differences: string[];
+    reverted: MigrationResult[];
+    remainingTables: string[];
+  }>;
   on(event: "error", listener: (event: MigrationErrorEvent) => void | Promise<void>): this;
   once(event: "error", listener: (event: MigrationErrorEvent) => void | Promise<void>): this;
   off(event: "error", listener: (event: MigrationErrorEvent) => void | Promise<void>): this;
 }
 
-type MigrationCommand = "migrate:run" | "migrate:rollback" | "migrate:status" | "migrate:generate";
+type MigrationCommand =
+  | "migrate:run" | "migrate:rollback" | "migrate:status"
+  | "migrate:generate" | "migrate:check";
 ```
 
-CLI executable: `npx stingerloom migrate:run|rollback|status|generate`
+CLI executable: `npx stingerloom migrate:run|rollback|status|generate|check`
 
 Related classes: `MigrationRunner`, `MigrationCli`, `SchemaDiff`, `SchemaDiffMigrationGenerator`
 
@@ -1012,6 +1120,7 @@ class DriverRegistry {
   static has(dbType: string): boolean;
   static get(dbType: string): DriverFactory | undefined;
   static getRegisteredTypes(): string[];
+  static clear(): void;
 }
 
 interface DriverFactory {
@@ -1028,9 +1137,11 @@ class ColumnTypeRegistry {
   register(name: string, definition: CustomColumnTypeDefinition): void;
   unregister(name: string): void;
   has(name: string): boolean;
+  get(name: string): CustomColumnTypeDefinition | undefined;
   resolve(name: string, dialect: DialectName): string | undefined;
   getTransformer(name: string): ColumnTransformer | undefined;
   getRegisteredNames(): string[];
+  clear(): void;
 }
 
 interface CustomColumnTypeDefinition {
@@ -1249,7 +1360,7 @@ try {
 | `UniqueConstraintViolationError` | `ORM_UNIQUE_VIOLATION` | A statement would store a duplicate primary key or unique value; the driver error is `cause`. Also has `constraint`, `table`, `columns` |
 | `ForeignKeyViolationError` | `ORM_FK_VIOLATION` | A row points at a missing parent, or a referenced parent is deleted or rekeyed; the driver error is `cause`. Also has `constraint`, `table` |
 | `QueryTimeoutError` | `ORM_QUERY_TIMEOUT` | PostgreSQL or MySQL/MariaDB cancels a read that ran past `timeout` / `queryTimeout`; the driver error is `cause` |
-| `DatabaseNotConnectedError` | `ORM_NOT_CONNECTED` | Nothing is registered under the connection name, e.g. a query before `register()` |
+| `DatabaseNotConnectedError` | `ORM_NOT_CONNECTED` | Nothing is registered under the connection name, e.g. a query before `register()`. Also a statement issued after its transaction ended ([Statements in parallel](./transactions.md#statements-in-parallel)) |
 | `DatabaseConnectionFailedError` | `ORM_CONNECTION_FAILED` | A query cannot get a connection (server down, pool exhausted); the driver error is `cause`. Also has `status: 500` |
 | `NotSupportedDatabaseTypeError` | `ORM_UNSUPPORTED_DATABASE` | `type` names a database the ORM has no driver for. Also has `status: 500` |
 | `TransactionError` | `ORM_TRANSACTION_FAILED` | Deprecated: nothing in the ORM throws it, so `instanceof TransactionError` never matches. A rollback that fails is an `OrmError` with `ORM_TRANSACTION_ROLLBACK_FAILED`, or `ORM_CONNECTION_LOST` when the connection is gone |
@@ -1432,6 +1543,9 @@ interface ColumnSchemaDef {
   transform?: (raw: unknown) => any;          // @deprecated — use transformer
   transformer?: ColumnTransformer;            // @Column({ transformer }) — bidirectional
   generationStrategy?: "increment" | "uuid" | "uuid-v7";  // @PrimaryGeneratedColumn(strategy)
+  arrayElementType?: ColumnType;              // element type of an "array" column on PostgreSQL
+  bigintMode?: "number" | "string" | "bigint"; // what a "bigint" column reads as
+  decimalMode?: "number" | "string";          // what a "decimal" column reads as
   jsonIndex?: JsonIndexOptions;               // @JsonIndex() on this column
   tenant?: boolean;                           // @TenantColumn() — marks the tenant discriminator
 
@@ -1457,10 +1571,10 @@ interface ValidationDef {
 
 ```typescript
 type RelationSchemaDef =
-  | { kind: "manyToOne"; target: () => ClazzType; joinColumn?: string; references?: string; eager?: boolean; cascade?: CascadeOption; lazy?: boolean; relationColumn?: RelationColumnOption | RelationColumnOption[] }
+  | { kind: "manyToOne"; target: () => ClazzType; joinColumn?: string; references?: string; eager?: boolean; cascade?: CascadeOption; lazy?: boolean; onDelete?: ReferentialAction; onUpdate?: ReferentialAction; createForeignKeyConstraints?: boolean; relationColumn?: RelationColumnOption | RelationColumnOption[] }
   | { kind: "oneToMany"; target: () => ClazzType; mappedBy: string; cascade?: CascadeOption }
-  | { kind: "oneToOne"; target: () => ClazzType; joinColumn?: string; inverseSide?: string; eager?: boolean; cascade?: CascadeOption; relationColumn?: RelationColumnOption | RelationColumnOption[] }
-  | { kind: "manyToMany"; target: () => ClazzType; joinTable?: JoinTableOption; mappedBy?: string };
+  | { kind: "oneToOne"; target: () => ClazzType; joinColumn?: string; inverseSide?: string; eager?: boolean; cascade?: CascadeOption; onDelete?: ReferentialAction; onUpdate?: ReferentialAction; createForeignKeyConstraints?: boolean; unique?: boolean; relationColumn?: RelationColumnOption | RelationColumnOption[] }
+  | { kind: "manyToMany"; target: () => ClazzType; joinTable?: JoinTableOption; mappedBy?: string; cascade?: CascadeOption };
 ```
 
 > `relationColumn` carries explicit FK column metadata (`name`, `type`, `nullable`, `referencedColumn`) — the `@RelationColumn()` equivalent. See the [Decorator-Free Guide](./decorator-free.md#foreign-key-columns-relationcolumn).

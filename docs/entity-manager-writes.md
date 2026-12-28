@@ -100,7 +100,7 @@ const users = await em.saveMany(User, [{ name: "Alice" }]);
 |--------|----------|----------------|---------|
 | `insertMany()` | All | 1 | `{ affected: number }` |
 | `insertManyAndReturn()` | PostgreSQL, SQLite 3.35+, MariaDB 10.5+ | 1 | Entity instances |
-| `saveMany()` | All | 1 INSERT and 1 read-back SELECT (RETURNING on PostgreSQL) when every row is new and the key is generated; otherwise 1-2 per row | Entity instances |
+| `saveMany()` | All | 1 INSERT and 1 read-back SELECT (RETURNING on PostgreSQL) when every row is new and the key is generated; 1 UPDATE per 500 rows and 1 read-back SELECT (RETURNING on PostgreSQL) when every row is already stored; otherwise 1-2 per row | Entity instances |
 
 Use `insertMany()` when you do not need the rows back and must support MySQL. Use `insertManyAndReturn()` when you need the rows back and target PostgreSQL, SQLite or MariaDB. Use `saveMany()` when you need rows back on MySQL, or when the batch contains a mix of new and existing entities (INSERT vs UPDATE per row).
 
