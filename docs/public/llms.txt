@@ -53,15 +53,13 @@ await em.propagateShutdown({ closeConnections: true });
 - Multi-tenant code runs each request inside `MetadataContext.run(tenantId, async () => { ... })`. The `tenantStrategy` option chooses the isolation: `"search_path"` (default) and `"schema_qualified"` use a PostgreSQL schema per tenant, `"tenant_column"` filters by a tenant column on every database, and `"database"` gives each tenant its own database.
 - Transactions use `em.transaction(async (txEm) => { ... })` or the `@Transactional()` decorator.
 - The Unit of Work (identity map, dirty checking, batched flush) is opt-in: `em.extend(bufferPlugin())`, then `const buf = em.buffer()` and `await buf.flush()`.
-- Each major version has an upgrade guide, and the changelog lists every breaking change together with the change it requires.
+- The upgrade guide covers the move from 3.x to 4.0, and the changelog lists every breaking change together with the change it requires.
 
 ## Getting started
 
 - [Getting Started](https://biud436.github.io/stingerloom-orm/getting-started): Install, define a first entity, and run create/read/update/delete in about five minutes
 - [Configuration](https://biud436.github.io/stingerloom-orm/configuration): Every `register()` option, from a minimal setup to production settings
 - [Upgrading to 4.0](https://biud436.github.io/stingerloom-orm/upgrade-4.0): What changed from 3.x and what to update
-- [Upgrading to 3.0](https://biud436.github.io/stingerloom-orm/upgrade-3.0): What changed from 2.x and what to update
-- [Upgrading to 2.0](https://biud436.github.io/stingerloom-orm/upgrade-2.0): What changed from 1.x and what to update
 
 ## Defining entities
 
