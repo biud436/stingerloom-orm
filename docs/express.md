@@ -464,7 +464,7 @@ app.get("/feed", async (req, res) => {
 });
 ```
 
-The cursor is an opaque Base64 string — hand `nextCursor` back to the client and accept it unchanged on the next request. Sort on a **non-null** column: NULL ordering differs across PostgreSQL, MySQL and SQLite. The column may repeat values, because the cursor breaks ties by the primary key.
+The cursor is an opaque Base64 string — hand `nextCursor` back to the client and accept it unchanged on the next request. The sort column may repeat values, because the cursor breaks ties by the primary key. It may also hold NULLs, which come last in ascending order and first in descending order on every database.
 
 Deeper comparison, including streaming as a third option, is in [Pagination](./pagination.md).
 

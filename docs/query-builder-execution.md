@@ -157,6 +157,7 @@ do {
 - **Same keyset as `findWithCursor()`** -- the page is ordered by the sort property, then by the primary key (every column of a composite key), and each page starts after the previous page's last row: `AND (<col> > ? OR (<col> = ? AND <pk> > ?) OR <col> IS NULL)` for ASC, ANDed in through the same `andWhere()` path as the builder's other clauses. Rows that share a sort value are neither skipped nor repeated at a page boundary.
 - **Single sort column** -- `orderBy` must be one entity property name. An `orderBy()` already on the builder follows the keyset keys; since the primary key is unique, it does not change the order.
 - **NULL-safe** -- NULL sort values come last in ascending order and first in descending order on every dialect, and a page that ends on a NULL row continues from it.
+- **Database values in the cursor** -- the cursor is made from the row the database returned, not from the entity. A sort column with a `transformer` pages in the order its stored values sort, and `select()` may leave the sort column out. See [Order Columns](./pagination.md#order-columns).
 - **Invalid cursor throws** -- a non-null cursor string that cannot be decoded throws `InvalidQueryError`. Always use the `nextCursor` value returned by a previous `getCursor()` call unchanged.
 - **`orderBy` defaults to the entity PK** -- when omitted, `getCursor()` resolves the entity's primary key column automatically, matching `findWithCursor()`.
 

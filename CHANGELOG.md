@@ -41,6 +41,14 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
 
 ### Fixed
 
+- **Cursor pages ordered by a date, an enum or a float return every row once.** `findWithCursor()`, the query builder's `getCursor()` and `em.pipe({ keyset: true })` skipped rows or returned the same page without end, because the cursor held the last row's value as JavaScript has it. It now holds the value as the database has it. Cursors issued by earlier versions are still accepted.
+  - Dates, on PostgreSQL, MySQL and MariaDB: `findWithCursor()` and `getCursor()` failed by a `datetime`, `timestamp` or `date` column, `@CreateTimestamp()` included, when the application did not run in UTC. East of UTC, ascending pages repeated the first page and descending pages ended early. In any time zone, all three lost or repeated rows that differ only in microseconds.
+  - An `enum` or `float` column on MySQL and MariaDB lost or repeated rows. On PostgreSQL, a `NaN` or infinite `float` did, and so did `binary({ binary: true })` with a keyset.
+  - `findWithCursor()` and `getCursor()` ended early on PostgreSQL, MySQL and MariaDB when the primary key is a binary column.
+  - `getCursor()` also failed on every database, SQLite included, for a sort column with a `transformer` and for one that `select()` leaves out. On a `TABLE_PER_CLASS` root it lost rows that have the same key in two tables.
+  - The page query selects such a column a second time, as `__cursor_key_0`, which the results do not contain. Reading 40,000 rows with `em.pipe()` in date order took 15 to 19% longer. Reading them by an integer key took the same time as before.
+- **`em.pipe()` continues when the loop changes the batch it received.** A loop that emptied the array, for example with `shift()`, ended the pipeline early or made it fail.
+- **`getCursor()` no longer fires `afterLoad` for the row after the page.** It reads one extra row to see whether another page follows, and that row was turned into an entity too.
 - **`synchronize: true` no longer drops the columns of one entity for another on the same table.** With `Account { email }` and `Profile { nick }` both mapped to `users`, each was compared with the table alone, so a boot dropped `nick` for `Account` and `email` for `Profile`, with their data. A table that several entities are mapped to is now compared and created as one table.
   - `migrate:generate` wrote what two of them declare twice, so the migration failed at the second ADD COLUMN or ADD CONSTRAINT. It also dropped an index that only one of them declares, and created a new table with the columns of one entity.
   - Where they declare a column differently, the entity that comes first in `entities` counts. Before, boots changed it back and forth between the two.

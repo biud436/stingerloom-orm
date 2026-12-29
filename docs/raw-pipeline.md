@@ -311,6 +311,8 @@ A composite primary key breaks ties with every key column, in declared order. Or
 
 Because of the `("created_at" IS NULL)` sort key, an index on `created_at` alone does not return these rows in order. The database sorts each batch's matching rows instead, so for a very large export, ordering by the primary key stays the fastest choice.
 
+On PostgreSQL, MySQL and MariaDB, ordering by a date also reads that column [a second time](./pagination.md#order-columns), so that rows a microsecond apart are not lost. We read 40,000 rows in batches of 5,000 from PostgreSQL and MariaDB: reading them in date order took 15 to 19% longer with the second read. Ordering by an integer key does not need it, except with `binary: true` on PostgreSQL.
+
 ::: tip When to use keyset
 Use `keyset: true` when:
 - The total dataset is large (100K+ rows)
