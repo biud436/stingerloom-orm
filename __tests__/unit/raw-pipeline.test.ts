@@ -233,6 +233,28 @@ describe("RawPipeline Plugin", () => {
       expect(result[0]).toBe("1:user_1");
       expect(result[4]).toBe("5:user_5");
     });
+
+    it("passes only the row to map() and filter() callbacks", async () => {
+      em.extend(rawPipelinePlugin());
+      (em as any).query = jest.fn().mockImplementation(async () => generateRows(3));
+      const calls: unknown[][] = [];
+      const record = (result: unknown) => (...args: unknown[]) => {
+        calls.push(args);
+        return result as any;
+      };
+      const pipeline = () => em.pipe(TestUser, { batchSize: 100 });
+
+      await pipeline().map(record("x")).collect();
+      await pipeline().filter(record(true)).collect();
+      await pipeline().map((row) => row).filter(record(true)).collect();
+
+      expect(calls).toHaveLength(9);
+      expect(calls.every((args) => args.length === 1)).toBe(true);
+
+      // An optional second parameter keeps its default.
+      const label = (row: Record<string, unknown>, prefix = "#") => `${prefix}${row.id}`;
+      expect(await pipeline().map(label).collect()).toEqual(["#1", "#2", "#3"]);
+    });
   });
 
   // ── filter() ────────────────────────────────────────────
@@ -276,6 +298,17 @@ describe("RawPipeline Plugin", () => {
       expect(all).toHaveLength(250);
       expect(all[0]).toEqual(rows[0]);
       expect(all[249]).toEqual(rows[249]);
+    });
+
+    it("collects a batch larger than the number of arguments a call can take", async () => {
+      const rows = generateRows(200_000);
+      em.extend(rawPipelinePlugin());
+      (em as any).query = jest.fn().mockImplementation(async () => [...rows]);
+      const pipeline = () => em.pipe(TestUser, { batchSize: 1_000_000 });
+
+      expect(await pipeline().collect()).toHaveLength(200_000);
+      expect(await pipeline().map((row) => row.id).collect()).toHaveLength(200_000);
+      expect(await pipeline().map((row) => row.id).filter(() => true).collect()).toHaveLength(200_000);
     });
   });
 

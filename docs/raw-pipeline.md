@@ -103,7 +103,7 @@ for await (const batch of em.pipe(User, { batchSize: 5000 }).raw()) {
 
 ### WHERE Clause — Same Syntax as em.find()
 
-The pipeline's `where` option uses the exact same resolver as `em.find()`. Every filter operator works identically:
+The pipeline's `where` option uses the exact same resolver as `em.find()`. Every filter operator works identically. Only the relation filters (`is`, `isNot`, `some`, `none`, `every`) are missing: a pipeline does not read related tables, so `em.pipe()` rejects them.
 
 ```typescript
 // Simple equality
@@ -115,7 +115,7 @@ em.pipe(User, { where: { age: { gte: 18, lt: 65 } } })
 // String operators
 em.pipe(User, { where: { name: { contains: "alice" } } })
 em.pipe(User, { where: { email: { startsWith: "admin" } } })
-em.pipe(User, { where: { bio: { ilike: "%engineer%" } } })  // PostgreSQL only
+em.pipe(User, { where: { bio: { ilike: "%engineer%" } } })  // LIKE on MySQL and SQLite
 
 // Logical combinators
 em.pipe(User, {
@@ -147,7 +147,7 @@ em.pipe(Order, { where: { total: { between: [100, 500] } } })
 em.pipe(Post, { where: { content: { search: "typescript orm" } } })
 ```
 
-This is important. In the initial version, the pipeline had its own WHERE builder that was missing many operators (`contains`, `startsWith`, `ilike`, `NOT`, `AND`, `search`). Now it delegates to the core `WhereResolver`, so there is zero divergence from `em.find()` behavior.
+This is important. In the initial version, the pipeline had its own WHERE builder that was missing many operators (`contains`, `startsWith`, `ilike`, `NOT`, `AND`, `search`). Now it delegates to the core `WhereResolver`, so the operators behave the same as in `em.find()`.
 
 The names are checked the way `find()` checks them, when the pipeline is created. A misspelled column or operator is rejected with the same message `find()` gives, instead of reaching the driver as a dialect-specific error:
 
@@ -255,7 +255,7 @@ await em.transaction(async () => {
 
 ## Pagination Strategies
 
-The pipeline supports two pagination strategies. The right choice depends on how much data you are traversing.
+The pipeline supports two pagination strategies. The right choice depends on how much data you are traversing, and on whether the loop changes the rows it reads.
 
 ### LIMIT/OFFSET (Default)
 
@@ -313,11 +313,32 @@ Because of the `("created_at" IS NULL)` sort key, an index on `created_at` alone
 
 On PostgreSQL, MySQL and MariaDB, ordering by a date also reads that column [a second time](./pagination.md#order-columns), so that rows a microsecond apart are not lost. We read 40,000 rows in batches of 5,000 from PostgreSQL and MariaDB: reading them in date order took 15 to 19% longer with the second read. Ordering by an integer key does not need it, except with `binary: true` on PostgreSQL.
 
+#### Changing Rows While You Read Them
+
+With `keyset: true`, the loop may update or delete the rows it has read, even when they no longer match `where`:
+
+```typescript
+for await (const batch of em.pipe(Job, {
+  where: { done: false },
+  orderBy: { id: "ASC" },
+  keyset: true,
+}).raw()) {
+  for (const job of batch) {
+    await em.update(Job, { id: job.id as number }, { done: true });
+  }
+}
+```
+
+With LIMIT/OFFSET, the same loop skips rows. Each row that stops matching moves the later rows forward, and the next batch starts one row too far. With 7 matching rows and a `batchSize` of 2, it reads 4. With `arrayMode: true` the pipeline uses LIMIT/OFFSET even when `keyset` is set, so it skips rows too.
+
+Neither strategy allows changing the `orderBy` column in the loop, because that moves the row itself, and the loop can read it again.
+
 ::: tip When to use keyset
 Use `keyset: true` when:
 - The total dataset is large (100K+ rows)
 - You have an index on the `orderBy` column
 - You are iterating through the entire table or a large subset
+- The loop changes the rows it reads
 
 Use the default (LIMIT/OFFSET) when:
 - The total dataset is small
@@ -541,20 +562,24 @@ We ran the same benchmark against real PostgreSQL and MySQL databases over a loc
 
 ### Why pipe() Is Slower Than em.find() on Remote Databases
 
-This is counterintuitive. `pipe()` skips entity transformation, so it should be faster. But on remote databases, it is 2-5x *slower* than `em.find()`. Here is why.
+`pipe()` skips entity transformation. With its default options it is still slower than `em.find()` on a remote database, for two reasons:
 
-The bottleneck is not transformation — it is **query count**:
+- **Round trips:** Each batch is a query of its own. 100,000 rows at the default `batchSize` of 1,000 take 101 queries, and each one waits for the network.
+- **OFFSET:** To return a batch, the database reads and discards every row before it. The last batches of a table read almost all of it again.
 
-```
-em.find()       →  1 query   (SELECT * FROM "users")
-pipe(bs=1000)   →  101 queries  (SELECT ... LIMIT 1000) × 100 + 1 empty check
-```
+`keyset: true` removes the cost of OFFSET. A larger `batchSize` reduces both. We measured reading 100,000 rows of 6 columns from remote servers. `pipe()` discarded each batch after reading it. The values are the median of 3 runs:
 
-Each query is a full network round-trip: the client sends the SQL over TCP, the server parses and executes it, and sends the result back. On a local network with ~1ms latency, 101 round-trips cost ~100ms just in network overhead — before any data is transferred.
+| Method | PostgreSQL | MariaDB |
+|---|---|---|
+| `em.find()` | 782ms | 549ms |
+| `pipe()` with default options | 4,090ms | 4,315ms |
+| `pipe()` with `keyset: true` | 2,100ms | 2,102ms |
+| `pipe()` with `batchSize: 10000` | 970ms | 870ms |
+| `pipe()` with both | 813ms | 731ms |
 
-With SQLite (in-process, no network), there is zero round-trip cost, so `pipe()` wins on pure CPU savings from skipping entity transformation. On remote databases, the network cost of 100 extra queries far exceeds the CPU savings.
+SQLite runs inside the process and has no round trips, so there `pipe()` is faster by the transformation it skips.
 
-This is a fundamental trade-off inherent to batched streaming:
+The two methods compare as follows:
 
 | | em.find() | pipe() |
 |---|---|---|
@@ -565,7 +590,7 @@ This is a fundamental trade-off inherent to batched streaming:
 
 ### The Real Value of pipe() on Remote Databases: Memory Control
 
-The numbers above collected all pipe() results into a single array (`collect()`) — which defeats the purpose of batching. In real usage, you process and discard each batch:
+The [binary mode benchmark](#binary-mode-benchmark-—-real-databases) collected all `pipe()` results into a single array, which defeats the purpose of batching. In real usage, you process and discard each batch:
 
 ```typescript
 // This uses ~27 MB regardless of total row count
@@ -586,7 +611,7 @@ At 100K rows, `em.find()` loads 44 MB at once. At 1M rows, that becomes ~440 MB.
 - **Need to forward to another system (gRPC, CSV, etc.):** Use `pipe()`. You are streaming to an external sink anyway — the per-batch overhead is amortized.
 - **Need raw Buffers:** Use `pipe().binary()`. This is the only way to get driver-level binary data.
 
-For maximum throughput when streaming large datasets, increase `batchSize` to reduce the number of round-trips (e.g., `batchSize: 10000` or `batchSize: 50000`).
+For maximum throughput when streaming large datasets, set `keyset: true` and raise `batchSize`, for example to 10,000. A whole batch is in memory at once, so its size also sets the peak memory.
 :::
 
 ### Integration Test Results
@@ -691,16 +716,7 @@ All results collected into memory. 6 columns per row, median of 5 runs.
 | `pipe().binary()` | 5.76s | 36.41 MB |
 | `pipe().arrayMode()` | 5.58s | 31.37 MB |
 
-### Why pipe() Is Slower on Remote Databases
-
-On PostgreSQL and MySQL, `pipe()` is 2-5x *slower* than `em.find()` despite skipping entity transformation. The bottleneck is **query count**, not transformation:
-
-```
-em.find()       →  1 query   (SELECT *)
-pipe(bs=1000)   →  101 queries (SELECT ... LIMIT 1000) × 100 + 1 empty check
-```
-
-Each query is a full TCP round-trip. 101 round-trips at ~1ms each = ~100ms of pure network overhead before any data transfer. On SQLite (in-process), this cost is zero.
+The `pipe()` rows of the PostgreSQL and MySQL tables use the default options. With `keyset: true` and larger batches the difference is much smaller: see [Why pipe() Is Slower Than em.find() on Remote Databases](#why-pipe-is-slower-than-em-find-on-remote-databases).
 
 ### Stream-and-Discard: Where pipe() Actually Wins
 
@@ -734,7 +750,7 @@ At 1M rows, `em.find()` would hold ~170 MB. At 10M rows, ~1.7 GB. `pipe()` stays
 - **`em.find()`** loads everything into memory in one fast query. Use it when the result fits in RAM and you need entity instances.
 - **`pipe()`** streams data in bounded-memory batches. Use it when the result does NOT fit in RAM, or when you are forwarding to an external sink (gRPC, CSV file, message queue).
 
-On remote databases, `pipe()` will always be slower in wall-clock time because it makes more queries. But it uses 100x less memory per moment, which is the only thing that matters when your dataset exceeds available RAM.
+On remote databases, `pipe()` takes longer because it makes more queries. `keyset: true` and a larger `batchSize` bring its time close to that of `em.find()`, while it still holds only one batch in memory.
 :::
 
 ### How to Reproduce
@@ -908,6 +924,7 @@ Returns a `RawPipeline<T>`.
 | `take`, `limit`, `skip` | A pipeline reads every row `where` matches. Narrow `where`, or stop iterating once you have enough rows. |
 | `onlyDeleted` | A pipeline has no trash-only read. Pass `withDeleted: true` and name the condition in `where`, e.g. `{ deletedAt: { isNull: false } }`. |
 | `relations`, `withCount` | A pipeline reads the raw rows of one table. Load relations with `find()`. |
+| Relation filters in `where` | They need the related table. Filter with `find()`, or by the foreign-key property: `{ authorId: { in: [...] } }`. |
 
 ### `RawPipeline<T>`
 

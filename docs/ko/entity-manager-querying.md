@@ -462,7 +462,7 @@ WHERE "email" LIKE $1 ESCAPE $2 AND "username" LIKE $3 ESCAPE $4 AND "domain" LI
 
 세 연산자는 패턴과 함께 `ESCAPE '\'`를 보냅니다. SQLite의 `LIKE`에는 따로 지정하지 않으면 이스케이프 문자가 없습니다. 그래서 이 절이 있어야 세 다이얼렉트가 같은 행을 찾습니다. raw `like`와 `notLike`는 적은 패턴을 그대로 보내고 `ESCAPE` 절을 붙이지 않습니다.
 
-**대소문자 무시 검색 (PostgreSQL 전용): `ilike`**
+**대소문자 무시 검색: `ilike`**
 
 ```typescript
 const users = await em.find(User, {
@@ -478,7 +478,7 @@ WHERE "name" ILIKE $1
 -- parameters: ['%alice%']
 ```
 
-`ILIKE`는 대소문자를 무시하는 PostgreSQL 확장입니다. "Alice", "ALICE", "alice"가 모두 매칭됩니다. MySQL의 `LIKE`는 콜레이션에 따라 다르지만 기본적으로 대소문자를 구분하지 않습니다. 그래서 `ilike`는 PostgreSQL에서만 필요합니다.
+`ILIKE`는 대소문자를 무시하는 PostgreSQL 확장입니다. "Alice", "ALICE", "alice"가 모두 매칭됩니다. MySQL의 `LIKE`는 콜레이션에 따라 다르지만 기본적으로 대소문자를 구분하지 않습니다. 그래서 `ilike`는 PostgreSQL에서만 필요합니다. MySQL, MariaDB, SQLite에서 `ilike`를 쓰면 `LIKE`를 보냅니다.
 
 ### NULL 연산자
 

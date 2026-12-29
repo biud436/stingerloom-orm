@@ -462,7 +462,7 @@ Why does the escaping matter? Suppose a user searches for "50%". With raw `like`
 
 Each of these sends `ESCAPE '\'` with the pattern. SQLite's `LIKE` has no escape character unless one is named, and the clause makes all three dialects match the same rows. Raw `like` / `notLike` send the pattern as written, with no `ESCAPE` clause.
 
-**Case-insensitive search (PostgreSQL only): `ilike`**
+**Case-insensitive search: `ilike`**
 
 ```typescript
 const users = await em.find(User, {
@@ -478,7 +478,7 @@ WHERE "name" ILIKE $1
 -- parameters: ['%alice%']
 ```
 
-`ILIKE` is a PostgreSQL extension that matches regardless of case — "Alice", "ALICE", and "alice" all match. MySQL's `LIKE` is case-insensitive by default (depending on collation), so `ilike` is only needed on PostgreSQL.
+`ILIKE` is a PostgreSQL extension that matches regardless of case — "Alice", "ALICE", and "alice" all match. MySQL's `LIKE` is case-insensitive by default (depending on collation), so `ilike` is only needed on PostgreSQL. On MySQL, MariaDB and SQLite, `ilike` sends `LIKE`.
 
 ### NULL Operators
 

@@ -296,7 +296,7 @@ export interface ComparableFilter<T> extends BaseFilter<T> {
  * Adds like/ilike/contains/startsWith/endsWith on top of ComparableFilter.
  *
  * - `like` / `notLike`: raw LIKE pattern (user provides `%` wildcards)
- * - `ilike`: case-insensitive LIKE (PostgreSQL only)
+ * - `ilike`: ILIKE on PostgreSQL, LIKE elsewhere
  * - `contains`: LIKE '%value%' (wildcards auto-escaped)
  * - `startsWith`: LIKE 'value%' (wildcards auto-escaped)
  * - `endsWith`: LIKE '%value' (wildcards auto-escaped)

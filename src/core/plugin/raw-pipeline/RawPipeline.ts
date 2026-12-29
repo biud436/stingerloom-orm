@@ -5,6 +5,7 @@ import type { ClazzType } from "../../../utils/types";
 import type { WhereClause } from "../../../dialects/FindOption";
 import type { IOrderBy } from "../../../dialects/IOrderBy";
 import type { DriverQueryOptions } from "../../../types/DriverQueryOptions";
+import { createDialectExpression } from "../../../dialects/DialectExpression";
 import { ENTITY_TOKEN, type EntityMetadata } from "../../../decorators/Entity";
 import { COLUMN_TOKEN } from "../../../decorators/Column";
 import { resolveWhereClause, type WhereResolverOptions } from "../../WhereResolver";
@@ -75,6 +76,18 @@ export interface RawPipelineOptions<T> {
 }
 
 /**
+ * Every row of `batches` in one array. Pushes them one at a time: spreading
+ * a large batch into `push()` exceeds the arguments a call can take.
+ */
+async function collectBatches<U>(batches: AsyncIterable<U[]>): Promise<U[]> {
+  const all: U[] = [];
+  for await (const batch of batches) {
+    for (const row of batch) all.push(row);
+  }
+  return all;
+}
+
+/**
  * A mapped pipeline that yields transformed batches.
  */
 export class MappedPipeline<U> {
@@ -85,7 +98,7 @@ export class MappedPipeline<U> {
 
   async *raw(): AsyncGenerator<U[], void, undefined> {
     for await (const batch of this.source.raw()) {
-      yield batch.map(this.mapFn);
+      yield batch.map((row) => this.mapFn(row));
     }
   }
 
@@ -99,11 +112,7 @@ export class MappedPipeline<U> {
   }
 
   async collect(): Promise<U[]> {
-    const all: U[] = [];
-    for await (const batch of this.raw()) {
-      all.push(...batch);
-    }
-    return all;
+    return collectBatches(this.raw());
   }
 }
 
@@ -119,17 +128,13 @@ export class FilteredMappedPipeline<U> {
 
   async *raw(): AsyncGenerator<U[], void, undefined> {
     for await (const batch of this.source.raw()) {
-      const mapped = batch.map(this.mapFn).filter(this.predicate);
+      const mapped = batch.map((row) => this.mapFn(row)).filter((row) => this.predicate(row));
       if (mapped.length > 0) yield mapped;
     }
   }
 
   async collect(): Promise<U[]> {
-    const all: U[] = [];
-    for await (const batch of this.raw()) {
-      all.push(...batch);
-    }
-    return all;
+    return collectBatches(this.raw());
   }
 }
 
@@ -517,7 +522,7 @@ export class RawPipeline<T> {
       {
         raw: async function* () {
           for await (const batch of self.raw()) {
-            const filtered = batch.filter(predicate);
+            const filtered = batch.filter((row) => predicate(row));
             if (filtered.length > 0) yield filtered;
           }
         },
@@ -527,11 +532,7 @@ export class RawPipeline<T> {
   }
 
   async collect(): Promise<Record<string, unknown>[]> {
-    const all: Record<string, unknown>[] = [];
-    for await (const batch of this.raw()) {
-      all.push(...batch);
-    }
-    return all;
+    return collectBatches(this.raw());
   }
 
   /**
@@ -685,6 +686,7 @@ export class RawPipeline<T> {
         wrapColumn: (n) => this.ctx.wrap(n),
         propertyToColumn: this.info.propToCol,
         dialect: this.dialect,
+        dialectExpression: this.dialect && createDialectExpression(this.dialect),
       };
       clauses.push(...resolveWhereClause(this.options.where as WhereClause<T>, opts));
     }
