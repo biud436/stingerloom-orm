@@ -10,7 +10,7 @@
  * NULLs kept together — so every row comes back exactly once.
  */
 import "reflect-metadata";
-import { Entity, Column, PrimaryGeneratedColumn, ManyToOne } from "../../../src";
+import { Entity, Column, PrimaryColumn, PrimaryGeneratedColumn, ManyToOne } from "../../../src";
 import { ComputedColumn } from "../../../src/decorators/ComputedColumn";
 import { EntityManager } from "../../../src/core/EntityManager";
 import { rawPipelinePlugin } from "../../../src/core/plugin/raw-pipeline/rawPipelinePlugin";
@@ -112,6 +112,23 @@ describe("[Integration] SQLite: em.pipe() options and keyset batches", () => {
       expect(thrown(() => em.pipe(RpoItem, { relations: ["author"] })).message).toContain(
         "Load relations with find()",
       );
+    });
+
+    it("rejects a relation filter when the pipeline is created", () => {
+      const err = thrown(() => em.pipe(RpoItem, { where: { author: { is: { name: "ann" } } } }));
+
+      expect(err).toBeInstanceOf(InvalidQueryError);
+      expect(err.message).toContain('"author" in the where of "RpoItem" is a relation filter ("is")');
+    });
+
+    it("matches ilike and the other text operators as find() does", async () => {
+      for (const name of [{ ilike: "ITEM1" }, { like: "item_" }, { contains: "tem2" }]) {
+        const found = await em.find(RpoItem, { where: { name }, orderBy: { id: "ASC" } });
+
+        expect(found.length).toBeGreaterThan(0);
+        expect(ids(await em.pipe(RpoItem, { where: { name } }).collect())).toEqual(ids(found));
+        expect(await em.pipe(RpoItem, { where: { name } }).count()).toBe(found.length);
+      }
     });
 
     it("suggests the option a misspelled key meant", () => {
@@ -244,6 +261,64 @@ describe("[Integration] SQLite: em.pipe() options and keyset batches", () => {
       ).toContain(
         'keyset: true pages by one column, but the orderBy for entity "RpoItem" names 2 (grp, id).',
       );
+    });
+  });
+
+  describe("changing rows inside the loop", () => {
+    @Entity({ name: "rpo_job" })
+    class RpoJob {
+      @PrimaryColumn({ type: "int" }) id!: number;
+      @Column() done!: boolean;
+    }
+
+    /** The ids a loop reads that changes each row right after reading it. */
+    async function readWhileChanging(
+      options: Record<string, unknown>,
+      change: (jobs: any, id: number) => Promise<unknown>,
+    ): Promise<number[]> {
+      const jobs: any = new EntityManager();
+      await jobs.register(
+        {
+          type: "sqlite",
+          database: ":memory:",
+          entities: [RpoJob],
+          synchronize: true,
+          logging: false,
+          plugins: [rawPipelinePlugin()],
+        } as any,
+        `rpo_job_${Math.random().toString(36).slice(2, 10)}`,
+      );
+      try {
+        for (let id = 1; id <= 7; id++) await jobs.save(RpoJob, { id, done: false });
+        const seen: number[] = [];
+        const pipeline = jobs.pipe(RpoJob, {
+          where: { done: false },
+          orderBy: { id: "ASC" },
+          batchSize: 2,
+          ...options,
+        });
+        for await (const batch of pipeline.raw()) {
+          for (const { id } of batch) {
+            seen.push(id);
+            await change(jobs, id);
+          }
+        }
+        return seen;
+      } finally {
+        await jobs.propagateShutdown({ closeConnections: true });
+      }
+    }
+
+    const finish = (jobs: any, id: number) => jobs.update(RpoJob, { id }, { done: true });
+    const remove = (jobs: any, id: number) => jobs.delete(RpoJob, { id });
+
+    it("reads every row with keyset batches when the rows stop matching or are deleted", async () => {
+      expect(await readWhileChanging({ keyset: true }, finish)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+      expect(await readWhileChanging({ keyset: true }, remove)).toEqual([1, 2, 3, 4, 5, 6, 7]);
+    });
+
+    it("skips rows with LIMIT/OFFSET, as the documentation says", async () => {
+      expect(await readWhileChanging({}, finish)).toEqual([1, 2, 5, 6]);
     });
   });
 });
