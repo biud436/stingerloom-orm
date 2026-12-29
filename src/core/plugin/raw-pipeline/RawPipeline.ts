@@ -25,8 +25,12 @@ import {
   buildKeysetOrderBy,
   buildKeysetPredicate,
   cursorKeyOf,
+  keyReadColumns,
+  planKeyReads,
+  withoutKeyReads,
   type KeysetPlan,
 } from "../../entity-manager/CursorKeyset";
+import { KEY_AS_TEXT, keyColumnTypes, keyExpressionFor } from "../../entity-manager/CursorKeyReads";
 import type { DecodedCursorKey } from "../../CursorPagination";
 import { InvalidQueryError } from "../../../errors";
 import { MetadataContext } from "../../../metadata/MetadataContext";
@@ -255,8 +259,11 @@ export class RawPipeline<T> {
   private readonly order: OrderKey[];
   /** The discriminator of a TABLE_PER_CLASS root, whose tables number their keys independently. */
   private readonly subKeyColumn: string | undefined;
-  /** Everything a keyset traversal pages by except the cursor; null for LIMIT/OFFSET. */
-  private readonly keyset: Omit<KeysetPlan, "cursor"> | null;
+  /**
+   * Everything a keyset traversal pages by except the cursor and how the
+   * keys are read (see {@link keyReads}); null for LIMIT/OFFSET.
+   */
+  private readonly keyset: Omit<KeysetPlan, "cursor" | "reads"> | null;
   private readonly dialect: "mysql" | "postgres" | "sqlite" | undefined;
 
   /**
@@ -339,7 +346,7 @@ export class RawPipeline<T> {
    * table-per-class root adds its discriminator, since its tables number
    * their keys independently.
    */
-  private planKeyset(): Omit<KeysetPlan, "cursor"> {
+  private planKeyset(): Omit<KeysetPlan, "cursor" | "reads"> {
     if (this.order.length !== 1) {
       throw new InvalidQueryError(
         this.order.length === 0
@@ -366,6 +373,25 @@ export class RawPipeline<T> {
       direction,
       pageSize: this.batchSize,
     };
+  }
+
+  /**
+   * The key columns the batches read a second time, for a value the next
+   * batch finds the last row by. The driver decodes the binary format of
+   * several PostgreSQL types wrong, so there every key is read as text,
+   * whose binary format is the text itself.
+   */
+  private keyReads(
+    { orderColumn, pkColumns }: Omit<KeysetPlan, "cursor" | "reads">,
+    driverOptions: DriverQueryOptions,
+  ): KeysetPlan["reads"] {
+    const binary = this.dialect === "postgres" && driverOptions.binary === true;
+    const source = { inheritanceResolver: inheritance, resolver: relations };
+    return planKeyReads([orderColumn, ...pkColumns], (column) =>
+      binary
+        ? KEY_AS_TEXT
+        : keyExpressionFor(this.dialect, keyColumnTypes(source, this.entity, column)),
+    );
   }
 
   /**
@@ -399,7 +425,7 @@ export class RawPipeline<T> {
     const run =
       this.batchRunner({}) ??
       ((query: Sql) => runInternalQuery(() => this.ctx.em.query<Record<string, unknown>>(query)));
-    yield* this.batches(scope, run, true);
+    yield* this.batches(scope, run, {});
   }
 
   /**
@@ -415,7 +441,7 @@ export class RawPipeline<T> {
     }
     // arrayMode returns rows as arrays — cannot extract cursor by column name.
     // Fall back to offset pagination for arrayMode + keyset.
-    yield* this.batches(this.resolveScope(), run, !driverOptions.arrayMode);
+    yield* this.batches(this.resolveScope(), run, driverOptions);
   }
 
   /**
@@ -425,10 +451,13 @@ export class RawPipeline<T> {
   private batches(
     scope: PipelineScope,
     run: BatchRunner,
-    rowsByName: boolean,
+    driverOptions: DriverQueryOptions,
   ): AsyncGenerator<any[], void, undefined> {
-    return this.keyset && rowsByName
-      ? this.keysetBatches(scope, run, this.keyset)
+    return this.keyset && !driverOptions.arrayMode
+      ? this.keysetBatches(scope, run, {
+          ...this.keyset,
+          reads: this.keyReads(this.keyset, driverOptions),
+        })
       : this.offsetBatches(scope, run);
   }
 
@@ -445,8 +474,9 @@ export class RawPipeline<T> {
       const rows = await run(this.buildQuery(scope, offset));
 
       if (!rows || rows.length === 0) break;
+      const last = rows.length < this.batchSize;
       yield rows;
-      if (rows.length < this.batchSize) break;
+      if (last) break;
       offset += this.batchSize;
     }
   }
@@ -466,11 +496,12 @@ export class RawPipeline<T> {
       const rows = await run(this.buildKeysetQuery(scope, { ...plan, cursor }));
 
       if (!rows || rows.length === 0) break;
-      yield rows;
-
+      const last = rows.length < this.batchSize;
+      // Before the caller has the rows, which are theirs to change.
       cursor = cursorKeyOf(plan, rows[rows.length - 1]);
+      yield withoutKeyReads(plan, rows);
 
-      if (rows.length < this.batchSize) break;
+      if (last) break;
     }
   }
 
@@ -558,7 +589,8 @@ export class RawPipeline<T> {
     const after = buildKeysetPredicate(plan, wrap);
     if (after) whereClauses.push(after);
 
-    const parts: Sql[] = [sql`SELECT ${raw(this.resolveColumns())} FROM ${scope.from}`];
+    const columns = [this.resolveColumns(), ...keyReadColumns(plan, wrap, wrap)].join(", ");
+    const parts: Sql[] = [sql`SELECT ${raw(columns)} FROM ${scope.from}`];
 
     if (whereClauses.length > 0) {
       parts.push(sql`WHERE ${join(whereClauses, " AND ")}`);

@@ -256,6 +256,30 @@ async function getPosts(req: Request, res: Response) {
 
 > **Hint** Cursor pagination orders by one column and breaks ties by the primary key, every column of a composite key included, so the order column may repeat values. It does not support jumping to arbitrary pages -- the client must paginate forward sequentially.
 
+### Order Columns
+
+You can order by a date, an enum or a column that holds NULLs. The cursor carries the value as the database holds it. Dates that differ only in microseconds are therefore told apart, and an enum pages in the order the database sorts it. NULLs come last in ascending order and first in descending order on every database.
+
+For some columns, the value the driver returns does not find the last row again. A `Date` stops at milliseconds, for example, and MySQL and MariaDB sort an enum in declared order but compare it with a string alphabetically. The page query selects such a column a second time, in a form that compares exactly:
+
+| Database | Column type | Selected again as |
+|---|---|---|
+| PostgreSQL | dates and times, `float`, `double` | text |
+| MySQL, MariaDB | dates and times | text |
+| MySQL, MariaDB | `enum`, `float` | a number |
+
+SQLite returns the values as it stores them, so `findWithCursor()` selects nothing twice there. On PostgreSQL, a page ordered by `createdAt` reads:
+
+```sql
+SELECT "id", "title", "createdAt", CAST("createdAt" AS text) AS "__cursor_key_0"
+FROM "post"
+...
+```
+
+`__cursor_key_0` appears in the query log only. The entities you get back do not contain it.
+
+### Filters and Relations
+
 `findWithCursor()` applies the same filters as `find()`: soft-deleted rows are excluded unless you pass `withDeleted: true`, and paging a Single-Table-Inheritance child class returns only that subtype's rows (the discriminator predicate is added automatically).
 
 It also loads the same relations: `eager: true` relations are attached without being asked for, and `relations: ["author", "comments"]` loads the listed ones — `@ManyToOne`, `@OneToMany`, `@ManyToMany` and `@OneToOne` alike. The keyset statement itself never JOINs (its ORDER BY and cursor are bound to the root table), so each relation is one extra batched query per page, never one per row. `withDeleted: true` lifts the soft-delete filter on those relation loads as well. [Nested relations](./relations.md#nested-relations) (`"comments.author"` or the object form) load on every page too, one batched query per relation per level.

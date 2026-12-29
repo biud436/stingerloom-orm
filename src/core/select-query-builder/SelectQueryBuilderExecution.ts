@@ -27,9 +27,13 @@ import {
   buildKeysetPredicate,
   cursorFitsKeyset,
   encodeNextCursor,
+  keyReadColumns,
+  planKeyReads,
   sliceCursorPage,
+  withoutKeyReads,
   type KeysetPlan,
 } from "../entity-manager/CursorKeyset";
+import { KEY_AS_IS, keyColumnTypes, keyExpressionFor } from "../entity-manager/CursorKeyReads";
 import { coerceRows, type RawResultOptions } from "../RawValueCoercion";
 import { COLUMN_TOKEN } from "../../decorators/Column";
 import { polymorphicRowClassifier, unionRowClassifier } from "../PolymorphicRows";
@@ -188,9 +192,14 @@ export abstract class SelectQueryBuilderExecution<
       this.warnUnresolvableRootPage();
     }
 
-    const built = this.toSql();
-    const rows = await this.execQuery<any>(built);
+    return this.hydrateRows(await this.execQuery<any>(this.toSql()));
+  }
 
+  /**
+   * @internal The entities `rows`, read by {@link toSql}, stand for:
+   * validated, with `afterLoad` fired for each.
+   */
+  private async hydrateRows(rows: any[]): Promise<TResult[]> {
     let entities: TResult[];
 
     if (this.joinedSelections.length > 0) {
@@ -791,11 +800,10 @@ export abstract class SelectQueryBuilderExecution<
    * extra row (`take + 1`), and `nextCursor` encodes the last row's sort value
    * and primary key — or is `null` on the final page.
    *
-   * The cursor values are read from the deserialized entity by property
-   * name, so a sort column carrying a value `transformer` may encode the
-   * transformed (not the raw DB) value; for the typical PK / timestamp /
-   * numeric sort columns the two are identical. Combining with a to-many
-   * `*AndSelect` join (distinct-root windowing) is out of scope.
+   * The cursor holds the values as the database has them, so a sort column
+   * with a value `transformer` pages like any other. With a to-many
+   * `*AndSelect` join a page is `take` root entities, each with all of its
+   * joined rows.
    *
    * @example
    * ```ts
@@ -833,24 +841,26 @@ export abstract class SelectQueryBuilderExecution<
       );
     }
 
-    // The keyset is keyed by entity property names: `col()` qualifies them
-    // with the builder's alias for the SQL, and the hydrated entities carry
-    // the same names for the next cursor. `option.orderBy` defaults to the
-    // primary key, matching findWithCursor.
-    const pkProperties = this.cursorKeyProperties();
-    const sortProperty = option.orderBy ?? pkProperties[0];
-    if (!sortProperty) {
+    // `option.orderBy` defaults to the primary key, matching findWithCursor.
+    const pkColumns = this.cursorKeyColumns();
+    const orderColumn = option.orderBy
+      ? (this.propertyToColumnMap?.get(option.orderBy) ?? option.orderBy)
+      : pkColumns[0];
+    if (!orderColumn) {
       throw new InvalidQueryError(
         "Cursor pagination requires an orderBy column or a primary key.",
         "Pass orderBy in the getCursor() option, or add a primary key to the entity.",
       );
     }
     const plan: KeysetPlan = {
-      orderColumn: sortProperty,
-      pkColumns: pkProperties,
-      isPkOrder: pkProperties.length === 0 || sortProperty === pkProperties[0],
+      orderColumn,
+      pkColumns,
+      isPkOrder: pkColumns.length === 0 || orderColumn === pkColumns[0],
+      // The tables of a TABLE_PER_CLASS root number their rows independently.
+      subKeyColumn: this.tpcFromSql && this.discriminatorColumnName,
       direction,
       pageSize,
+      reads: this.cursorKeyReads([orderColumn, ...pkColumns]),
       cursor: null,
     };
 
@@ -880,7 +890,7 @@ export abstract class SelectQueryBuilderExecution<
 
     // The keyset predicate is ANDed with the builder's existing WHERE /
     // JOIN / soft-delete / tenant clauses via the same andWhere() path.
-    const wrap = (property: string) => this.col(property);
+    const wrap = (column: string) => internalState(this).databaseColumn(this.alias, column);
     const keyset = buildKeysetPredicate(plan, wrap);
     if (keyset) {
       paged.andWhere(keyset);
@@ -896,14 +906,10 @@ export abstract class SelectQueryBuilderExecution<
     paged.offsetValue = undefined;
     paged.limitValue = pageSize + 1;
 
-    const rows = await paged.getMany();
-
-    const { pageRows: data, hasNextPage } = sliceCursorPage(rows, pageSize);
-
-    const nextCursor =
-      hasNextPage && data.length > 0
-        ? encodeNextCursor(plan, data[data.length - 1] as Record<string, unknown>)
-        : null;
+    const { data, hasNextPage, nextCursor } = await paged.readCursorPage(
+      plan,
+      keyReadColumns(plan, wrap, (alias) => this.em.wrap(alias)),
+    );
 
     return {
       data,
@@ -914,17 +920,71 @@ export abstract class SelectQueryBuilderExecution<
   }
 
   /**
-   * @internal The entity's primary-key property names in declared order — the
-   * cursor's default sort property and its tiebreaker. Empty without a PK.
+   * @internal Reads the page of a builder `getCursor()` has set up. The next
+   * cursor comes from the last row as the database returned it, not from its
+   * entity, whose values went through the column types and transformers.
+   *
+   * @param keyReads The SELECT items of `plan.reads`.
    */
-  private cursorKeyProperties(): Array<keyof T & string> {
-    const resolver = (this.em as unknown as {
-      resolver?: RelationMetadataResolver;
-    }).resolver;
-    const metadata = resolver?.resolveEntityMetadata(this.entity);
+  private async readCursorPage(
+    plan: KeysetPlan,
+    keyReads: string[],
+  ): Promise<{ data: TResult[]; hasNextPage: boolean; nextCursor: string | null }> {
+    const cutPage = (rows: Array<Record<string, unknown>>) => {
+      const { pageRows, hasNextPage } = sliceCursorPage(rows, plan.pageSize);
+      const nextCursor = hasNextPage ? encodeNextCursor(plan, pageRows[pageRows.length - 1]) : null;
+      return { pageRows: withoutKeyReads(plan, pageRows), hasNextPage, nextCursor };
+    };
+
+    this.validateRequiredColumns();
+
+    // A to-many *AndSelect join pages over whole roots, as getMany() does.
+    if (this.hasToManyJoinedSelection()) {
+      const pkCols = this.resolveRootPkColumns();
+      if (pkCols.length > 0) {
+        const roots = await this.queryRootPkPage(pkCols, 0, plan.pageSize + 1, keyReads);
+        const { pageRows, ...page } = cutPage(roots);
+        return { data: await this.fetchRootsByPk(pkCols, pageRows, "entity"), ...page };
+      }
+      this.warnUnresolvableRootPage();
+    }
+
+    this.selectExpressions.push(...keyReads.map((column) => raw(column)));
+    const { pageRows, ...page } = cutPage(await this.execQuery(this.toSql()));
+    return { data: await this.hydrateRows(pageRows), ...page };
+  }
+
+  /**
+   * @internal The key columns a cursor page reads a second time: those whose
+   * value would not find the row again (see `keyExpressionFor`), and every
+   * one when the rows do not hold the columns under their own names.
+   */
+  private cursorKeyReads(columns: string[]): KeysetPlan["reads"] {
+    const internals = emInternals(this.em)._ctx;
+    const dialect = internals.isMySqlFamily() ? "mysql" : internals.isSqlite?.() ? "sqlite" : "postgres";
+    const source = joinedSourceContext(this.em);
+    const ownNames =
+      this.selectColumns === "*" &&
+      this.aliasedProjections === null &&
+      !this.rootSelectExpanded &&
+      this.inheritanceStrategy !== "JOINED";
+    return planKeyReads(
+      columns,
+      (column) =>
+        keyExpressionFor(dialect, source ? keyColumnTypes(source, this.entity, column) : []) ??
+        (ownNames ? undefined : KEY_AS_IS),
+    );
+  }
+
+  /**
+   * @internal The entity's primary-key columns in declared order — the
+   * cursor's default sort column and its tiebreaker. Empty without a PK.
+   */
+  private cursorKeyColumns(): string[] {
+    const metadata = emInternals(this.em).resolver?.resolveEntityMetadata(this.entity);
     return (metadata?.columns ?? [])
       .filter((column: ColumnMetadata) => column.options?.primary)
-      .map((column: ColumnMetadata) => (column.propertyKey ?? column.name) as keyof T & string);
+      .map((column: ColumnMetadata) => column.name);
   }
 
   // ── EXECUTION: Partial (typed plain objects) ───────────
@@ -1149,7 +1209,9 @@ export abstract class SelectQueryBuilderExecution<
    *   a table name has no known key.
    */
   private tiebreakerColumns(pagesRoots: boolean): Array<string | Sql> {
-    const rootKey = this.cursorKeyProperties().map((property) => this.col(property));
+    const rootKey = this.cursorKeyColumns().map((column) =>
+      internalState(this).databaseColumn(this.alias, column),
+    );
     if (pagesRoots) return rootKey;
     // The tables of a TABLE_PER_CLASS root number their rows independently.
     if (this.tpcFromSql && this.discriminatorColumnName) {
@@ -1539,10 +1601,24 @@ export abstract class SelectQueryBuilderExecution<
 
     // Phase 1: page of distinct root PKs in ORDER BY order.
     const pkRows = await this.queryRootPkPage(pkCols, offset, limit);
-    if (pkRows.length === 0) return { rows: [], rootCount: 0 };
+    return {
+      rows: await this.fetchRootsByPk(pkCols, pkRows, mode),
+      rootCount: pkRows.length,
+    };
+  }
 
-    // Phase 2: full query filtered to the page's roots, unpaged. The clone has
-    // no LIMIT/OFFSET, so its getMany()/getPartialMany() does not re-enter the
+  /**
+   * @internal Phase 2 of {@link fetchRootPage}: the roots `pkRows` names, in
+   * that order, with everything the builder selects.
+   */
+  private async fetchRootsByPk(
+    pkCols: Array<{ name: string; propertyKey: string }>,
+    pkRows: Array<Record<string, unknown>>,
+    mode: "entity" | "partial",
+  ): Promise<TResult[]> {
+    if (pkRows.length === 0) return [];
+    // The full query filtered to the page's roots, unpaged. The clone has no
+    // LIMIT/OFFSET, so its getMany()/getPartialMany() does not re-enter the
     // two-phase path.
     const phase2 = this.clone();
     phase2.offsetValue = undefined;
@@ -1556,10 +1632,7 @@ export abstract class SelectQueryBuilderExecution<
         ? await phase2.getMany()
         : await phase2.getPartialMany();
 
-    return {
-      rows: this.reorderByPkPage(data, pkCols, pkRows, mode),
-      rootCount: pkRows.length,
-    };
+    return this.reorderByPkPage(data, pkCols, pkRows, mode);
   }
 
   /**
@@ -1572,12 +1645,14 @@ export abstract class SelectQueryBuilderExecution<
    * appended to the select list, deduplicated. Order-by entries backed by a
    * parameterized `Sql` expression (e.g. an aggregate/scalar expression) are
    * not added and may be rejected by PostgreSQL — such orderings are uncommon
-   * for to-many root pages.
+   * for to-many root pages. `extraColumns` are SELECT items that depend on the
+   * root row alone.
    */
   private async queryRootPkPage(
     pkCols: Array<{ name: string; propertyKey: string }>,
     offset: number,
     limit: number | undefined,
+    extraColumns: string[] = [],
   ): Promise<Array<Record<string, unknown>>> {
     const internals = emInternals(this.em)._ctx;
     const isMySql = internals.isMySqlFamily();
@@ -1601,7 +1676,7 @@ export abstract class SelectQueryBuilderExecution<
         selectExprs.push(entry.column);
       }
     }
-    qb.selectDistinct(selectExprs);
+    qb.selectDistinct([...selectExprs, ...extraColumns]);
     this.applyCountSource(qb);
 
     if (this.orderByClauses.length > 0) {

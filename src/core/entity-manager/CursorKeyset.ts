@@ -1,6 +1,7 @@
 import { Sql } from "../../utils/sqlTag";
 import { Conditions } from "../Conditions";
 import { DecodedCursorKey, encodeCursorKey } from "../CursorPagination";
+import type { KeyExpression } from "./CursorKeyReads";
 
 export type CursorDirection = "ASC" | "DESC";
 
@@ -34,19 +35,87 @@ export interface KeysetPlan {
   subKeyColumn?: string;
   direction: CursorDirection;
   pageSize: number;
+  /**
+   * The key columns a page reads a second time, by column name: through an
+   * expression whose value the next page can compare with the column
+   * exactly. The cursor takes these values instead of the row's own.
+   */
+  reads?: ReadonlyMap<string, KeyRead>;
   /** Decoded cursor of the previous page; null on the first page. */
   cursor: DecodedCursorKey | null;
 }
 
+/** A {@link KeyExpression} and the name a page selects it under. */
+export interface KeyRead extends KeyExpression {
+  alias: string;
+}
+
 /**
- * The PK part of a cursor for `pkColumns`: the value itself for a
- * single-column key, an array of the values in key order for a composite
- * one.
+ * The {@link KeysetPlan.reads} of a page keyed by `columns`: those
+ * `expressionFor` returns an expression for. Undefined when there are none.
  */
-function pkPart(pkColumns: string[], row: Record<string, unknown>): unknown {
-  if (pkColumns.length === 0) return undefined;
-  if (pkColumns.length === 1) return row[pkColumns[0]];
-  return pkColumns.map((column) => row[column]);
+export function planKeyReads(
+  columns: Iterable<string>,
+  expressionFor: (column: string) => KeyExpression | undefined,
+): ReadonlyMap<string, KeyRead> | undefined {
+  const reads = new Map<string, KeyRead>();
+  for (const column of new Set(columns)) {
+    const expression = expressionFor(column);
+    if (expression) reads.set(column, { ...expression, alias: `__cursor_key_${reads.size}` });
+  }
+  return reads.size > 0 ? reads : undefined;
+}
+
+/** The SELECT items of a plan's {@link KeysetPlan.reads}. */
+export function keyReadColumns(
+  { reads }: Pick<KeysetPlan, "reads">,
+  wrapColumn: (column: string) => string,
+  wrapAlias: (alias: string) => string,
+): string[] {
+  if (!reads) return [];
+  return [...reads].map(
+    ([column, { select, alias }]) => `${select(wrapColumn(column))} AS ${wrapAlias(alias)}`,
+  );
+}
+
+/**
+ * The rows of a page without the values of its plan's
+ * {@link KeysetPlan.reads}, once its cursor was read. Copies the rows:
+ * deleting a key makes V8 keep the object as a hash table, which is several
+ * times slower to read.
+ */
+export function withoutKeyReads<R extends Record<string, unknown>>(
+  { reads }: Pick<KeysetPlan, "reads">,
+  rows: R[],
+): R[] {
+  if (!reads) return rows;
+  let result = rows;
+  for (const { alias } of reads.values()) {
+    result = result.map(({ [alias]: _value, ...row }) => row as R);
+  }
+  return result;
+}
+
+/** The value of a key column in `row`: its {@link KeyRead}'s, or the column's own. */
+function keyValue(
+  { reads }: Pick<KeysetPlan, "reads">,
+  row: Record<string, unknown>,
+  column: string,
+): unknown {
+  const read = reads?.get(column);
+  if (!read) return row[column];
+  const value = row[read.alias];
+  return read.numeric && typeof value === "string" ? Number(value) : value;
+}
+
+/**
+ * The PK part of a cursor: the value itself for a single-column key, an
+ * array of the values in key order for a composite one, undefined without a
+ * key.
+ */
+function pkPart(plan: Omit<KeysetPlan, "cursor">, row: Record<string, unknown>): unknown {
+  const values = plan.pkColumns.map((column) => keyValue(plan, row, column));
+  return values.length > 1 ? values : values[0];
 }
 
 /**
@@ -204,17 +273,18 @@ export function sliceCursorPage<R>(
 }
 
 /**
- * The cursor position of `lastRow` (a raw row keyed by DB column name): its
- * order value, its PK — every column of a composite key — and its sub key.
- * A NULL order value is a valid position (the NULL region), not an error.
+ * The cursor position of `lastRow` — a raw row keyed by DB column name, as
+ * the page read it, before {@link withoutKeyReads}: its order value, its PK
+ * (every column of a composite key) and its sub key. A NULL order value is a
+ * valid position (the NULL region), not an error.
  */
 export function cursorKeyOf(
   plan: Omit<KeysetPlan, "cursor">,
   lastRow: Record<string, unknown>,
 ): DecodedCursorKey {
   return {
-    order: lastRow[plan.orderColumn] ?? null,
-    pk: pkPart(plan.pkColumns, lastRow),
+    order: keyValue(plan, lastRow, plan.orderColumn) ?? null,
+    pk: pkPart(plan, lastRow),
     subKey: plan.subKeyColumn ? lastRow[plan.subKeyColumn] : undefined,
   };
 }

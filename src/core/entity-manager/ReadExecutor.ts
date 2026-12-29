@@ -37,9 +37,13 @@ import {
   buildKeysetPredicate,
   cursorFitsKeyset,
   encodeNextCursor,
+  keyReadColumns,
+  planKeyReads,
   sliceCursorPage,
+  withoutKeyReads,
   type KeysetPlan,
 } from "./CursorKeyset";
+import { keyColumnTypes, keyExpressionFor } from "./CursorKeyReads";
 import {
   PagePaginationOption,
   PagePaginationResult,
@@ -1992,7 +1996,7 @@ export class ReadExecutor {
       const session = cachePolicy
         ? cachePolicy.wrapSession(rawSession)
         : rawSession;
-      const { selectList, keyset, whereMap } = this.prepareCursorQuery(
+      const { selectList, keyReads, keyset, whereMap } = this.prepareCursorQuery(
         entity,
         metadata,
         where,
@@ -2020,11 +2024,11 @@ export class ReadExecutor {
           : null;
       if (keyset.subKeyColumn !== undefined) {
         const unionSql = buildTpcUnionSource(this.tpcSourceContext(), entity);
-        qb.select(["*"]).from(sql`(${unionSql})`, this.ctx.wrap(TPC_UNION_ALIAS)).where(whereMap);
+        qb.select(["*", ...keyReads]).from(sql`(${unionSql})`, this.ctx.wrap(TPC_UNION_ALIAS)).where(whereMap);
       } else if (joinedSelect) {
-        qb.select(["*"]).from(sql`(${joinedSelect})`, this.ctx.wrap(JOINED_CHILD_ALIAS)).where(whereMap);
+        qb.select(["*", ...keyReads]).from(sql`(${joinedSelect})`, this.ctx.wrap(JOINED_CHILD_ALIAS)).where(whereMap);
       } else {
-        qb.select(selectList).from(this.ctx.wrapTable(metadata.name)).where(whereMap);
+        qb.select([...selectList, ...keyReads]).from(this.ctx.wrapTable(metadata.name)).where(whereMap);
       }
       qb.orderBy(buildKeysetOrderBy(keyset, (n) => this.ctx.wrap(n)));
       qb.limit(keyset.pageSize + 1);
@@ -2110,7 +2114,7 @@ export class ReadExecutor {
     where: WhereClause<T>,
     order: CursorOrder<T>,
     option: CursorPaginationOption<T>,
-  ): { selectList: string[]; keyset: KeysetPlan; whereMap: Sql[] } {
+  ): { selectList: string[]; keyReads: string[]; keyset: KeysetPlan; whereMap: Sql[] } {
     const plan = this.getColumnPlan(entity, metadata);
 
     // Map the orderBy property key to its DB column name so cursor pagination
@@ -2125,11 +2129,8 @@ export class ReadExecutor {
       relationAwareScope(this.ctx, this.resolver, entity, metadata),
     );
 
-    const dbOrderByColumn = this.cursorOrderColumn(
-      entity,
-      propToCol.get(order.orderByColumn) ?? order.orderByColumn,
-      order.orderByColumn,
-    );
+    const orderColumn = propToCol.get(order.orderByColumn) ?? order.orderByColumn;
+    const dbOrderByColumn = this.cursorOrderColumn(entity, orderColumn, order.orderByColumn);
     const dbPkColumns = order.pkColumns.map((col) => col.name);
     const keyset: KeysetPlan = {
       orderColumn: dbOrderByColumn,
@@ -2145,6 +2146,16 @@ export class ReadExecutor {
       keyset.subKeyColumn =
         this.inheritanceResolver.getDiscriminatorColumn(entity)?.name ?? "dtype";
     }
+    // A JOINED root names the column of a subclass after its table; its type
+    // is declared under the column's own name.
+    keyset.reads = planKeyReads([dbOrderByColumn, ...dbPkColumns], (column) =>
+      keyExpressionFor(
+        this.ctx.getDialect(),
+        keyColumnTypes(this.tpcSourceContext(), entity, column === dbOrderByColumn ? orderColumn : column),
+      ),
+    );
+    const wrap = (name: string) => this.ctx.wrap(name);
+    const keyReads = keyReadColumns(keyset, wrap, wrap);
 
     const whereMap = this.buildCursorWhereClauses(entity, where, propToCol, option);
     const keysetPredicate = buildKeysetPredicate(keyset, (n) => this.ctx.wrap(n));
@@ -2152,7 +2163,7 @@ export class ReadExecutor {
       whereMap.push(keysetPredicate);
     }
 
-    return { selectList: plan.selectPlain, keyset, whereMap };
+    return { selectList: plan.selectPlain, keyReads, keyset, whereMap };
   }
 
   /**
@@ -2206,10 +2217,13 @@ export class ReadExecutor {
       };
     }
 
-    const { pageRows: pageResults, hasNextPage } = sliceCursorPage(results, keyset.pageSize);
+    const { pageRows, hasNextPage } = sliceCursorPage(results, keyset.pageSize);
+    const nextCursor = hasNextPage
+      ? encodeNextCursor(keyset, pageRows[pageRows.length - 1])
+      : null;
 
     const entities = this.hydrateCursorRows(entity, keyset, {
-      results: pageResults,
+      results: withoutKeyReads(keyset, pageRows),
       fields: queryResult.fields,
     });
 
@@ -2237,11 +2251,6 @@ export class ReadExecutor {
     for (const loadedEntity of entities) {
       await this.ctx.notifySubscribers(entity, "afterLoad", loadedEntity);
     }
-
-    const nextCursor =
-      hasNextPage && pageResults.length > 0
-        ? encodeNextCursor(keyset, pageResults[pageResults.length - 1])
-        : null;
 
     return {
       data: entities,

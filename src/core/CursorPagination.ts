@@ -117,8 +117,9 @@ const DEFAULT_PAGE_SIZE = 20;
 
 /**
  * JSON has no BigInt literal, so a `bigintMode: "bigint"` order/PK value is
- * carried as a tagged object and revived on decode. Plain cursors (numbers,
- * strings, dates) are unaffected.
+ * carried as a tagged object and revived on decode. A binary key is carried
+ * the way `Buffer` writes itself to JSON, `{ type: "Buffer", data: [...] }`.
+ * Plain cursors (numbers, strings) are unaffected.
  */
 const BIGINT_TAG = "$bigint";
 
@@ -127,13 +128,10 @@ function cursorReplacer(_key: string, value: unknown): unknown {
 }
 
 function cursorReviver(_key: string, value: unknown): unknown {
-  if (
-    value !== null &&
-    typeof value === "object" &&
-    typeof (value as Record<string, unknown>)[BIGINT_TAG] === "string"
-  ) {
-    return BigInt((value as Record<string, string>)[BIGINT_TAG]);
-  }
+  if (value === null || typeof value !== "object") return value;
+  const tagged = value as Record<string, unknown>;
+  if (typeof tagged[BIGINT_TAG] === "string") return BigInt(tagged[BIGINT_TAG]);
+  if (tagged.type === "Buffer" && Array.isArray(tagged.data)) return Buffer.from(tagged.data);
   return value;
 }
 
@@ -165,8 +163,11 @@ export function decodeCursor(cursor: string): unknown | null {
  * `v` is the order-column value of the page's last row (`null` when that row
  * sorts in the NULL region) and `p` is its primary-key value — the tiebreaker
  * that keeps rows sharing the same order value from being skipped at page
- * boundaries. Reuses the legacy `v` key so pre-keyset cursors (`{v}` only)
- * still decode (`pk` comes back `undefined` and the caller falls back to the
+ * boundaries. Both are in the form the database compares exactly: a date is
+ * the database's own text, a MySQL ENUM the position of its value.
+ *
+ * Reuses the legacy `v` key so pre-keyset cursors (`{v}` only) still decode
+ * (`pk` comes back `undefined` and the caller falls back to the
  * strict-compare transition behavior for that one page).
  */
 export function encodeCursorKey(
