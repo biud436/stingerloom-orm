@@ -641,12 +641,31 @@ function numberLiteral(text: string, type: ColumnType): { literal?: string; note
   }
   if (!NUMERIC_TYPES.has(type)) return { literal: JSON.stringify(text) };
   const n = Number(text);
-  // Past 2^53 a JS number no longer holds the value; the ORM passes a string
-  // default through as a quoted literal, which every dialect casts back.
-  if (!Number.isFinite(n) || (Number.isInteger(n) && !Number.isSafeInteger(n))) {
+  // A JS number holds about 15 digits, and an integer only up to 2^53; the ORM
+  // passes a string default through as a quoted literal, which every dialect
+  // casts back. A float column holds the same double the number does.
+  const exact = type === "float" || type === "double" || sameDecimal(text, String(n));
+  if (!Number.isFinite(n) || (Number.isInteger(n) && !Number.isSafeInteger(n)) || !exact) {
     return { literal: JSON.stringify(text.replace(/^\+/, "")) };
   }
   return { literal: String(n) };
+}
+
+/** Whether two number literals state the same value, digit for digit. */
+function sameDecimal(a: string, b: string): boolean {
+  return decimalKey(a) === decimalKey(b);
+}
+
+/** A number literal without the zeros and the exponent it may be written with. */
+function decimalKey(literal: string): string {
+  const match = /^([+-]?)(\d*)\.?(\d*)(?:e([+-]?\d+))?$/i.exec(literal.trim());
+  if (!match) return literal;
+  const [, sign, whole, fraction, exponent] = match;
+  const digits = (whole + fraction).replace(/^0+/, "");
+  const significant = digits.replace(/0+$/, "");
+  if (significant === "") return "0";
+  const scale = Number(exponent ?? 0) - fraction.length + (digits.length - significant.length);
+  return `${sign === "-" ? "-" : ""}${significant}e${scale}`;
 }
 
 function booleanWord(text: string): boolean | null {

@@ -466,6 +466,50 @@ describe.each(drivers)(
       180000,
     );
 
+    /** MySQL's catalog escapes the quotes of an expression, and a decimal has more digits than a JS number. */
+    it("recreates defaults with a string in an expression or many digits", async () => {
+      const pg = type === "postgres";
+      const name = `${P}defaults`;
+      const q = pg ? `"${name}"` : `\`${name}\``;
+      const drop = (query: (q: any) => Promise<any>) => query(`DROP TABLE IF EXISTS ${q}`);
+      const defaults = async (query: (q: any) => Promise<any>) => {
+        await query(`INSERT INTO ${q} (id) VALUES (1)`);
+        const rows = await query(`SELECT label, CAST(rate AS CHAR(40)) AS rate FROM ${q}`);
+        const [row] = Array.isArray(rows) ? rows : rows.results;
+        return { label: row.label, rate: row.rate.trim() };
+      };
+      try {
+        const { entities, stored } = await withConnection(async (query) => {
+          await drop(query);
+          await query(
+            `CREATE TABLE ${q} (
+               id INT PRIMARY KEY,
+               label VARCHAR(40) DEFAULT (concat('a', 'it''s', 'b')),
+               rate DECIMAL(30,10) NOT NULL DEFAULT 12345678901234.5678901234,
+               slug VARCHAR(60) GENERATED ALWAYS AS (${pg ? "label || '-x'" : "concat(label, '-x')"}) STORED
+             )`,
+          );
+          const generator = new IntrospectionGenerator(query, type, {
+            includeTables: [name],
+            codeBuilderOptions: { importPath: SRC_INDEX },
+          });
+          return { entities: await generator.generate(), stored: await defaults(query) };
+        });
+        expect(stored).toEqual({ label: "ait'sb", rate: "12345678901234.5678901234" });
+
+        // The only note is on the generated column, with the expression as SQL.
+        expect(entities[0].notes).toEqual([expect.stringMatching(/^slug: .*'-x'/)]);
+        expect(entities[0].notes[0]).not.toContain("\\");
+
+        const paths = await writeGenerated(join(tempDir, `${type}-defaults`), new Map(entities.map((e) => [e.fileName, e.code])));
+        expect(typeCheck(paths)).toEqual([]);
+        await withConnection(drop);
+        expect(await withConnection(defaults, () => loadGenerated(paths))).toEqual(stored);
+      } finally {
+        await withConnection(drop);
+      }
+    }, 60000);
+
     /** What an entity has no option for is named in the file instead of being left out unseen. */
     it("notes the constraints and clauses it does not declare", async () => {
       const pg = type === "postgres";

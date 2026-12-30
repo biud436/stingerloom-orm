@@ -485,6 +485,50 @@ describe("EntityCodeBuilder", () => {
 
       expect(code).toContain('@Column({ type: "decimal", precision: 12, scale: 2 })');
     });
+
+    it.each([
+      // A JS number holds these digits.
+      ["0.10", "0.1"],
+      ["-3.25", "-3.25"],
+      ["1500.00", "1500"],
+      ["0.0000001", "1e-7"],
+      // And would change these.
+      ["12345678901234.5678", '"12345678901234.5678"'],
+      ["0.12345678901234567890", '"0.12345678901234567890"'],
+      ["9007199254740993", '"9007199254740993"'],
+    ])("should keep every digit of the decimal default %s", (declared, literal) => {
+      const columns: DbColumn[] = [
+        { column_name: "id", data_type: "integer", is_nullable: "NO" },
+        {
+          column_name: "rate",
+          data_type: "numeric",
+          is_nullable: "NO",
+          numeric_precision: 38,
+          numeric_scale: 20,
+          column_default: declared,
+        },
+      ];
+
+      const code = builder.build("rates", columns, ["id"], [], "postgres");
+
+      expect(code).toContain(`precision: 38, scale: 20, default: ${literal} })`);
+    });
+
+    it("should keep the number for a double default, which holds no more digits", () => {
+      const columns: DbColumn[] = [
+        { column_name: "id", data_type: "integer", is_nullable: "NO" },
+        {
+          column_name: "ratio",
+          data_type: "double precision",
+          is_nullable: "NO",
+          column_default: "0.12345678901234567890",
+        },
+      ];
+
+      const code = builder.build("ratios", columns, ["id"], [], "postgres");
+
+      expect(code).toContain("default: 0.12345678901234568 })");
+    });
   });
 
   describe("build() — FK generates @ManyToOne", () => {

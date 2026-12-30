@@ -209,6 +209,18 @@ export function canonicalTemporalFunction(sql: string): string {
   return `CURRENT_TIMESTAMP${precision}`;
 }
 
+/**
+ * An expression as MySQL's `information_schema` prints it, as SQL. MySQL
+ * escapes the quotes and backslashes of the text (`concat(_utf8mb4\'a\')`),
+ * which no statement accepts back; MariaDB does not.
+ */
+function catalogExpression(text: string): string {
+  const quote = text.indexOf("'");
+  const sqlText = quote > 0 && text[quote - 1] === "\\" ? text.replace(/\\(.)/gs, "$1") : text;
+  // stripOuterParens() does not read \' as an escaped quote.
+  return sqlText.includes("\\") ? sqlText : stripOuterParens(sqlText);
+}
+
 /** Parses `COLUMN_DEFAULT` for a column of the given type. */
 export function parseMySqlDefault(
   raw: string | null | undefined,
@@ -253,7 +265,7 @@ export function parseMySqlDefault(
         : introduced[2];
       return { kind: "expression", sql: `'${inner}'` };
     }
-    return { kind: "expression", sql: canonicalTemporalFunction(stripOuterParens(value)) };
+    return { kind: "expression", sql: canonicalTemporalFunction(catalogExpression(value)) };
   }
   if (/^b'[01]*'$/i.test(value.trim())) {
     return { kind: "expression", sql: value.trim() };
@@ -441,10 +453,7 @@ export class MySqlCatalogReader implements CatalogReader {
     for (const row of rows) {
       const clause = text(field(row, "check_clause")) ?? "";
       if (mariaDb && JSON_CHECK.test(clause)) continue;
-      // MySQL's view escapes the quotes and backslashes of the expression.
-      const sqlText = mariaDb ? clause : clause.replace(/\\(.)/gs, "$1");
-      // stripOuterParens() does not read \' as an escaped quote.
-      const expression = sqlText.includes("\\") ? sqlText : stripOuterParens(sqlText);
+      const expression = catalogExpression(clause);
       const notEnforced = text(field(row, "enforced")) === "NO" ? " NOT ENFORCED" : "";
       checks.push({
         name: String(field(row, "name")),
@@ -497,7 +506,7 @@ export class MySqlCatalogReader implements CatalogReader {
         rawDefault,
       };
       if (generated) {
-        column.generatedExpression = text(field(row, "GENERATION_EXPRESSION")) ?? "";
+        column.generatedExpression = catalogExpression(text(field(row, "GENERATION_EXPRESSION")) ?? "");
       } else {
         const value = parseMySqlDefault(rawDefault, type, extra, flavor);
         // MariaDB prints NULL for a nullable column with no default.

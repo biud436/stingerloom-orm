@@ -397,6 +397,30 @@ describe("[Integration] SQLite: introspection echo (table → entity → table)"
         expect(after.players.indexes).toEqual([{ unique: false, columns: ["name"] }]);
       }, 120000);
 
+      it("recreates defaults written as a bare name and the rowid key of a commented table", async () => {
+        const source = await seed([
+          `CREATE TABLE tickets (
+             id INTEGER PRIMARY KEY, -- not WITHOUT ROWID
+             state VARCHAR(20) NOT NULL DEFAULT open,
+             label VARCHAR(20) DEFAULT [to do],
+             rate DECIMAL(30, 10) NOT NULL DEFAULT 12345678901234.5678901234
+           )`,
+        ]);
+
+        const { dbFile, entities, code } = await echo(source, style);
+
+        expect(entities.flatMap((e) => e.notes)).toEqual([]);
+        const { columns } = (await snapshot(dbFile)).tickets;
+        expect(columns.map((c) => [c.name, c.dflt])).toEqual([
+          ["id", null],
+          ["state", "open"],
+          ["label", "to do"],
+          ["rate", "12345678901234.5678901234"],
+        ]);
+        const [source_] = [...code.values()];
+        expect(source_).toMatch(style === "decorator" ? /@PrimaryGeneratedColumn/ : /\.generated\(\)/);
+      }, 120000);
+
       it("finds the referenced table and column however a foreign key writes them", async () => {
         const source = await seed([
           `CREATE TABLE users (id INTEGER PRIMARY KEY, code VARCHAR(9) NOT NULL)`,

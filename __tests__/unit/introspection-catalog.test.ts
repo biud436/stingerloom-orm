@@ -162,6 +162,9 @@ describe("MySQL / MariaDB types", () => {
     ["mysql", "CURRENT_TIMESTAMP", timestamp, "DEFAULT_GENERATED", { kind: "expression", sql: "CURRENT_TIMESTAMP" }],
     ["mysql", "CURRENT_TIMESTAMP", timestamp, "", { kind: "expression", sql: "CURRENT_TIMESTAMP" }],
     ["mysql", "_utf8mb4\\'[]\\'", json, "DEFAULT_GENERATED", { kind: "expression", sql: "'[]'" }],
+    // The view escapes every quote of an expression, not only those around it.
+    ["mysql", "concat(_utf8mb4\\'a\\',_utf8mb4\\'b\\')", varchar, "DEFAULT_GENERATED", { kind: "expression", sql: "concat(_utf8mb4'a',_utf8mb4'b')" }],
+    ["mysql", "(`a` + 1)", int4, "DEFAULT_GENERATED", { kind: "expression", sql: "`a` + 1" }],
     ["mysql", null, varchar, "", undefined],
     // MariaDB prints SQL.
     ["mariadb", "'active'", varchar, "", { kind: "string", value: "active" }],
@@ -205,6 +208,12 @@ describe("SQLite types", () => {
     ["CURRENT_TIMESTAMP", { kind: "expression", sql: "CURRENT_TIMESTAMP" }],
     ["(datetime('now'))", { kind: "expression", sql: "datetime('now')" }],
     ["('(x)')", { kind: "string", value: "(x)" }],
+    // A name on its own is a string there.
+    ["active", { kind: "string", value: "active" }],
+    ["[in review]", { kind: "string", value: "in review" }],
+    ["`a``b`", { kind: "string", value: "a`b" }],
+    ["current_date", { kind: "expression", sql: "current_date" }],
+    ["x'0a'", { kind: "expression", sql: "x'0a'" }],
   ])("default %s", (raw, expected) => {
     expect(parseSqliteDefault(raw)).toEqual(expected);
   });

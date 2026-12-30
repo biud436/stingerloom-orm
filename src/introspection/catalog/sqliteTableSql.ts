@@ -7,6 +7,7 @@ export interface SqliteTableClauses {
   collations: Map<string, string>;
   /** The columns of each foreign key that is checked at COMMIT, in lower case. */
   deferredKeys: string[][];
+  withoutRowid: boolean;
 }
 
 interface Token {
@@ -25,7 +26,12 @@ const TABLE_CONSTRAINT = new Set(["CONSTRAINT", "PRIMARY", "UNIQUE", "CHECK", "F
 
 /** Reads the statement `sqlite_master` keeps for a table. */
 export function readSqliteTableSql(statement: string): SqliteTableClauses {
-  const result: SqliteTableClauses = { checks: [], collations: new Map(), deferredKeys: [] };
+  const result: SqliteTableClauses = {
+    checks: [],
+    collations: new Map(),
+    deferredKeys: [],
+    withoutRowid: isWithoutRowid(statement),
+  };
   for (const definition of definitionsOf(statement)) {
     // A quoted name keeps its quotes here, so it is never taken for a keyword.
     const word = (i: number) => definition[i]?.text.toUpperCase();
@@ -62,6 +68,21 @@ export function readSqliteTableSql(statement: string): SqliteTableClauses {
     });
   }
   return result;
+}
+
+/** Whether the options after the table's parentheses include `WITHOUT ROWID`. */
+function isWithoutRowid(statement: string): boolean {
+  let depth = 0;
+  let options: string[] = [];
+  for (const [text] of statement.matchAll(TOKEN)) {
+    if (isComment(text)) continue;
+    if (text === "(") depth++;
+    else if (text === ")") {
+      depth--;
+      options = [];
+    } else if (depth === 0) options.push(text.toUpperCase());
+  }
+  return options.some((word, i) => word === "WITHOUT" && options[i + 1] === "ROWID");
 }
 
 /** The column and constraint definitions between the table's parentheses. */
