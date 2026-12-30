@@ -197,6 +197,51 @@ export class IdentityMapManager {
     entry.snapshot = this.snapshotStrategy.snapshot(entry.instance, entry.columnNames);
   }
 
+  /** The rows the running flush wrote but does not track yet: the values of each, and its identity key. */
+  private written = new Map<EntityInstance, { values: ColumnValueMap; key: string }>();
+
+  /** Starts a flush that has written nothing yet. */
+  resetWritten(): void {
+    this.written = new Map();
+  }
+
+  /**
+   * Notes that the row of `instance` now holds its current values. A tracked
+   * entity gets them as its baseline, and another one when it is tracked.
+   * Until then a listener that loads the row gets this instance.
+   */
+  noteWritten(instance: EntityInstance): void {
+    const entry = this.getTrackedEntry(instance);
+    if (entry) {
+      this.rebaselineSnapshot(entry);
+      return;
+    }
+    if (!this.snapshotStrategy) return;
+    const entityClass = instance.constructor as ClazzType<any>;
+    const { columnNames, pkColumns } = this.getColumnInfo(entityClass);
+    // A key that only the database knows cannot be tracked. The cascade or
+    // the end of the flush refuses such a row, and says what it needs.
+    if (pkColumns.some((pk) => instance[pk] === undefined || instance[pk] === null)) return;
+    const key = this.buildIdentityKey(entityClass, instance, pkColumns);
+    if (!this.identityMap.has(key)) this.identityMap.set(key, instance);
+    this.written.set(instance, { values: this.snapshotStrategy.snapshot(instance, columnNames), key });
+  }
+
+  /** What {@link noteWritten} noted for an instance that is not tracked. */
+  writtenValues(instance: EntityInstance): ColumnValueMap | undefined {
+    return this.written.get(instance)?.values;
+  }
+
+  /** Forgets the rows of a flush that failed before it tracked them. */
+  releaseWritten(): void {
+    for (const [instance, { key }] of this.written) {
+      if (this.identityMap.get(key) === instance && !this.getTrackedEntry(instance)) {
+        this.identityMap.delete(key);
+      }
+    }
+    this.resetWritten();
+  }
+
   /**
    * The instances `remove()` took out and `persist()` did not bring back.
    * No cascade writes one, although a collection may still hold it.
@@ -644,6 +689,37 @@ export class IdentityMapManager {
     this.pointedRelations.push({ child, relation, target });
   }
 
+  /** The row each getter {@link settlePointedRelations} installed returns. */
+  private readonly settledTargets = new WeakMap<() => unknown, EntityInstance>();
+
+  /**
+   * The relations of `instance` that name another row than its foreign key
+   * properties do. A relation that is not loaded names none, and neither is
+   * one compared whose key `read`, a row read from the database, leaves out.
+   */
+  staleRelations(
+    instance: EntityInstance,
+    entityClass: ClazzType<any>,
+    read: EntityInstance = instance,
+  ): Set<string> {
+    const stale = new Set<string>();
+    for (const field of this.foreignKeyFields(entityClass)) {
+      const own = Object.getOwnPropertyDescriptor(instance, field.relation);
+      if (!own || read[field.property] === undefined) continue;
+      const settled = own.get && this.settledTargets.get(own.get);
+      let named: unknown;
+      if (settled) named = this.referencedKeyOf(settled, field);
+      else if (!("value" in own) || own.value === undefined) continue;
+      // Clearing a relation leaves a column that the row keeps for something else.
+      else if (own.value === null) {
+        if (field.shared || this.keepsTenant(entityClass, field)) continue;
+        named = null;
+      } else named = this.loadedKeyOf(instance, field);
+      if (!holdsSameKey(instance[field.property], named)) stale.add(field.relation);
+    }
+    return stale;
+  }
+
   /**
    * Turns the relations the flush pointed at a parent into accessors, as an
    * unloaded lazy relation is one: the foreign key property is what the next
@@ -666,12 +742,9 @@ export class IdentityMapManager {
         assign(own.value);
         continue;
       }
-      Object.defineProperty(child, relation, {
-        configurable: true,
-        enumerable: false,
-        get: () => target,
-        set: assign,
-      });
+      const get = (): EntityInstance => target;
+      Object.defineProperty(child, relation, { configurable: true, enumerable: false, get, set: assign });
+      this.settledTargets.set(get, target);
       markUnloaded(child, relation);
     }
     this.pointedRelations = [];

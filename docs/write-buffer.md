@@ -128,7 +128,7 @@ UPDATE "user" SET "name" = $1 WHERE "id" = $2
 
 Saving the loaded `user` with `em.save()` instead would send every column the instance holds, changed or not, because `save()` writes the properties it is given.
 
-After a successful flush, the snapshot is refreshed with the current values. You can make more changes and flush again:
+When the flush writes a row, its snapshot becomes the values it wrote. You can make more changes and flush again:
 
 ```typescript
 user.email = "bob@new.com";
@@ -669,6 +669,8 @@ buf.merge(detachedUser);
 // If not, the detached instance is tracked fresh
 ```
 
+A `@ManyToOne` or owning `@OneToOne` relation is copied as well when the detached instance has it, or has its key property such as `authorId`. `null` clears the relation. What the detached instance does not have stays as it is in the tracked one, and so do collections.
+
 ### refresh
 
 Reload an entity from the database, updating all fields in-place:
@@ -684,6 +686,8 @@ await buf.refresh(user);
 SELECT * FROM "user" WHERE "id" = $1
 -- parameters: [1]
 ```
+
+Relations follow the row too. A loaded `@ManyToOne` or owning `@OneToOne` relation is loaded again when its foreign key is no longer the same, with one query each. A loaded collection is not queried again: it goes back to the rows it was loaded with, or that the last flush wrote.
 
 This is useful when you suspect another process has modified the row and you want the latest data. If the row is gone (another process deleted it), `refresh()` throws `EntityNotFoundError` (`ORM_ENTITY_NOT_FOUND`).
 

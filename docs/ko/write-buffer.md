@@ -127,7 +127,7 @@ UPDATE "user" SET "name" = $1 WHERE "id" = $2
 
 조회한 `user`를 `em.save()`로 저장하면 인스턴스가 가진 모든 컬럼이 변경 여부와 관계없이 UPDATE에 담깁니다. `save()`는 넘겨받은 속성을 모두 저장하기 때문입니다.
 
-flush가 성공하면 스냅샷이 현재 값으로 갱신됩니다. 그 뒤에 다시 변경하고 flush할 수 있습니다.
+flush가 행을 저장하면 저장한 값이 새 스냅샷이 됩니다. 그 뒤에 다시 변경하고 flush할 수 있습니다.
 
 ```typescript
 user.email = "bob@new.com";
@@ -681,6 +681,8 @@ buf.merge(detachedUser);
 // If not, the detached instance is tracked fresh
 ```
 
+`@ManyToOne` 관계와 소유 측 `@OneToOne` 관계도 복사됩니다. detach된 인스턴스에 관계 속성이나 `authorId` 같은 외래 키 속성이 있으면 그 값을 사용합니다. 값이 `null`이면 외래 키를 비웁니다. detach된 인스턴스에 없는 속성은 추적 중인 인스턴스의 값을 유지합니다. 컬렉션은 복사하지 않습니다.
+
 ### refresh
 
 데이터베이스에서 엔티티를 다시 조회해서 모든 필드를 그 자리에서 갱신합니다.
@@ -696,6 +698,8 @@ await buf.refresh(user);
 SELECT * FROM "user" WHERE "id" = $1
 -- parameters: [1]
 ```
+
+관계도 조회한 행에 맞춥니다. 로드한 `@ManyToOne` 관계와 소유 측 `@OneToOne` 관계는 외래 키가 달라졌으면 다시 로드합니다. 이때 관계마다 쿼리를 한 번씩 실행합니다. 로드한 컬렉션은 다시 조회하지 않습니다. 대신 로드한 시점이나 마지막으로 flush한 시점의 행 목록으로 되돌립니다.
 
 다른 프로세스가 해당 행을 수정했을 수 있고 최신 데이터가 필요할 때 유용합니다. 다른 프로세스가 삭제해서 행이 사라졌다면 `refresh()`는 `EntityNotFoundError`(`ORM_ENTITY_NOT_FOUND`)를 던집니다.
 
