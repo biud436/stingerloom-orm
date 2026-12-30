@@ -219,6 +219,9 @@ export class IdentityMapManager {
     if (!this.snapshotStrategy) return;
     const entityClass = instance.constructor as ClazzType<any>;
     const { columnNames, pkColumns } = this.getColumnInfo(entityClass);
+    // A key that only the database knows cannot be tracked. The cascade or
+    // the end of the flush refuses such a row, and says what it needs.
+    if (pkColumns.some((pk) => instance[pk] === undefined || instance[pk] === null)) return;
     const key = this.buildIdentityKey(entityClass, instance, pkColumns);
     if (!this.identityMap.has(key)) this.identityMap.set(key, instance);
     this.written.set(instance, { values: this.snapshotStrategy.snapshot(instance, columnNames), key });

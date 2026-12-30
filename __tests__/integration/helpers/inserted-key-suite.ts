@@ -329,6 +329,19 @@ export function defineInsertedKeySuite(
       }
     }, 60000);
 
+    it("is tracked by a flush, which writes nothing when the key stays unknown", async () => {
+      const buf = em.buffer();
+      const ticket = new e.Ticket();
+      buf.persist(ticket);
+      if (server === "with RETURNING") {
+        await buf.flush();
+        expect(buf.tracked()).toEqual([ticket]);
+      } else {
+        await expect(buf.flush()).rejects.toMatchObject({ code: "ORM_PRIMARY_KEY_NOT_FOUND" });
+        expect(await em.query("SELECT id FROM ik_ticket")).toEqual([]);
+      }
+    }, 60000);
+
     if (isMySql) {
       it("is the saved one for an AUTO_INCREMENT column the entity does not declare as one", async () => {
         await em.query("ALTER TABLE ik_seat MODIFY COLUMN id SMALLINT NOT NULL AUTO_INCREMENT");
