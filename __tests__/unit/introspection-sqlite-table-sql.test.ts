@@ -68,10 +68,23 @@ describe("readSqliteTableSql", () => {
     expect(deferredKeys).toEqual([["a_id"], ["x", "y z"]]);
   });
 
+  it.each<[string, boolean]>([
+    ["CREATE TABLE t (id INTEGER PRIMARY KEY) WITHOUT ROWID", true],
+    ["CREATE TABLE t (id INTEGER PRIMARY KEY) STRICT, without /* no */ rowid", true],
+    ["CREATE TABLE t (id INTEGER PRIMARY KEY)", false],
+    ["CREATE TABLE t (id INTEGER PRIMARY KEY /* not WITHOUT ROWID */) -- WITHOUT ROWID", false],
+    ["CREATE TABLE t (id INTEGER PRIMARY KEY, note TEXT DEFAULT 'WITHOUT ROWID')", false],
+    ['CREATE TABLE "WITHOUT ROWID" (id INTEGER PRIMARY KEY)', false],
+  ])("finds the rowid option of %s", (statement, expected) => {
+    expect(readSqliteTableSql(statement).withoutRowid).toBe(expected);
+  });
+
   it.each(["", "CREATE TABLE x", "CREATE TABLE x (…)", "CREATE TABLE x (a CHECK (", "CREATE TABLE x (a CHECK"])(
     "reads nothing from %j",
     (statement) => {
-      expect(readSqliteTableSql(statement)).toEqual({ checks: [], collations: new Map(), deferredKeys: [] });
+      expect(readSqliteTableSql(statement)).toEqual({
+        checks: [], collations: new Map(), deferredKeys: [], withoutRowid: false,
+      });
     },
   );
 });

@@ -205,12 +205,23 @@ export const sqliteTypes: DialectTypes = {
   foreignKeysCreateIndexes: false,
 };
 
-/** Parses `PRAGMA table_xinfo(...).dflt_value` — the default's SQL text as declared. */
+/** A name on its own: a word, or one in brackets or backticks. */
+const BARE_NAME = /^(?:((?:[A-Za-z_]|[^\x00-\x7f])(?:[\w$]|[^\x00-\x7f])*)|\[([^\]]*)\]|`((?:[^`]|``)*)`)$/;
+
+/**
+ * Parses `PRAGMA table_xinfo(...).dflt_value` — the default's SQL text as declared.
+ *
+ * `DEFAULT active` is the string `'active'`: SQLite takes a name there for a
+ * literal, but refuses `DEFAULT (active)`, where it names a column.
+ */
 export function parseSqliteDefault(
   raw: string | null | undefined,
 ): DefaultValue | undefined {
   if (raw === null || raw === undefined || raw.trim() === "") return undefined;
-  return parseSqlDefault(raw, { doubleQuotedStrings: true });
+  const value = parseSqlDefault(raw, { doubleQuotedStrings: true });
+  const name = value.kind === "expression" ? BARE_NAME.exec(raw.trim()) : null;
+  if (!name || /^current_(?:date|time|timestamp)$/i.test(name[0])) return value;
+  return { kind: "string", value: name[1] ?? name[2] ?? name[3].replace(/``/g, "`") };
 }
 
 function sqliteAction(value: unknown): ReferentialAction {
@@ -289,7 +300,6 @@ export class SqliteCatalogReader implements CatalogReader {
     const columnRows = await this.columnRows(name);
     const primaryKey = keyOf(columnRows);
     const statement = await this.createStatement(name);
-    const withoutRowid = /\bWITHOUT\s+ROWID\b/i.test(statement);
     const clauses = readSqliteTableSql(statement);
 
     const columns = columnRows.map((row): ColumnIR => {
@@ -301,7 +311,7 @@ export class SqliteCatalogReader implements CatalogReader {
       // itself and which can never be NULL (the pragma still says notnull = 0);
       // `INT PRIMARY KEY` or a WITHOUT ROWID table has no such alias.
       const rowid =
-        !withoutRowid &&
+        !clauses.withoutRowid &&
         primaryKey.length === 1 &&
         primaryKey[0] === columnName &&
         nativeType.trim().toUpperCase() === "INTEGER";
