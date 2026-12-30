@@ -153,6 +153,7 @@ export class FlushExecutor {
           if (v !== undefined) instance[col] = v;
         }
       }
+      this.idMap.noteWritten(instance);
     }
   }
 
@@ -309,6 +310,7 @@ export class FlushExecutor {
               if (v !== undefined) entry.instance[col] = v;
             }
           }
+          this.idMap.noteWritten(entry.instance);
           result.inserts++;
           visited.add(entry.instance);
           await this.emitFlushEvent("postInsert", entry.entity, entry.instance);
@@ -342,6 +344,7 @@ export class FlushExecutor {
           const v = row[col];
           if (v !== undefined) entries[i].instance[col] = v;
         }
+        this.idMap.noteWritten(entries[i].instance);
       }
 
       result.inserts += entries.length;
@@ -403,6 +406,7 @@ export class FlushExecutor {
       }
     }
     this.ensureTimestamps(entry.entity, entry.instance, false);
+    this.idMap.noteWritten(entry.instance);
     result.updates++;
     visited.add(entry.instance);
     await this.emitFlushEvent("postUpdate", entry.entity, entry.instance, changed());

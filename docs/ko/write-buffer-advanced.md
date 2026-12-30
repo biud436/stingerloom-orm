@@ -341,6 +341,12 @@ buf.onFlushEvent("postInsert", (event) => {
 
 엔티티 생명주기 훅은 flush가 `save()`나 `saveMany()`로 저장할 때 실행됩니다. `@BeforeInsert`, `@BeforeUpdate` 같은 데코레이터나 defineEntity의 `hooks`가 여기에 해당합니다. 모든 INSERT와 UPDATE에서 훅이 실행됩니다. `batchUpdate`로 합친 UPDATE도 마찬가지입니다. 훅은 인스턴스의 컬럼 값을 담은 복사본에서 실행됩니다. 그래서 훅이 컬럼에 쓴 값은 저장된 뒤 인스턴스로 옮겨집니다. 반면 그 밖에 `this`에 넣은 값은 복사본에만 남습니다.
 
+### 리스너에서 추가한 작업
+
+리스너에서도 같은 버퍼의 엔티티를 변경하거나 작업을 추가할 수 있습니다. 리스너가 `persist()`한 엔티티는 다음 flush가 저장합니다. 리스너가 이미 저장된 엔티티를 변경하면 그 변경도 다음 flush가 저장합니다.
+
+리스너, 훅, 구독자 안에서 같은 버퍼의 `flush()`를 호출하면 아무 작업도 하지 않고 경고 로그를 남깁니다. 그 안에서 `find()`를 호출해도 버퍼가 자동으로 flush하지 않습니다. 이때 `find()`는 flush가 그때까지 저장한 내용을 조회합니다.
+
 ### 예시: 감사 로그
 
 ```typescript
@@ -569,6 +575,8 @@ COMMIT;                                  -- products 1 and 3 saved, product 2 sk
 
 중첩 flush가 성공한 뒤에 바깥 `em.transaction()` 자체가 실패하면 그 롤백이 중첩 작업까지 되돌립니다. 세이브포인트가 실제로 바깥 트랜잭션의 일부이기 때문입니다.
 
+`propagation: "NESTED"`로 연 `em.transaction()`이 실패하면 그 세이브포인트까지만 롤백됩니다. 이처럼 세이브포인트가 롤백되면 그 안에서 flush한 버퍼도 flush 이전 상태로 돌아갑니다. 새 인스턴스에서는 생성된 기본 키가 사라집니다. 변경한 엔티티는 다시 dirty 상태가 됩니다. flush한 뒤에 조회한 엔티티는 버퍼가 더 이상 추적하지 않습니다. 다만 flush가 큐에서 꺼낸 작업은 큐로 돌아가지 않습니다. 다시 시도하려면 `persist()`나 `delete()`를 다시 호출하세요.
+
 `em.transaction()`으로 감싸는 일을 생략하면 안 됩니다. 감싸지 않으면 모든 `flush()`가 각자 트랜잭션을 열고 바로 커밋합니다. 그러면 중첩 버퍼의 세이브포인트는 자기 flush 범위 밖으로 넓어지지 못합니다. 그래서 작업이 곧바로 따로 커밋되고 나중에 "부모"를 롤백해도 되돌릴 수 없습니다. 중첩 `flush()`가 바깥 트랜잭션 없이 실행되면 버퍼가 경고 로그를 남깁니다.
 
 ### 중첩 버퍼를 사용하면 좋은 경우
@@ -581,7 +589,7 @@ COMMIT;                                  -- products 1 and 3 saved, product 2 sk
 
 ## 누적 후 재시도 패턴
 
-`retainAfterFlush`의 기본값은 `true`입니다. 이 설정에서는 flush가 성공한 뒤 버퍼가 추적 중인 엔티티의 스냅샷을 다시 찍습니다. 그래서 변경을 모았다가 flush하고 다시 모았다가 flush하는 사이클을 만들 수 있습니다.
+`retainAfterFlush`의 기본값은 `true`입니다. 이 설정에서는 flush가 성공한 뒤에도 버퍼가 엔티티를 계속 추적합니다. 저장한 값은 새 스냅샷이 됩니다. 그래서 변경을 모았다가 flush하고 다시 모았다가 flush하는 사이클을 만들 수 있습니다.
 
 ```typescript
 const buf = em.buffer({ retainAfterFlush: true });
@@ -621,6 +629,8 @@ try {
 }
 ```
 
+한 버퍼의 flush는 차례로 실행됩니다. 다른 flush가 실행되는 동안 호출한 `flush()`는 앞의 flush가 끝날 때까지 기다립니다. 그다음 남은 작업을 실행합니다.
+
 ---
 
 ## 설정 레퍼런스
@@ -629,7 +639,7 @@ try {
 
 | Option | Type | Default | 설명 |
 |--------|------|---------|------|
-| `retainAfterFlush` | `boolean` | `true` | flush 후 추적 엔티티의 스냅샷을 갱신합니다. 그래서 축적-flush 사이클을 쓸 수 있습니다 |
+| `retainAfterFlush` | `boolean` | `true` | flush 후에도 엔티티를 계속 추적합니다. 그래서 축적-flush 사이클을 쓸 수 있습니다 |
 | `cascade` | `boolean \| BufferCascadeOptions` | `true` | 관계 메타데이터를 따라 persist/remove/merge/detach를 전파합니다. `{ persist, merge, remove, refresh }` 객체로 지정하면 작업별로 켜고 끌 수 있습니다 |
 | `orphanRemoval` | `boolean` | `false` | 컬렉션 배열에서 제거된 `@OneToMany` 자식을 자동으로 삭제합니다 |
 | `manyToManySync` | `boolean` | `cascade.persist`와 같은 값 | 컬렉션이 바뀌면 `@ManyToMany` 조인 테이블의 행을 자동으로 동기화합니다 |
@@ -638,7 +648,7 @@ try {
 | `changeTracking` | `ChangeTrackingPolicy` | `DEFERRED_IMPLICIT` | 엔티티의 변경 여부를 검사하는 시점 |
 | `batchInsert` | `boolean` | `false` | 같은 엔티티 타입의 INSERT 여러 개를 다중 행 INSERT 하나로 합칩니다 |
 | `batchUpdate` | `boolean` | `false` | 같은 엔티티 타입의 dirty 인스턴스를 `saveMany()` 한 번으로 저장합니다. 갱신은 배치 UPDATE로 실행합니다 |
-| `onFlush` | `(result) => void` | 없음 | flush 성공 후 실행할 콜백 |
+| `onFlush` | `(result) => void` | 없음 | flush 성공 후 실행할 콜백입니다. 콜백이 던진 에러는 `flush()`를 호출한 코드로 전달됩니다. 이때도 저장한 내용은 유지됩니다 |
 | `logging` | `boolean` | `false` | 디버깅용 상세 생명주기 로그 |
 | `maxIdentityMapSize` | `number` | 무제한 | Identity Map 크기 상한입니다. 상한을 넘으면 가장 오래 쓰지 않은 clean 항목부터 제거합니다. dirty, new, removed 엔티티는 제거하지 않습니다 |
 | `validateBeforeFlush` | `boolean` | `false` | flush 전에 dirty 상태이거나 persist된 모든 엔티티에 검증 데코레이터를 실행합니다. 검증에 실패하면 `ValidationError`로 flush를 중단합니다 |

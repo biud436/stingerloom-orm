@@ -349,7 +349,9 @@ export class CascadeProcessor {
   private recordCascadeInsert(entityClass: ClazzType<any>, child: EntityInstance): void {
     // A plain object pushed into a collection is saved but has no entity
     // class to be tracked by.
-    if (child instanceof entityClass) this.insertedThisFlush.add(child);
+    if (!(child instanceof entityClass)) return;
+    this.insertedThisFlush.add(child);
+    this.idMap.noteWritten(child);
   }
 
   /**

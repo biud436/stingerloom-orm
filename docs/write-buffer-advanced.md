@@ -334,6 +334,12 @@ Events fire on the batch paths too: with `batchInsert` / `batchUpdate` enabled, 
 
 Entity lifecycle hooks (`@BeforeInsert`, `@BeforeUpdate` and the rest, or defineEntity `hooks`) run whenever the flush writes through `save()` / `saveMany()`: every INSERT and every UPDATE, `batchUpdate` included. A hook runs on a copy that holds the instance's columns, so what it writes to a column is persisted and copied back to the instance, while anything else it sets on `this` stays on the copy.
 
+### Work queued by a listener
+
+A listener can change entities and queue work on the same buffer. The next flush writes an entity it passes to `persist()`, and a change it makes to a row that is already written.
+
+Calling `flush()` of the same buffer in a listener, hook or subscriber does nothing and logs a warning. A `find()` there does not trigger an auto-flush either: it sees what the flush has written so far.
+
 ### Example: Audit logging
 
 ```typescript
@@ -562,6 +568,8 @@ COMMIT;                                  -- products 1 and 3 saved, product 2 sk
 
 If the enclosing `em.transaction()` itself fails after a nested flush succeeded, its rollback reclaims the nested work too — the savepoint is genuinely part of the outer transaction.
 
+Rolling back a savepoint, such as that of an `em.transaction()` with `propagation: "NESTED"`, takes the buffers flushed inside it back to the state before that flush. New instances lose their generated key, and changed entities are dirty again. Entities loaded since then are no longer tracked. Work the flush took off the queues is not queued again, so call `persist()` or `delete()` again to retry it.
+
 **Do not skip the `em.transaction()` wrapper.** Without it, every `flush()` opens and commits its own transaction. A nested buffer's SAVEPOINT then spans nothing beyond its own flush: the work commits immediately and independently, and rolling back the "parent" later cannot reclaim it. The buffer logs a warning when a nested `flush()` runs outside an enclosing transaction.
 
 ### When to use nested buffers
@@ -574,7 +582,7 @@ If the enclosing `em.transaction()` itself fails after a nested flush succeeded,
 
 ## Accumulate and Retry Pattern
 
-With `retainAfterFlush: true` (the default), the buffer re-snapshots tracked entities after a successful flush. This enables an accumulate-flush-accumulate-flush cycle:
+With `retainAfterFlush: true` (the default), the buffer keeps tracking entities after a successful flush, with the written values as their snapshot. This enables an accumulate-flush-accumulate-flush cycle:
 
 ```typescript
 const buf = em.buffer({ retainAfterFlush: true });
@@ -614,6 +622,8 @@ try {
 }
 ```
 
+Flushes of one buffer run one after another. A `flush()` called while another one runs waits for it, and then writes what is left.
+
 ---
 
 ## Configuration Reference
@@ -622,7 +632,7 @@ All options can be passed to `bufferPlugin()` (global defaults) or `em.buffer()`
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `retainAfterFlush` | `boolean` | `true` | Re-snapshot tracked entities after flush, enabling accumulate-flush cycles |
+| `retainAfterFlush` | `boolean` | `true` | Keep tracking entities after flush, enabling accumulate-flush cycles |
 | `cascade` | `boolean \| BufferCascadeOptions` | `true` | Propagate persist/remove/merge/detach through relation metadata; an object (`{ persist, merge, remove, refresh }`) turns each operation on or off |
 | `orphanRemoval` | `boolean` | `false` | Auto-delete O2M children removed from collection arrays |
 | `manyToManySync` | `boolean` | same as `cascade.persist` | Auto-sync M2M pivot table rows on collection changes |
@@ -631,7 +641,7 @@ All options can be passed to `bufferPlugin()` (global defaults) or `em.buffer()`
 | `changeTracking` | `ChangeTrackingPolicy` | `DEFERRED_IMPLICIT` | When to dirty-check entities |
 | `batchInsert` | `boolean` | `false` | Combine multiple INSERTs of the same entity type into one multi-row statement |
 | `batchUpdate` | `boolean` | `false` | Write the dirty instances of one entity type with one `saveMany()`, in batched UPDATE statements |
-| `onFlush` | `(result) => void` | — | Callback after successful flush |
+| `onFlush` | `(result) => void` | — | Callback after a successful flush. `flush()` rejects with an error it throws, but what was written stays written |
 | `logging` | `boolean` | `false` | Verbose lifecycle logging for debugging |
 | `maxIdentityMapSize` | `number` | unlimited | Cap the Identity Map; past it, the least recently used clean entries are evicted (dirty, new and removed entities never are) |
 | `validateBeforeFlush` | `boolean` | `false` | Run the validation decorators on every dirty or persisted entity before flushing; a failure aborts the flush with a `ValidationError` |

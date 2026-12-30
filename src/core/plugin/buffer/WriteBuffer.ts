@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { AsyncLocalStorage } from "async_hooks";
 import { ClazzType } from "../../../utils";
 import { Logger } from "../../../utils/Logger";
 import { FindOption } from "../../../dialects/FindOption";
@@ -75,6 +76,47 @@ interface PreFlushTracked {
   state: string | undefined;
   snapshot: TrackedEntry["snapshot"];
   collectionSnapshots: TrackedEntry["collectionSnapshots"];
+  explicitDirty: boolean | undefined;
+  /** A `getReference()` stub that was not hydrated. */
+  stub: boolean;
+}
+
+/** The work one flush writes, and the state it found. */
+interface FlushRun {
+  result: BufferFlushResult;
+  inserts: InsertEntry[];
+  deletes: QueuedDelete[];
+  persists: PersistEntry[];
+  bulkUpdates: BulkUpdateEntry[];
+  bulkDeletes: BulkDeleteEntry[];
+  columns: Map<any, PreFlushColumnState>;
+  tracking: PreFlushTracked[];
+  /** The instances `remove()` had taken out. */
+  removed: Set<any>;
+}
+
+/** The flush the current code runs in, and the one that flush runs in. */
+interface FlushScope {
+  buffer: WriteBuffer;
+  running: boolean;
+  outer?: FlushScope;
+}
+
+const flushScopes = new AsyncLocalStorage<FlushScope>();
+
+/** Takes `written` off `queue`, leaving what was queued since. */
+function dequeue<T>(queue: T[], written: readonly T[]): void {
+  const done = new Set(written);
+  const left = queue.filter((item) => !done.has(item));
+  queue.length = 0;
+  for (const item of left) queue.push(item);
+}
+
+/** Puts `taken` back at the head of `queue`, ahead of what was queued since. */
+function requeue<T>(queue: T[], taken: readonly T[]): void {
+  dequeue(queue, taken);
+  const since = queue.splice(0);
+  for (const item of [...taken, ...since]) queue.push(item);
 }
 
 /**
@@ -116,6 +158,10 @@ export class WriteBuffer {
   private readonly flushMode: FlushMode;
   private readonly changeTracking: ChangeTrackingPolicy;
   private readonly flushListeners = new Map<FlushEventType, FlushEventListener[]>();
+  /** Settles when the flush that runs now is over. */
+  private flushing: Promise<void> | null = null;
+  /** The auto-flush that runs now, and the transaction it joined. */
+  private autoFlushing: { session: unknown; done: Promise<unknown> } | null = null;
   /** Parent buffer for nested UoW (savepoint) */
   private readonly parent?: WriteBuffer;
 
@@ -202,6 +248,21 @@ export class WriteBuffer {
   }
 
   /**
+   * Takes what the relations of `entry` hold now as their next baselines, and
+   * returns what puts them in place. A relation loaded in between keeps the
+   * baseline of that load.
+   */
+  private nextBaselines(entry: TrackedEntry): () => void {
+    const before = new Set(entry.collectionSnapshots);
+    const next = this.baselinesOf(entry.instance, entry.entity);
+    return () => {
+      const loaded = (entry.collectionSnapshots ?? []).filter((snapshot) => !before.has(snapshot));
+      const known = new Set(loaded.map((snapshot) => snapshot.propertyKey));
+      entry.collectionSnapshots = [...next.filter((snapshot) => !known.has(snapshot.propertyKey)), ...loaded];
+    };
+  }
+
+  /**
    * Capture a collection's baseline snapshot the moment its lazy proxy
    * materializes.
    *
@@ -250,6 +311,11 @@ export class WriteBuffer {
     if (this.trackedEntries.has(instance)) {
       return this; // idempotent — same reference
     }
+    return this.startTracking(instance);
+  }
+
+  /** Tracks `instance` against `baseline`, or against its current values. */
+  private startTracking(instance: any, baseline?: Record<string, any>): this {
 
     const entityClass = instance.constructor as ClazzType<any>;
     this.idMap.validateEntity(entityClass);
@@ -267,7 +333,7 @@ export class WriteBuffer {
       );
     }
 
-    const snapshot = this.strategy.snapshot(instance, columnNames);
+    const snapshot = baseline ?? this.strategy.snapshot(instance, columnNames);
     const collectionSnapshots = this.baselinesOf(instance, entityClass);
 
     this.trackedEntries.set(instance, {
@@ -302,6 +368,9 @@ export class WriteBuffer {
     entity: ClazzType<T>,
     option: FindOption<T> = {},
   ): Promise<T | null> {
+    // Before the cache is asked: the flush may delete or change the row.
+    await this.autoFlushIfNeeded();
+
     // First-level cache: skip DB for simple PK lookups already in the Identity Map.
     // FlushMode.ALWAYS is excluded — its contract is to always hit the DB.
     if (this.flushMode !== FlushMode.ALWAYS) {
@@ -315,7 +384,6 @@ export class WriteBuffer {
         // never serve the cached instance of another subtype.
         if (cached && !this.referenceStubs.has(cached) && cached instanceof entity) {
           this.idMap.touch(cacheKey);
-          await this.autoFlushIfNeeded();
           if (this.options.logging) {
             this.log("findOne → cache hit (skip DB)", {
               entity: entity.name, key: cacheKey, identityMapHit: true,
@@ -326,7 +394,6 @@ export class WriteBuffer {
       }
     }
 
-    await this.autoFlushIfNeeded();
     const result = await this.ctx.em.findOne(entity, option);
     if (result === null) {
       if (this.options.logging) this.log("findOne → null", { entity: entity.name });
@@ -874,6 +941,7 @@ export class WriteBuffer {
         for (const col of columnNames) {
           if (instance[col] !== undefined) existing[col] = instance[col];
         }
+        this.mergeForeignKeys(entityClass, instance, existing);
         mergedIntoExisting = true;
       }
     } catch (err) {
@@ -921,6 +989,29 @@ export class WriteBuffer {
     }
 
     return this;
+  }
+
+  /**
+   * Points the relations of `existing` that hold a foreign key at the rows a
+   * detached `instance` names, by the relation or by its key alone. A
+   * relation the detached instance says nothing about stays as it is.
+   */
+  private mergeForeignKeys(entityClass: ClazzType<any>, instance: any, existing: any): void {
+    const byKey = new Set<string>();
+    for (const field of this.idMap.foreignKeyFields(entityClass)) {
+      const own = Object.getOwnPropertyDescriptor(instance, field.relation);
+      const held = own && "value" in own ? own.value : undefined;
+      const related = readLoadedRelationValue(instance, field.relation);
+      if (related !== undefined) {
+        existing[field.relation] = this.mapThroughExisting(field.getTarget() as ClazzType<any>, related);
+      } else if (held === null || (held !== undefined && typeof held !== "object")) {
+        existing[field.relation] = held;
+      } else if (instance[field.property] !== undefined) {
+        byKey.add(field.relation);
+      }
+    }
+    const stale = this.idMap.staleRelations(existing, entityClass);
+    this.lazyInjector.unload(existing, entityClass, [...byKey].filter((relation) => stale.has(relation)));
   }
 
   /**
@@ -979,6 +1070,13 @@ export class WriteBuffer {
     for (const col of entry.columnNames) {
       instance[col] = (fresh as any)[col];
     }
+    this.referenceStubs.delete(instance);
+    // A relation that names another row than the key just read is loaded
+    // anew: left in place, the next flush would write its key back.
+    const stale = this.idMap.staleRelations(instance, entry.entity, fresh);
+    this.lazyInjector.unload(instance, entry.entity, [...stale, ...this.resetCollections(entry)]);
+    this.resolveLoadedRelations(entry.entity, fresh, instance, new Map([[fresh, instance]]));
+    for (const relation of stale) await instance[relation];
     entry.snapshot = this.strategy.snapshot(instance, entry.columnNames);
     entry.collectionSnapshots = this.baselinesOf(instance, entry.entity);
 
@@ -991,6 +1089,37 @@ export class WriteBuffer {
     }
 
     return this;
+  }
+
+  /**
+   * Drops the unsaved changes of the collections and inverse `@OneToOne`
+   * relations of `entry`: a loaded one holds the rows it was loaded with
+   * again. Returns the ones that were never loaded, whose rows are not known.
+   */
+  private resetCollections({ instance, entity, collectionSnapshots = [] }: TrackedEntry): string[] {
+    const known = new Set(collectionSnapshots.map((snapshot) => snapshot.propertyKey));
+    const unloaded = snapshotCollections(instance, entity)
+      .map((snapshot) => snapshot.propertyKey)
+      .filter((propertyKey) => !known.has(propertyKey));
+
+    for (const snapshot of collectionSnapshots) {
+      const { propertyKey, relationType, originalItems } = snapshot;
+      const own = Object.getOwnPropertyDescriptor(instance, propertyKey);
+      if (own && !("value" in own)) continue; // not loaded
+      if (relationType === "oneToOne") {
+        const [row] = originalItems;
+        if (readLoadedRelationValue(instance, propertyKey) === row) continue;
+        if (row) instance[propertyKey] = row;
+        else unloaded.push(propertyKey);
+      } else if (diffCollection(instance, snapshot)) {
+        // In place: the caller may hold the array, or have wrapped it.
+        if (!Array.isArray(instance[propertyKey])) instance[propertyKey] = [];
+        const rows: any[] = instance[propertyKey];
+        rows.length = 0;
+        for (const row of originalItems) rows.push(row);
+      }
+    }
+    return unloaded;
   }
 
   /**
@@ -1301,14 +1430,18 @@ export class WriteBuffer {
   }
 
   /**
-   * Typed changeset — structured version of preview() with entity class references.
+   * Typed changeset — structured version of preview() with entity class
+   * references. It leaves out the rows that only a cascade writes.
    */
   computeChanges(): BufferChangeset {
     const changeset: BufferChangeset = { inserts: [], updates: [], deletes: [] };
     const entities = this.ctx.getEntities();
+    const eligible = [...this.trackedEntries.values()].filter(
+      (entry) => !entry.readOnly && this.shouldDirtyCheck(entry),
+    );
 
     // Updates
-    for (const entry of this.trackedEntries.values()) {
+    for (const entry of eligible) {
       const diff = this.strategy.diff(
         this.idMap.foreignKeyView(entry.instance, entry.entity),
         entry.snapshot,
@@ -1327,11 +1460,15 @@ export class WriteBuffer {
 
     // Persists
     const sortedPersists = sortForInsert([...this.persistQueue], entities);
+    const queued = new Set<any>(sortedPersists.map((entry) => entry.instance));
+    const queuedKeys = this.cascade.previewQueuedKeys([...eligible, ...sortedPersists], queued);
     for (const entry of sortedPersists) {
       const data: Record<string, any> = {};
+      const view = this.idMap.foreignKeyView(entry.instance, entry.entity);
       for (const col of entry.columnNames) {
-        if (entry.instance[col] !== undefined) data[col] = entry.instance[col];
+        if (view[col] !== undefined) data[col] = view[col];
       }
+      Object.assign(data, queuedKeys.get(entry.instance));
       changeset.inserts.push({ entity: entry.entity, data, instance: entry.instance });
     }
 
@@ -1352,8 +1489,23 @@ export class WriteBuffer {
   /**
    * Execute all pending operations atomically within a transaction.
    * Order: updates → inserts → collection diffs → deletes.
+   *
+   * Flushes of one buffer run one after another: a flush called while
+   * another one runs waits for it, and then writes what is left. Work queued
+   * and entities changed while a flush runs are written by the next one.
+   * That includes the listeners, hooks and subscribers of the flush itself,
+   * where `flush()` does nothing.
    */
   async flush(): Promise<BufferFlushResult> {
+    if (this.isInsideFlush()) {
+      WriteBuffer.logger.warn(
+        "flush() was called by a listener, hook or subscriber of a flush of the same buffer and did nothing. " +
+        "The next flush writes what is pending.",
+      );
+      return { updates: 0, inserts: 0, deletes: 0 };
+    }
+    while (this.flushing) await this.flushing;
+
     // No-op if nothing to do. Fast-check queues first to skip expensive diff when possible.
     // A relation set to a row nothing writes is work too: the flush refuses it.
     if (!this.hasQueuedWork() && !this.hasPendingWork(true)) {
@@ -1366,10 +1518,111 @@ export class WriteBuffer {
       this.validateAll();
     }
 
-    const em = this.ctx.em;
-    const result: BufferFlushResult = { updates: 0, inserts: 0, deletes: 0 };
-    const entities = this.ctx.getEntities();
+    const scope: FlushScope = { buffer: this, running: true, outer: flushScopes.getStore() };
+    let flushed: BufferFlushResult | null;
+    try {
+      flushed = await flushScopes.run(scope, () => this.flushPending());
+    } finally {
+      scope.running = false;
+    }
+    if (!flushed) return { updates: 0, inserts: 0, deletes: 0 };
 
+    // Post-flush callback. The flush is over: an error of the callback
+    // reaches the caller, and the buffer keeps describing what was written.
+    if (this.options.onFlush) {
+      await this.options.onFlush(flushed);
+    }
+    return flushed;
+  }
+
+  /** Whether the caller runs inside a flush of this buffer: in a listener, a hook or a subscriber. */
+  private isInsideFlush(): boolean {
+    for (let scope = flushScopes.getStore(); scope; scope = scope.outer) {
+      if (scope.buffer === this && scope.running) return true;
+    }
+    return false;
+  }
+
+  /** Waits until no flush of this buffer runs, and starts one; the function returned ends it. */
+  private async takeTurn(): Promise<() => void> {
+    while (this.flushing) await this.flushing;
+    let settle!: () => void;
+    this.flushing = new Promise<void>((resolve) => { settle = resolve; });
+    return () => {
+      this.flushing = null;
+      settle();
+    };
+  }
+
+  /**
+   * Writes the pending work in one transaction and brings the buffer up to
+   * date with it, or puts everything back when that fails. Null when another
+   * flush wrote all of it first.
+   */
+  private async flushPending(): Promise<BufferFlushResult | null> {
+    const em = this.ctx.em;
+
+    // Both nested and top-level flush run inside em.transaction(). With an
+    // ambient transaction (the caller wrapped the workflow in
+    // em.transaction()), REQUIRED propagation joins it — so a nested
+    // buffer's SAVEPOINT really is a savepoint inside the caller's
+    // transaction, and a later rollback of that transaction undoes this
+    // flush too. WITHOUT an ambient transaction, this flush opens and
+    // commits its own transaction: the SAVEPOINT spans nothing beyond it,
+    // and no parent rollback can ever reclaim the committed work.
+    if (this.parent && !ambientSessionFor(em.getConnectionName(), em)) {
+      WriteBuffer.logger.warn(
+        "Nested buffer flush() called outside an enclosing transaction: " +
+        "this flush commits immediately and independently, so its SAVEPOINT " +
+        "gives no partial-rollback protection and a later parent rollback " +
+        "will NOT undo this work. Wrap the whole workflow in " +
+        "em.transaction(async () => { ... }) for real savepoint semantics.",
+      );
+    }
+
+    let endTurn: (() => void) | undefined;
+    let run: FlushRun | undefined;
+    try {
+      await em.transaction(async (txEm) => {
+        // Taken inside the transaction: a flush that waited for its
+        // connection while holding the turn would block the one that has it.
+        endTurn ??= await this.takeTurn();
+        if (!this.hasQueuedWork() && !this.hasPendingWork(true)) return;
+        run = this.startRun();
+        await this.inSavepointOfParent(txEm, () => this.writePending(txEm, run!));
+      });
+      if (!run) return null;
+      this.settleRun(run);
+      if (this.options.logging) this.log("flush → success", run.result);
+      return run.result;
+    } catch (error) {
+      if (this.options.logging) this.log("flush → FAILED (queues restored)", { error: (error as Error).message });
+      if (run) this.undoFailedRun(run);
+      throw error;
+    } finally {
+      endTurn?.();
+    }
+  }
+
+  /** Runs `write` in a SAVEPOINT of its own for a nested buffer, and as it is otherwise. */
+  private async inSavepointOfParent(txEm: EntityManager, write: () => Promise<void>): Promise<void> {
+    if (!this.parent) return write();
+    const spName = `sp_nested_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      await runInternalQuery(() => txEm.query(`SAVEPOINT ${spName}`));
+      await write();
+    } catch (error) {
+      try {
+        await runInternalQuery(() => txEm.query(`ROLLBACK TO SAVEPOINT ${spName}`));
+      } catch (rollbackError) {
+        throw savepointRollbackFailure(error, rollbackError);
+      }
+      throw error;
+    }
+  }
+
+  /** Notes what the flush writes and the state it finds, before it changes anything. */
+  private startRun(): FlushRun {
     if (this.options.logging) {
       const sz = this.size();
       this.log("flush → begin", {
@@ -1377,405 +1630,410 @@ export class WriteBuffer {
         inserts: sz.inserts, bulkUpdates: sz.bulkUpdates, bulkDeletes: sz.bulkDeletes,
       });
     }
-
-    // Compute topological index map once for the entire flush
-    const indexMap = buildTopologicalIndexMap(entities);
-
-    // Capture queues before flush (for retry on failure)
-    const insertsCopy = [...this.insertQueue];
-    const deletesCopy = [...this.deleteQueue];
-    const persistsCopy = [...this.persistQueue];
-    const bulkUpdatesCopy = [...this.bulkUpdateQueue];
-    const bulkDeletesCopy = [...this.bulkDeleteQueue];
-
-    // Snapshot the pre-flush column values of every instance flush may mutate,
-    // so a mid-flush failure (the whole transaction rolls back) can restore
-    // them. Otherwise a persisted instance keeps a PK / an incremented @Version
-    // / a timestamp for a row that no longer exists — ghost state that also
-    // triggers a spurious OptimisticLockError on retry.
-    const preFlushState = this.capturePreFlushColumnState(persistsCopy);
-    // A cascade write or a bulk-update sync re-baselines a tracked entry in
-    // the middle of the flush, and a DELETE takes the entries it matched out
-    // of tracking. The rollback undoes the rows, so both have to go back
-    // too, or the retry finds the entry clean and drops the change.
-    const preFlushTracking = this.capturePreFlushTracking();
-    const trackedAtStart = new Set<any>(preFlushTracking.map(({ instance }) => instance));
-    this.cascade.beginFlush(persistsCopy.map((entry) => entry.instance));
+    const persists = [...this.persistQueue];
+    const run: FlushRun = {
+      result: { updates: 0, inserts: 0, deletes: 0 },
+      inserts: [...this.insertQueue],
+      deletes: [...this.deleteQueue],
+      persists,
+      bulkUpdates: [...this.bulkUpdateQueue],
+      bulkDeletes: [...this.bulkDeleteQueue],
+      // Snapshot the pre-flush column values of every instance flush may mutate,
+      // so a mid-flush failure (the whole transaction rolls back) can restore
+      // them. Otherwise a persisted instance keeps a PK / an incremented @Version
+      // / a timestamp for a row that no longer exists — ghost state that also
+      // triggers a spurious OptimisticLockError on retry.
+      columns: this.capturePreFlushColumnState(persists),
+      // A cascade write or a bulk-update sync re-baselines a tracked entry in
+      // the middle of the flush, and a DELETE takes the entries it matched out
+      // of tracking. The rollback undoes the rows, so both have to go back
+      // too, or the retry finds the entry clean and drops the change.
+      tracking: this.capturePreFlushTracking(),
+      removed: this.idMap.removedInstances(),
+    };
+    this.cascade.beginFlush(persists.map((entry) => entry.instance));
     this.idMap.resetPointedRelations();
-    const removed = this.idMap.removedInstances();
+    this.idMap.resetWritten();
+    return run;
+  }
 
-    try {
-      const flushFn = async (txEm: EntityManager) => {
-        const visited = new Set<any>(removed);
+  /** Writes the work of `run`, in the order {@link flush} states. */
+  private async writePending(txEm: EntityManager, run: FlushRun): Promise<void> {
+    const { result, inserts, deletes, persists, bulkUpdates, bulkDeletes, removed } = run;
+    // Compute topological index map once for the entire flush
+    const indexMap = buildTopologicalIndexMap(this.ctx.getEntities());
+    const trackedAtStart = new Set<any>(run.tracking.map(({ instance }) => instance));
+    const visited = new Set<any>(removed);
 
-        // 1. Updates — dirty tracked entities (topological order)
-        const sortedTracked = sortByIndex(
-          [...this.trackedEntries.values()].filter(
-            (e) => !e.readOnly && this.shouldDirtyCheck(e),
-          ),
-          indexMap,
-        );
+    // 1. Updates — dirty tracked entities (topological order)
+    const sortedTracked = sortByIndex(
+      [...this.trackedEntries.values()].filter(
+        (e) => !e.readOnly && this.shouldDirtyCheck(e),
+      ),
+      indexMap,
+    );
+    // Marked again from here on, an entity has something for the next flush.
+    for (const entry of sortedTracked) entry.explicitDirty = false;
 
-        this.cascade.linkQueuedChildren([...sortedTracked, ...persistsCopy]);
+    this.cascade.linkQueuedChildren([...sortedTracked, ...persists]);
 
-        // The buffer writes columns: each tracked row's relations are written
-        // onto its FK properties first, so the diff sees a relation that now
-        // points elsewhere (or nowhere).
-        this.flushExec.resetPendingForeignKeys();
-        for (const entry of sortedTracked) {
-          this.flushExec.syncForeignKeys(entry.entity, entry.instance);
-        }
+    // The buffer writes columns: each tracked row's relations are written
+    // onto its FK properties first, so the diff sees a relation that now
+    // points elsewhere (or nowhere).
+    this.flushExec.resetPendingForeignKeys();
+    for (const entry of sortedTracked) {
+      this.flushExec.syncForeignKeys(entry.entity, entry.instance);
+    }
 
-        // A dirty still-unhydrated getReference() stub is about to UPDATE a
-        // row this buffer has never seen. Verify the row exists and hydrate
-        // the stub against it (re-baselining, so only the user's writes stay
-        // dirty) before any DML runs — otherwise a nonexistent PK degrades
-        // into a 0-row UPDATE that reports success and silently drops the
-        // write. Clean stubs are skipped: no diff, no UPDATE, no check.
-        for (const entry of sortedTracked) {
-          if (!this.referenceStubs.has(entry.instance)) continue;
-          const stubDiff = this.strategy.diff(
-            entry.instance,
-            entry.snapshot,
-            entry.columnNames,
-            entry.pkColumns,
-          );
-          if (!stubDiff) continue;
-          const where = this.idMap.buildPkWhere(entry.instance, entry.pkColumns);
-          const loaded = await this.idMap.ownRow(txEm, entry.entity, { where: where as any });
-          if (!loaded) {
-            throw new EntityNotFoundError(
-              entry.entity.name,
-              `getReference(${renderCriteria(where)}) wrote to a row that does not exist; the flush was rolled back.`,
-            );
-          }
-          this.hydrateReference(entry.entity, entry.instance, loaded);
-        }
-
-        if (this.options.batchUpdate) {
-          await this.flushExec.flushUpdatesBatched(txEm, sortedTracked, visited, result);
-        } else {
-          for (const entry of sortedTracked) {
-            // A dirty parent's cascade may already have written this instance
-            // (with a snapshot re-baseline); writing it again would double
-            // the UPDATE and the flush-event pairs.
-            if (visited.has(entry.instance)) continue;
-            const diff = await this.flushExec.diffAfterReferencedRows(txEm, entry, visited, result);
-            if (diff) {
-              if (this.options.logging) {
-                const pk = this.idMap.buildPkWhere(entry.instance, entry.pkColumns);
-                this.log("flush: UPDATE (dirty)", { entity: entry.entity.name, pk, changed: Object.keys(diff) });
-              }
-              await this.flushExec.emitFlushEvent("preUpdate", entry.entity, entry.instance, diff);
-              const saveData = this.idMap.extractColumnData(entry.instance, entry.columnNames);
-              const updated = await txEm.save(entry.entity, saveData);
-              if (updated) {
-                for (const col of entry.columnNames) {
-                  const freshValue = (updated as any)[col];
-                  if (freshValue !== undefined) {
-                    entry.instance[col] = freshValue;
-                  }
-                }
-              }
-              // @Version: ensure version is incremented on the instance
-              // (MySQL without RETURNING may not return the new value)
-              this.flushExec.ensureVersionIncrement(entry.entity, entry.instance, entry.snapshot);
-              // @UpdateTimestamp: ensure timestamp is set on the instance
-              this.flushExec.ensureTimestamps(entry.entity, entry.instance, false);
-              // The row holds these values now: a relation that reaches it
-              // again in this flush must not write them a second time.
-              this.idMap.rebaselineSnapshot(entry);
-              result.updates++;
-              visited.add(entry.instance);
-              await this.flushExec.emitFlushEvent("postUpdate", entry.entity, entry.instance, diff);
-              await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result);
-            }
-          }
-        }
-
-        // 2. Persist queue (instance-based inserts — topological order)
-        const sortedPersists = sortByIndex([...persistsCopy], indexMap);
-        // A persisted instance whose key the caller chose may name a row that
-        // is already there; save() updates that row, so it is flushed — and
-        // counted and announced — as an update.
-        const existing = await this.flushExec.existingPersists(txEm, sortedPersists);
-
-        if (this.options.batchInsert && sortedPersists.length > 0) {
-          const inserts = sortedPersists.filter((entry) => !existing.has(entry.instance));
-          if (inserts.length > 0) {
-            await this.flushExec.flushPersistsBatched(txEm, inserts, visited, result);
-          }
-          // After the inserts: an existing row may now point at a new one.
-          for (const entry of sortedPersists) {
-            if (existing.has(entry.instance)) {
-              await this.flushExec.flushPersistedUpdate(txEm, entry, visited, result);
-            }
-          }
-        } else {
-          for (const entry of sortedPersists) {
-            if (existing.has(entry.instance)) {
-              await this.flushExec.flushPersistedUpdate(txEm, entry, visited, result);
-              continue;
-            }
-            if (this.options.logging) this.log("flush: INSERT", { entity: entry.entity.name });
-            await this.flushExec.emitFlushEvent("preInsert", entry.entity, entry.instance);
-            await this.cascade.saveReferencedRows(txEm, entry.entity, entry.instance, visited, result);
-            this.flushExec.syncForeignKeys(entry.entity, entry.instance);
-            const saveData = this.idMap.extractColumnData(entry.instance, entry.columnNames);
-            const saved = await txEm.save(entry.entity, saveData);
-            if (saved) {
-              for (const col of entry.columnNames) {
-                const v = (saved as any)[col];
-                if (v !== undefined) entry.instance[col] = v;
-              }
-            }
-            // @CreateTimestamp / @UpdateTimestamp: ensure timestamps on the instance
-            this.flushExec.ensureTimestamps(entry.entity, entry.instance, true);
-            result.inserts++;
-            visited.add(entry.instance);
-            await this.flushExec.emitFlushEvent("postInsert", entry.entity, entry.instance);
-            await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result, "all");
-          }
-        }
-
-        // 3. Legacy inserts (plain object)
-        for (const insert of insertsCopy) {
-          await txEm.save(insert.entity, insert.data);
-          result.inserts++;
-        }
-
-        // 4. Collection diffs (O2M orphan removal + M2M pivot sync)
-        // First pass (shared with preview()): compute every diff and collect
-        // the children ADDED to any parent's O2M collection, so orphan
-        // removal below spares reparented children.
-        // Whether the flush named the children of the rows it deleted, by class.
-        const deleted: Array<[ClazzType<any>, boolean]> = [];
-        const { reparented, pendingDiffs } = this.collectCollectionDiffs(sortedTracked, persistsCopy);
-        // Orphan removal stops tracking the rows it deletes: what their own
-        // collections hold is not written then.
-        const isGone = (instance: any): boolean =>
-          removed.has(instance) ||
-          (trackedAtStart.has(instance) && !this.trackedEntries.has(instance));
-        for (const { entry, colSnap, diff } of pendingDiffs) {
-          if (isGone(entry.instance)) continue;
-          if (colSnap.relationType === "oneToMany") {
-            await this.cascade.processOneToManyCollectionDiff(
-              txEm, entry, diff, visited, result, reparented,
-              (entity, criteria) => {
-                deleted.push([entity, false]);
-                this.flushExec.evictTrackedMatching(entity, criteria, this.trackedEntries, true);
-              },
-            );
-          } else if (colSnap.relationType === "oneToOne") {
-            await this.cascade.processCounterpartDiff(txEm, entry, diff, visited, result);
-          } else if (colSnap.relationType === "manyToMany") {
-            await this.cascade.processManyToManyCollectionDiff(txEm, entry, diff, visited, result);
-          }
-        }
-
-        // delete() cascades to rows the flush did not name.
-        const evictGoneRows = (): Promise<void> =>
-          this.flushExec.evictGoneRows(
-            txEm, this.cascade.classesDeletedByCascade(deleted.splice(0)), this.trackedEntries,
-          );
-        await evictGoneRows();
-        await this.cascade.writePendingLinks(txEm, result, isGone);
-
-        // Foreign keys whose target is a row this flush inserted after the
-        // row holding them: every insert has run, so each target has its key.
-        await this.flushExec.writePendingForeignKeys(txEm);
-
-        // 5. Cascade delete — before parent delete, cascade-delete children.
-        // They stay out of `deletesCopy`: a failed flush puts that back into
-        // the queue, and the parent's removal may then be cancelled.
-        const cascadeDeletes: DeleteEntry[] = [];
-        if (this.options.cascade.remove) {
-          for (const del of deletesCopy) {
-            await this.cascade.collectCascadeDeletes(txEm, del.entity, del.criteria, cascadeDeletes, new Set(), del.ownRow);
-          }
-        }
-
-        // 6. Deletes (reverse topological order — children first)
-        const sortedDeletes: QueuedDelete[] = sortByIndex([...deletesCopy, ...cascadeDeletes], indexMap, true);
-        for (const del of sortedDeletes) {
-          if (this.options.logging) this.log("flush: DELETE", { entity: del.entity.name, criteria: del.criteria });
-          await this.flushExec.emitFlushEvent("preDelete", del.entity, undefined, undefined, del.criteria);
-          const run = () => txEm.delete(del.entity, del.criteria);
-          await (del.ownRow ? onOwnTable(del.entity, run) : run());
-          result.deletes++;
-          deleted.push([del.entity, this.options.cascade.remove]);
-          // Keep the first-level cache honest: a criteria delete (or cascade
-          // delete) must not leave a matching tracked instance behind, or a
-          // later PK findOne would return the just-deleted row from cache.
-          this.flushExec.evictTrackedMatching(del.entity, del.criteria, this.trackedEntries, del.ownRow);
-          await this.flushExec.emitFlushEvent("postDelete", del.entity, undefined, undefined, del.criteria);
-        }
-
-        // 7. Bulk UPDATE — sync tracked entries after execution
-        for (const bu of bulkUpdatesCopy) {
-          await this.flushExec.executeBulkUpdate(txEm, bu);
-          result.updates++;
-          await this.flushExec.syncTrackedAfterBulkUpdate(txEm, bu, this.trackedEntries);
-        }
-
-        // 8. Bulk DELETE — evict matching tracked entries after execution
-        for (const bd of bulkDeletesCopy) {
-          await this.flushExec.executeBulkDelete(txEm, bd);
-          result.deletes++;
-          this.flushExec.evictTrackedAfterBulkDelete(bd, this.trackedEntries);
-          deleted.push([bd.entity, false]);
-        }
-
-        await evictGoneRows();
-      };
-
-      // Both nested and top-level flush run inside em.transaction(). With an
-      // ambient transaction (the caller wrapped the workflow in
-      // em.transaction()), REQUIRED propagation joins it — so a nested
-      // buffer's SAVEPOINT really is a savepoint inside the caller's
-      // transaction, and a later rollback of that transaction undoes this
-      // flush too. WITHOUT an ambient transaction, this flush opens and
-      // commits its own transaction: the SAVEPOINT spans nothing beyond it,
-      // and no parent rollback can ever reclaim the committed work.
-      if (this.parent && !ambientSessionFor(em.getConnectionName(), em)) {
-        WriteBuffer.logger.warn(
-          "Nested buffer flush() called outside an enclosing transaction: " +
-          "this flush commits immediately and independently, so its SAVEPOINT " +
-          "gives no partial-rollback protection and a later parent rollback " +
-          "will NOT undo this work. Wrap the whole workflow in " +
-          "em.transaction(async () => { ... }) for real savepoint semantics.",
+    // A dirty still-unhydrated getReference() stub is about to UPDATE a
+    // row this buffer has never seen. Verify the row exists and hydrate
+    // the stub against it (re-baselining, so only the user's writes stay
+    // dirty) before any DML runs — otherwise a nonexistent PK degrades
+    // into a 0-row UPDATE that reports success and silently drops the
+    // write. Clean stubs are skipped: no diff, no UPDATE, no check.
+    for (const entry of sortedTracked) {
+      if (!this.referenceStubs.has(entry.instance)) continue;
+      const stubDiff = this.strategy.diff(
+        entry.instance,
+        entry.snapshot,
+        entry.columnNames,
+        entry.pkColumns,
+      );
+      if (!stubDiff) continue;
+      const where = this.idMap.buildPkWhere(entry.instance, entry.pkColumns);
+      const loaded = await this.idMap.ownRow(txEm, entry.entity, { where: where as any });
+      if (!loaded) {
+        throw new EntityNotFoundError(
+          entry.entity.name,
+          `getReference(${renderCriteria(where)}) wrote to a row that does not exist; the flush was rolled back.`,
         );
       }
-      await em.transaction(async (txEm) => {
-        if (this.parent) {
-          const spName = `sp_nested_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-          try {
-            await runInternalQuery(() => txEm.query(`SAVEPOINT ${spName}`));
-            await flushFn(txEm);
-          } catch (error) {
-            try {
-              await runInternalQuery(() => txEm.query(`ROLLBACK TO SAVEPOINT ${spName}`));
-            } catch (rollbackError) {
-              throw savepointRollbackFailure(error, rollbackError);
-            }
-            throw error;
-          }
-        } else {
-          await flushFn(txEm);
-        }
-      });
+      this.hydrateReference(entry.entity, entry.instance, loaded);
+    }
 
-      // The flush may have JOINED an ambient transaction (REQUIRED
-      // propagation) — its writes are then only as durable as that outer
-      // transaction. If the caller rolls back later, the DB undoes this
-      // flush, but the bookkeeping below (PK write-backs, clean snapshots,
-      // identity-map entries) would keep describing rows that no longer
-      // exist — a later PK findOne would serve a phantom from the
-      // first-level cache. Reconcile with the transaction outcome: on
-      // rollback, restore the pre-flush column state and drop the caches,
-      // mirroring the failed-flush contract (instances come back PK-less,
-      // ready to re-persist on retry). Queues are NOT restored: a retry
-      // re-runs the caller's workflow, which re-queues its own work.
-      const ambientSession = ambientSessionFor(em.getConnectionName(), em);
-      if (ambientSession) {
-        const insertedByCascade = this.cascade.cascadeInserted();
-        ambientSession.onTransactionEnd((committed) => {
-          if (committed) return;
-          this.restorePreFlushColumnState(preFlushState);
-          for (const entry of persistsCopy) {
-            this.idMap.stateMap.delete(entry.instance);
-          }
-          for (const child of insertedByCascade) {
-            this.idMap.stateMap.delete(child);
-          }
-          // The rows are back: a relation that holds one is written again.
-          for (const instance of removed) {
-            this.idMap.stateMap.delete(instance);
-          }
-          this.trackedEntries.clear();
-          this.idMap.identityMap.clear();
+    if (this.options.batchUpdate) {
+      await this.flushExec.flushUpdatesBatched(txEm, sortedTracked, visited, result);
+    } else {
+      for (const entry of sortedTracked) {
+        // A dirty parent's cascade may already have written this instance
+        // (with a snapshot re-baseline); writing it again would double
+        // the UPDATE and the flush-event pairs.
+        if (visited.has(entry.instance)) continue;
+        const diff = await this.flushExec.diffAfterReferencedRows(txEm, entry, visited, result);
+        if (diff) {
           if (this.options.logging) {
-            this.log(
-              "flush → ambient transaction rolled back (in-memory state restored)",
-            );
+            const pk = this.idMap.buildPkWhere(entry.instance, entry.pkColumns);
+            this.log("flush: UPDATE (dirty)", { entity: entry.entity.name, pk, changed: Object.keys(diff) });
           }
-        });
+          await this.flushExec.emitFlushEvent("preUpdate", entry.entity, entry.instance, diff);
+          const saveData = this.idMap.extractColumnData(entry.instance, entry.columnNames);
+          const updated = await txEm.save(entry.entity, saveData);
+          if (updated) {
+            for (const col of entry.columnNames) {
+              const freshValue = (updated as any)[col];
+              if (freshValue !== undefined) {
+                entry.instance[col] = freshValue;
+              }
+            }
+          }
+          // @Version: ensure version is incremented on the instance
+          // (MySQL without RETURNING may not return the new value)
+          this.flushExec.ensureVersionIncrement(entry.entity, entry.instance, entry.snapshot);
+          // @UpdateTimestamp: ensure timestamp is set on the instance
+          this.flushExec.ensureTimestamps(entry.entity, entry.instance, false);
+          // The row holds these values now: a relation that reaches it
+          // again in this flush must not write them a second time.
+          this.idMap.rebaselineSnapshot(entry);
+          result.updates++;
+          visited.add(entry.instance);
+          await this.flushExec.emitFlushEvent("postUpdate", entry.entity, entry.instance, diff);
+          await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result);
+        }
       }
+    }
 
-      this.idMap.settlePointedRelations();
+    // 2. Persist queue (instance-based inserts — topological order)
+    const sortedPersists = sortByIndex([...persists], indexMap);
+    // A persisted instance whose key the caller chose may name a row that
+    // is already there; save() updates that row, so it is flushed — and
+    // counted and announced — as an update.
+    const existing = await this.flushExec.existingPersists(txEm, sortedPersists);
 
-      // Success — clear queues
-      this.insertQueue.length = 0;
-      this.deleteQueue.length = 0;
-      this.persistQueue.length = 0;
-      this.bulkUpdateQueue.length = 0;
-      this.bulkDeleteQueue.length = 0;
-
-      if (this.options.retainAfterFlush) {
-        // Re-snapshot tracked entities + clear explicit dirty flags
-        for (const entry of this.trackedEntries.values()) {
-          // The flush did not look at an entity that was not marked dirty:
-          // its changes stay, for the flush after markDirty().
-          if (!this.shouldDirtyCheck(entry)) continue;
-          entry.snapshot = this.strategy.snapshot(entry.instance, entry.columnNames);
-          entry.explicitDirty = false;
-          entry.collectionSnapshots = this.baselinesOf(entry.instance, entry.entity);
+    if (this.options.batchInsert && sortedPersists.length > 0) {
+      const newRows = sortedPersists.filter((entry) => !existing.has(entry.instance));
+      if (newRows.length > 0) {
+        await this.flushExec.flushPersistsBatched(txEm, newRows, visited, result);
+      }
+      // After the inserts: an existing row may now point at a new one.
+      for (const entry of sortedPersists) {
+        if (existing.has(entry.instance)) {
+          await this.flushExec.flushPersistedUpdate(txEm, entry, visited, result);
         }
-        // Persisted instances now have PKs — auto-track them
-        for (const entry of persistsCopy) {
-          if (!this.trackedEntries.has(entry.instance)) {
-            this.track(entry.instance);
+      }
+    } else {
+      for (const entry of sortedPersists) {
+        if (existing.has(entry.instance)) {
+          await this.flushExec.flushPersistedUpdate(txEm, entry, visited, result);
+          continue;
+        }
+        if (this.options.logging) this.log("flush: INSERT", { entity: entry.entity.name });
+        await this.flushExec.emitFlushEvent("preInsert", entry.entity, entry.instance);
+        await this.cascade.saveReferencedRows(txEm, entry.entity, entry.instance, visited, result);
+        this.flushExec.syncForeignKeys(entry.entity, entry.instance);
+        const saveData = this.idMap.extractColumnData(entry.instance, entry.columnNames);
+        const saved = await txEm.save(entry.entity, saveData);
+        if (saved) {
+          for (const col of entry.columnNames) {
+            const v = (saved as any)[col];
+            if (v !== undefined) entry.instance[col] = v;
           }
-          this.idMap.stateMap.set(entry.instance, EntityState.MANAGED);
         }
-        // So are the children a cascade inserted. Left untracked, a later
-        // edit to one was never written, and a findOne of its key built a
-        // second instance for the row.
-        for (const child of this.cascade.cascadeInserted()) {
-          if (this.trackedEntries.has(child)) continue;
-          const { pkColumns } = this.idMap.getColumnInfo(child.constructor);
-          const key = this.idMap.buildIdentityKey(child.constructor, child, pkColumns);
-          if (this.idMap.identityMap.has(key)) continue;
-          this.track(child);
-          this.idMap.stateMap.set(child, EntityState.MANAGED);
-        }
-      } else {
+        // @CreateTimestamp / @UpdateTimestamp: ensure timestamps on the instance
+        this.flushExec.ensureTimestamps(entry.entity, entry.instance, true);
+        this.idMap.noteWritten(entry.instance);
+        result.inserts++;
+        visited.add(entry.instance);
+        await this.flushExec.emitFlushEvent("postInsert", entry.entity, entry.instance);
+        await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result, "all");
+      }
+    }
+
+    // 3. Legacy inserts (plain object)
+    for (const insert of inserts) {
+      await txEm.save(insert.entity, insert.data);
+      result.inserts++;
+    }
+
+    // 4. Collection diffs (O2M orphan removal + M2M pivot sync)
+    // First pass (shared with preview()): compute every diff and collect
+    // the children ADDED to any parent's O2M collection, so orphan
+    // removal below spares reparented children.
+    // Whether the flush named the children of the rows it deleted, by class.
+    const deleted: Array<[ClazzType<any>, boolean]> = [];
+    const { reparented, pendingDiffs } = this.collectCollectionDiffs(sortedTracked, persists);
+    // What the diffs found is written below. A row that a listener puts into
+    // a collection after this is a change for the next flush.
+    const acceptBaselines = sortedTracked.map((entry) => this.nextBaselines(entry));
+    // Orphan removal stops tracking the rows it deletes: what their own
+    // collections hold is not written then.
+    const isGone = (instance: any): boolean =>
+      removed.has(instance) ||
+      (trackedAtStart.has(instance) && !this.trackedEntries.has(instance));
+    for (const { entry, colSnap, diff } of pendingDiffs) {
+      if (isGone(entry.instance)) continue;
+      if (colSnap.relationType === "oneToMany") {
+        await this.cascade.processOneToManyCollectionDiff(
+          txEm, entry, diff, visited, result, reparented,
+          (entity, criteria) => {
+            deleted.push([entity, false]);
+            this.flushExec.evictTrackedMatching(entity, criteria, this.trackedEntries, true);
+          },
+        );
+      } else if (colSnap.relationType === "oneToOne") {
+        await this.cascade.processCounterpartDiff(txEm, entry, diff, visited, result);
+      } else if (colSnap.relationType === "manyToMany") {
+        await this.cascade.processManyToManyCollectionDiff(txEm, entry, diff, visited, result);
+      }
+    }
+    for (const accept of acceptBaselines) accept();
+
+    // delete() cascades to rows the flush did not name.
+    const evictGoneRows = (): Promise<void> =>
+      this.flushExec.evictGoneRows(
+        txEm, this.cascade.classesDeletedByCascade(deleted.splice(0)), this.trackedEntries,
+      );
+    await evictGoneRows();
+    await this.cascade.writePendingLinks(txEm, result, isGone);
+
+    // Foreign keys whose target is a row this flush inserted after the
+    // row holding them: every insert has run, so each target has its key.
+    await this.flushExec.writePendingForeignKeys(txEm);
+
+    // From here on the new rows are tracked, so a DELETE or a bulk operation
+    // of this flush that matches one updates or evicts its instance too.
+    this.trackWrittenRows(persists);
+
+    // 5. Cascade delete — before parent delete, cascade-delete children.
+    // They stay out of `deletes`: a failed flush puts that back into
+    // the queue, and the parent's removal may then be cancelled.
+    const cascadeDeletes: DeleteEntry[] = [];
+    if (this.options.cascade.remove) {
+      for (const del of deletes) {
+        await this.cascade.collectCascadeDeletes(txEm, del.entity, del.criteria, cascadeDeletes, new Set(), del.ownRow);
+      }
+    }
+
+    // 6. Deletes (reverse topological order — children first)
+    const sortedDeletes: QueuedDelete[] = sortByIndex([...deletes, ...cascadeDeletes], indexMap, true);
+    for (const del of sortedDeletes) {
+      if (this.options.logging) this.log("flush: DELETE", { entity: del.entity.name, criteria: del.criteria });
+      await this.flushExec.emitFlushEvent("preDelete", del.entity, undefined, undefined, del.criteria);
+      const run = () => txEm.delete(del.entity, del.criteria);
+      await (del.ownRow ? onOwnTable(del.entity, run) : run());
+      result.deletes++;
+      deleted.push([del.entity, this.options.cascade.remove]);
+      // Keep the first-level cache honest: a criteria delete (or cascade
+      // delete) must not leave a matching tracked instance behind, or a
+      // later PK findOne would return the just-deleted row from cache.
+      this.flushExec.evictTrackedMatching(del.entity, del.criteria, this.trackedEntries, del.ownRow);
+      await this.flushExec.emitFlushEvent("postDelete", del.entity, undefined, undefined, del.criteria);
+    }
+
+    // 7. Bulk UPDATE — sync tracked entries after execution
+    for (const bu of bulkUpdates) {
+      await this.flushExec.executeBulkUpdate(txEm, bu);
+      result.updates++;
+      await this.flushExec.syncTrackedAfterBulkUpdate(txEm, bu, this.trackedEntries);
+    }
+
+    // 8. Bulk DELETE — evict matching tracked entries after execution
+    for (const bd of bulkDeletes) {
+      await this.flushExec.executeBulkDelete(txEm, bd);
+      result.deletes++;
+      this.flushExec.evictTrackedAfterBulkDelete(bd, this.trackedEntries);
+      deleted.push([bd.entity, false]);
+    }
+
+    await evictGoneRows();
+  }
+
+  /**
+   * Tracks the rows `persists` and their cascades wrote, against the values
+   * each was written with: what a listener changed on one afterwards is a
+   * change for the next flush.
+   */
+  private trackWrittenRows(persists: readonly PersistEntry[]): void {
+    for (const { instance } of persists) {
+      const written = this.idMap.writtenValues(instance);
+      const entry = this.trackedEntries.get(instance);
+      if (!entry) this.startTracking(instance, written);
+      else if (written) entry.snapshot = written;
+    }
+    // So are the children a cascade inserted. Left untracked, a later edit to
+    // one was never written, and a findOne of its key built a second instance
+    // for the row.
+    for (const child of this.cascade.cascadeInserted()) {
+      if (this.trackedEntries.has(child)) continue;
+      const { pkColumns } = this.idMap.getColumnInfo(child.constructor);
+      const key = this.idMap.buildIdentityKey(child.constructor, child, pkColumns);
+      const held = this.idMap.identityMap.get(key);
+      if (held && held !== child) continue;
+      this.startTracking(child, this.idMap.writtenValues(child));
+    }
+  }
+
+  /** Brings the buffer up to date with a flush whose transaction went through. */
+  private settleRun(run: FlushRun): void {
+    const { em } = this.ctx;
+    // The flush may have JOINED an ambient transaction (REQUIRED
+    // propagation) — its writes are then only as durable as that outer
+    // transaction, or as a savepoint of it. If the caller rolls back later,
+    // the DB undoes this flush, but the bookkeeping (PK write-backs, clean
+    // snapshots, identity-map entries) would keep describing rows that no
+    // longer exist — a later PK findOne would serve a phantom from the
+    // first-level cache. So a rollback puts the state back that the flush
+    // found: instances come back PK-less, ready to re-persist on retry, and
+    // changed ones are dirty again. Queues are NOT restored: a retry re-runs
+    // the caller's workflow, which re-queues its own work. When the whole
+    // transaction is gone, so are the reads of it, and the caches are dropped.
+    const ambientSession = ambientSessionFor(em.getConnectionName(), em);
+    if (ambientSession) {
+      const inserted = this.insertedBy(run);
+      ambientSession.onRollback(() => this.rewindRun(run, inserted));
+      ambientSession.onTransactionEnd((committed) => {
+        if (committed) return;
         this.trackedEntries.clear();
         this.idMap.identityMap.clear();
-        // Update states for persists
-        for (const entry of persistsCopy) {
-          this.idMap.stateMap.set(entry.instance, EntityState.MANAGED);
+        if (this.options.logging) {
+          this.log(
+            "flush → ambient transaction rolled back (in-memory state restored)",
+          );
         }
+      });
+    }
+
+    this.idMap.settlePointedRelations();
+
+    // Success — take what was written off the queues
+    dequeue(this.insertQueue, run.inserts);
+    dequeue(this.deleteQueue, run.deletes);
+    dequeue(this.persistQueue, run.persists);
+    dequeue(this.bulkUpdateQueue, run.bulkUpdates);
+    dequeue(this.bulkDeleteQueue, run.bulkDeletes);
+
+    if (this.options.retainAfterFlush) {
+      // Every row that was written has its baseline by now. A read-only
+      // entity is not written, and its current values become its baseline.
+      for (const entry of this.trackedEntries.values()) {
+        if (!entry.readOnly || !this.shouldDirtyCheck(entry)) continue;
+        this.idMap.rebaselineSnapshot(entry);
+        entry.explicitDirty = false;
+        entry.collectionSnapshots = this.baselinesOf(entry.instance, entry.entity);
       }
-
-      // Post-flush callback
-      if (this.options.onFlush) {
-        await this.options.onFlush(result);
+    } else {
+      const persisted = run.persists.filter(({ instance }) => this.trackedEntries.has(instance));
+      this.trackedEntries.clear();
+      this.idMap.identityMap.clear();
+      // Update states for persists
+      for (const { instance } of persisted) {
+        this.idMap.stateMap.set(instance, EntityState.MANAGED);
       }
+    }
+  }
 
-      if (this.options.logging) this.log("flush → success", result);
+  /** The instances whose rows `run` inserted. */
+  private insertedBy(run: FlushRun): Set<any> {
+    return new Set([
+      ...run.persists.map((entry) => entry.instance),
+      ...this.cascade.cascadeInserted(),
+    ]);
+  }
 
-      return result;
-    } catch (error) {
-      if (this.options.logging) this.log("flush → FAILED (queues restored)", { error: (error as Error).message });
-      // Undo the in-place mutations flush applied to instances before it failed
-      // (PK write-back, @Version bump, timestamps). The DB rolled the whole
-      // transaction back, so restoring the pre-flush column values leaves each
-      // instance exactly as the user left it — ready for a clean retry.
-      this.restorePreFlushColumnState(preFlushState);
-      this.restorePreFlushTracking(preFlushTracking);
-      // On failure, restore queues so the user can retry
-      this.insertQueue.length = 0;
-      this.insertQueue.push(...insertsCopy);
-      this.deleteQueue.length = 0;
-      this.deleteQueue.push(...deletesCopy);
-      this.persistQueue.length = 0;
-      this.persistQueue.push(...persistsCopy);
-      this.bulkUpdateQueue.length = 0;
-      this.bulkUpdateQueue.push(...bulkUpdatesCopy);
-      this.bulkDeleteQueue.length = 0;
-      this.bulkDeleteQueue.push(...bulkDeletesCopy);
-      throw error;
+  /** Puts everything back after a flush that failed, so the caller can retry it. */
+  private undoFailedRun(run: FlushRun): void {
+    this.untrackInserted(run, this.insertedBy(run));
+    this.idMap.releaseWritten();
+    // Undo the in-place mutations flush applied to instances before it failed
+    // (PK write-back, @Version bump, timestamps). The DB rolled the whole
+    // transaction back, so restoring the pre-flush column values leaves each
+    // instance exactly as the user left it — ready for a clean retry.
+    this.restorePreFlushColumnState(run.columns);
+    this.restorePreFlushTracking(run.tracking);
+    for (const { instance } of run.persists) {
+      if (!this.trackedEntries.has(instance)) this.idMap.stateMap.set(instance, EntityState.NEW);
+    }
+    // The queues still hold the work, ahead of what was queued since, unless
+    // the flush itself was told to drop some of it.
+    requeue(this.insertQueue, run.inserts);
+    requeue(this.deleteQueue, run.deletes);
+    requeue(this.persistQueue, run.persists);
+    requeue(this.bulkUpdateQueue, run.bulkUpdates);
+    requeue(this.bulkDeleteQueue, run.bulkDeletes);
+  }
+
+  /**
+   * Undoes a flush that went through, after the transaction or the savepoint
+   * it ran in was rolled back. What was loaded since is no longer tracked: it
+   * may hold values that the rollback took back.
+   */
+  private rewindRun(run: FlushRun, inserted: ReadonlySet<any>): void {
+    this.restorePreFlushColumnState(run.columns);
+    for (const instance of this.trackedEntries.keys()) this.idMap.stateMap.delete(instance);
+    this.trackedEntries.clear();
+    this.idMap.identityMap.clear();
+    this.restorePreFlushTracking(run.tracking);
+    for (const instance of inserted) this.idMap.stateMap.delete(instance);
+    // The rows are back: a relation that holds one is written again.
+    for (const instance of run.removed) this.idMap.stateMap.delete(instance);
+  }
+
+  /** Stops tracking the instances of `inserted` that `run` began to track. */
+  private untrackInserted(run: FlushRun, inserted: Iterable<any>): void {
+    const before = new Set<any>(run.tracking.map(({ instance }) => instance));
+    for (const instance of inserted) {
+      if (!before.has(instance) && this.trackedEntries.has(instance)) {
+        this.idMap.detachTracked(instance, this.trackedEntries);
+      }
     }
   }
 
@@ -1837,6 +2095,8 @@ export class WriteBuffer {
       state: this.idMap.stateMap.get(instance),
       snapshot: entry.snapshot,
       collectionSnapshots: entry.collectionSnapshots ? [...entry.collectionSnapshots] : undefined,
+      explicitDirty: entry.explicitDirty,
+      stub: this.referenceStubs.has(instance),
     }));
   }
 
@@ -1854,6 +2114,9 @@ export class WriteBuffer {
     for (const k of kept) {
       k.entry.snapshot = k.snapshot;
       k.entry.collectionSnapshots = k.collectionSnapshots;
+      k.entry.explicitDirty = k.explicitDirty;
+      // Its columns are unset again, so a findOne() has to load the row.
+      if (k.stub) this.referenceStubs.add(k.instance);
       this.trackedEntries.set(k.instance, k.entry);
       this.idMap.identityMap.set(k.key, k.instance);
       if (k.state === undefined) this.idMap.stateMap.delete(k.instance);
@@ -2232,11 +2495,25 @@ export class WriteBuffer {
    * Auto-flush if the current flush mode requires it.
    */
   private async autoFlushIfNeeded(): Promise<void> {
-    if (this.flushMode === FlushMode.AUTO || this.flushMode === FlushMode.ALWAYS) {
-      if (this.flushMode === FlushMode.ALWAYS || this.hasPendingWork()) {
-        if (this.options.logging) this.log("auto-flush triggered", { mode: this.flushMode });
-        await this.flush();
-      }
+    if (this.flushMode !== FlushMode.AUTO && this.flushMode !== FlushMode.ALWAYS) return;
+    // A read in a listener, hook or subscriber of the flush sees what the
+    // flush has written so far.
+    if (this.isInsideFlush()) return;
+
+    // Reads that run at the same time share one flush.
+    const { em } = this.ctx;
+    const session = ambientSessionFor(em.getConnectionName(), em);
+    while (this.autoFlushing && this.autoFlushing.session === session) await this.autoFlushing.done;
+    while (this.flushing) await this.flushing;
+    if (this.flushMode !== FlushMode.ALWAYS && !this.hasPendingWork()) return;
+
+    if (this.options.logging) this.log("auto-flush triggered", { mode: this.flushMode });
+    const autoFlush = { session, done: this.flush() };
+    this.autoFlushing = autoFlush;
+    try {
+      await autoFlush.done;
+    } finally {
+      if (this.autoFlushing === autoFlush) this.autoFlushing = null;
     }
   }
 

@@ -89,6 +89,8 @@ export class LazyRelationInjector {
   private readonly resolveIdentity: ResolveIdentityFn;
   private readonly onCollectionMaterialized?: CollectionMaterializedFn;
   private readonly onCounterpartLoaded?: CounterpartLoadedFn;
+  /** The instances that got lazy relations, each with what hydrates it if it is a stub. */
+  private readonly injected = new WeakMap<EntityInstance, (() => Promise<void>) | undefined>();
 
   constructor(
     ctx: PluginContext,
@@ -118,10 +120,23 @@ export class LazyRelationInjector {
     entityClass: ClazzType<any>,
     hydrateStub?: () => Promise<void>,
   ): void {
+    this.injected.set(instance, hydrateStub);
     this.injectLazyManyToOne(instance, entityClass, hydrateStub);
     this.injectLazyOneToMany(instance, entityClass);
     this.injectLazyOneToOne(instance, entityClass, hydrateStub);
     this.injectLazyManyToMany(instance, entityClass);
+  }
+
+  /**
+   * Makes `relations` of `instance` unloaded again. They load on their next
+   * access if the instance came with lazy relations, and are unset otherwise.
+   */
+  unload(instance: EntityInstance, entityClass: ClazzType<any>, relations: readonly string[]): void {
+    if (relations.length === 0) return;
+    for (const relation of relations) delete instance[relation];
+    if (this.injected.has(instance)) {
+      this.injectLazyRelations(instance, entityClass, this.injected.get(instance));
+    }
   }
 
   /**
@@ -152,10 +167,9 @@ export class LazyRelationInjector {
         .find((f) => f.relation === rel.columnName);
       const joinColumn = field?.column ?? rel.joinColumn;
       const readFk = heldKeyReader(instance, entityClass, rel.columnName, { ...rel, joinColumn });
-      const hydratedFk = readFk();
       // A PK-only stub has no FK yet — inject anyway when it can hydrate
       // itself on first access.
-      if (!hydratedFk && !hydrateStub) continue;
+      if (!readFk() && !hydrateStub) continue;
 
       const RelatedEntity = rel.getMappingEntity() as any as ClazzType<any>;
       if (!this.idMap.isRegistered(RelatedEntity)) continue;
@@ -175,7 +189,7 @@ export class LazyRelationInjector {
       const hydrationContext = MetadataContext.capture();
       injectLazyProxy(instance, rel.columnName, async () =>
         MetadataContext.runCaptured(hydrationContext, async () => {
-          let fk = hydratedFk ?? readFk();
+          let fk = readFk();
           if (!fk && hydrateStub) {
             await hydrateStub();
             fk = readFk();
