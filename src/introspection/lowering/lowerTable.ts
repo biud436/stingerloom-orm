@@ -23,6 +23,7 @@ import {
   PropertyNamer,
   SchemaNaming,
 } from "./Naming";
+import { IndexNaming } from "./IndexNaming";
 import { TypeChoice, TypeOracle } from "./TypeSelection";
 
 /** What lowering one table needs to know beyond the table itself. */
@@ -30,6 +31,8 @@ export interface LoweringContext {
   types: DialectTypes;
   oracle: TypeOracle;
   naming: SchemaNaming;
+  /** The index names of every table generated. Those of the table itself when absent. */
+  indexNaming?: IndexNaming;
   /**
    * Tables being generated. A foreign key to any other table stays a plain
    * column, since a relation would import a class that is not generated.
@@ -76,6 +79,12 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
         "would create an ordinary table instead. Create it in a migration.",
     );
   }
+  if (table.versioned) {
+    notes.push(
+      `Table "${table.name}" is system-versioned. Synchronizing this entity would create ` +
+        "an ordinary table, which keeps no history. Create it in a migration.",
+    );
+  }
   for (const { name, definition } of table.constraints ?? []) {
     notes.push(
       `${name ? `Constraint "${name}"` : "A constraint"} is not declared: ${definition}. ` +
@@ -112,6 +121,7 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
 
   // ── Property names ──────────────────────────────────────────────────────
   const namer = new PropertyNamer();
+  for (const column of relationOnly) namer.reserveJoinColumn(column);
   const propertyOf = new Map<string, string>();
   columns.forEach((col, i) => {
     if (relationOnly.has(col.name)) return;
@@ -124,7 +134,7 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
       fk.columns.length > 1
         ? compositeRelationNames(fk, targetClass)
         : [fkToPropertyName(fk.columns[0]), columnNameToPropertyName(fk.columns[0]), ...fallback];
-    relationNames.set(fk, namer.claim(...names));
+    relationNames.set(fk, namer.claimRelation(fk.columns, ...names));
   };
   // The class name is a fallback for a column that holds the usual name itself.
   // It may be the usual name of another relation, so these come last.
@@ -136,11 +146,13 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
   // ── Indexes ─────────────────────────────────────────────────────────────
   const classIndexes: ModelIndex[] = [];
   const propertyIndexed = new Set<string>();
+  const indexNaming = ctx.indexNaming ?? new IndexNaming([table], ctx.types.dialect);
   for (const idx of table.indexes) {
     // The primary key's own index. One over the same columns in another order
     // is a separate index, which join tables often have.
-    if (sameList(idx.columns, table.primaryKey) && idx.unsupported.length === 0) continue;
-    if (idx.unsupported.length > 0) {
+    const isKey = sameList(idx.columns, table.primaryKey);
+    if (isKey && idx.unsupported.length === 0 && !idx.undeclared) continue;
+    if (isKey || idx.unsupported.length > 0) {
       notes.push(
         `Index "${idx.name}" is not declared: ${[...idx.unsupported, ...(idx.undeclared ?? [])].join("; ")} ` +
           "cannot be expressed with the ORM's index options. Recreate it in a migration.",
@@ -156,7 +168,7 @@ export function lowerTable(table: TableIR, ctx: LoweringContext): EntityModel {
       // The engine creates this index for the foreign key by itself.
       continue;
     }
-    if (!idx.unique && idx.columns.length === 1 && !relationOnly.has(idx.columns[0])) {
+    if (!relationOnly.has(idx.columns[0]) && indexNaming.fitsProperty(table.name, idx)) {
       propertyIndexed.add(idx.columns[0]);
       continue;
     }
@@ -342,7 +354,7 @@ function lowerColumn(
           "the column is filled in by the ORM instead.",
       );
     } else {
-      const lowered = lowerDefault(col.default, orm.type, raw);
+      const lowered = lowerDefault(col.default, choice, raw, ctx.types.dialect === "sqlite");
       if (lowered.note) warnings.push(lowered.note);
       defaultLiteral = lowered.literal;
     }
@@ -529,7 +541,11 @@ function joinColumnCollation(col: ColumnIR): string[] {
 }
 
 function undeclaredClauses(fk: ForeignKeyIR): string[] {
-  return (fk.undeclared ?? []).map((clause) => `${clause} is not declared — a relation has no option for it.`);
+  return (fk.undeclared ?? []).map((clause) =>
+    clause.startsWith("ON DELETE")
+      ? `${clause} is declared as ${fk.onDelete} on every column of the key — a relation has no option for some of them.`
+      : `${clause} is not declared — a relation has no option for it.`,
+  );
 }
 
 /**
@@ -597,9 +613,21 @@ function timestampRole(
  */
 function lowerDefault(
   value: DefaultValue,
-  type: ColumnType,
+  { orm: { type }, created, createdDdl }: TypeChoice,
   raw: string,
+  sqlite: boolean,
 ): { literal?: string; note?: string } {
+  const number = (text: string) => {
+    // SQLite has one integer type, whatever a column declares.
+    if (!sqlite && !fitsInteger(text, created)) {
+      return { note: `DEFAULT ${raw} is not declared: it is out of the range of "${createdDdl}".` };
+    }
+    // SQLite keeps an unquoted number: 1.10 in a text column is '1.1'.
+    if (sqlite && !NUMERIC_TYPES.has(type) && (type === "blob" || !/^(0|-?[1-9]\d{0,14})$/.test(text))) {
+      return { literal: JSON.stringify(`(${text})`) };
+    }
+    return numberLiteral(text, type);
+  };
   switch (value.kind) {
     case "null":
       // DEFAULT NULL is what a column without a default does anyway.
@@ -613,12 +641,14 @@ function lowerDefault(
     case "boolean":
       if (type === "boolean") return { literal: String(value.value) };
       if (NUMERIC_TYPES.has(type)) return { literal: value.value ? "1" : "0" };
+      // TRUE is another name of 1 on SQLite.
+      if (sqlite) return number(value.value ? "1" : "0");
       return { literal: JSON.stringify(String(value.value)) };
     case "number":
-      return numberLiteral(value.value, type);
+      return number(value.value);
     case "string":
       if (NUMERIC_TYPES.has(type) && isNumberLiteral(value.value)) {
-        return numberLiteral(value.value.trim(), type);
+        return number(value.value.trim());
       }
       if (type === "boolean") {
         const flag = booleanWord(value.value);
@@ -633,6 +663,14 @@ function lowerDefault(
       }
       return { literal: JSON.stringify(value.value) };
   }
+}
+
+/** Whether an integer literal is in the range of `type`. True for any other type. */
+function fitsInteger(text: string, type: TypeChoice["created"]): boolean {
+  if (type.kind !== "integer" || !/^[+-]?\d+$/.test(text)) return true;
+  const value = BigInt(text.replace(/^\+/, ""));
+  const limit = BigInt(2) ** BigInt(type.bytes * 8 - (type.unsigned ? 0 : 1));
+  return value < limit && value >= (type.unsigned ? BigInt(0) : -limit);
 }
 
 function numberLiteral(text: string, type: ColumnType): { literal?: string; note?: string } {

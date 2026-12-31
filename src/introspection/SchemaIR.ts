@@ -53,6 +53,11 @@ export interface TableIR {
    * @internal
    */
   virtual?: string;
+  /**
+   * A MariaDB table `WITH SYSTEM VERSIONING`, which keeps its old rows.
+   * @internal
+   */
+  versioned?: boolean;
 }
 
 /** @internal Package-internal — not a public API. */
@@ -182,7 +187,7 @@ export interface IndexIR {
   unsupported: string[];
   /**
    * Clauses a unique index can go without and still be of use (`NULLS NOT
-   * DISTINCT`, `DEFERRABLE`). The index is declared without them, and the
+   * DISTINCT`, `DEFERRABLE`, `DESC`). The index is declared without them, and the
    * difference is reported.
    * @internal
    */

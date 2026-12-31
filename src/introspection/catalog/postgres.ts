@@ -12,6 +12,7 @@ import {
   TableIR,
 } from "../SchemaIR";
 import {
+  addKeyOption,
   bool,
   CatalogQueryFn,
   CatalogReader,
@@ -350,10 +351,11 @@ export class PostgresCatalogReader implements CatalogReader {
   private async readForeignKeys(table: string): Promise<ForeignKeyIR[]> {
     // conkey / confkey are unnested together so each local column is paired
     // with its own referenced column — information_schema's
-    // constraint_column_usage cannot pair them for a composite key.
+    // constraint_column_usage cannot pair them for a composite key. to_jsonb()
+    // reads confdelsetcols, which only PostgreSQL 15+ has.
     const rows = normalizeRows(
       await this.query(
-        sql`SELECT con.conname AS constraint_name, a.attname AS column_name, rn.nspname AS referenced_schema, rc.relname AS referenced_table, ra.attname AS referenced_column, con.confupdtype AS update_action, con.confdeltype AS delete_action, (con.confmatchtype = 'f' AND cardinality(con.conkey) > 1) AS match_full, con.condeferrable AS is_deferrable, con.condeferred AS is_deferred FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_class rc ON rc.oid = con.confrelid JOIN pg_namespace rn ON rn.oid = rc.relnamespace JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS k(attnum, refattnum, ord) ON true JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum JOIN pg_attribute ra ON ra.attrelid = con.confrelid AND ra.attnum = k.refattnum WHERE con.contype = 'f' AND n.nspname = ${this.schema} AND c.relname = ${table} ORDER BY con.conname, k.ord`,
+        sql`SELECT con.conname AS constraint_name, a.attname AS column_name, rn.nspname AS referenced_schema, rc.relname AS referenced_table, ra.attname AS referenced_column, con.confupdtype AS update_action, con.confdeltype AS delete_action, (con.confmatchtype = 'f' AND cardinality(con.conkey) > 1) AS match_full, con.condeferrable AS is_deferrable, con.condeferred AS is_deferred, (SELECT string_agg(quote_ident(sa.attname), ', ' ORDER BY sa.attnum) FROM pg_attribute sa WHERE sa.attrelid = con.conrelid AND to_jsonb(con) -> 'confdelsetcols' @> to_jsonb(sa.attnum)) AS delete_columns FROM pg_constraint con JOIN pg_class c ON c.oid = con.conrelid JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_class rc ON rc.oid = con.confrelid JOIN pg_namespace rn ON rn.oid = rc.relnamespace JOIN LATERAL unnest(con.conkey, con.confkey) WITH ORDINALITY AS k(attnum, refattnum, ord) ON true JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum JOIN pg_attribute ra ON ra.attrelid = con.confrelid AND ra.attnum = k.refattnum WHERE con.contype = 'f' AND n.nspname = ${this.schema} AND c.relname = ${table} ORDER BY con.conname, k.ord`,
       ),
     );
 
@@ -374,6 +376,8 @@ export class PostgresCatalogReader implements CatalogReader {
         if (referencedSchema !== this.schema) fk.referencedSchema = referencedSchema;
         const undeclared: string[] = [];
         if (bool(field(row, "match_full"))) undeclared.push("MATCH FULL");
+        const deleteColumns = text(field(row, "delete_columns"));
+        if (deleteColumns) undeclared.push(`ON DELETE ${fk.onDelete} (${deleteColumns})`);
         if (bool(field(row, "is_deferrable"))) undeclared.push(deferrable(row));
         if (undeclared.length > 0) fk.undeclared = undeclared;
         byName.set(name, fk);
@@ -398,15 +402,16 @@ export class PostgresCatalogReader implements CatalogReader {
   }
 
   private async readIndexes(table: string): Promise<IndexIR[]> {
-    // One row per index key part. `part_definition` is that part as the
-    // server would write it in CREATE INDEX — a plain column reads as its
-    // quoted name, anything else (an expression, DESC, an operator class, a
-    // collation) differs from it. The index of an EXCLUDE constraint is
-    // reported as the constraint. to_jsonb() reads indnullsnotdistinct, which
-    // only PostgreSQL 15+ has.
+    // One row per index key part. `part_definition` is that part's column or
+    // expression as the server writes it; it leaves out how the part is
+    // ordered and compared, so these are read by themselves, and are NULL for
+    // the columns of INCLUDE. An operator class such as varchar_ops, which is
+    // another name of a default one, is none. The index of an EXCLUDE
+    // constraint is reported as the constraint. to_jsonb() reads
+    // indnullsnotdistinct, which only PostgreSQL 15+ has.
     const rows = normalizeRows(
       await this.query(
-        sql`SELECT ic.relname AS index_name, ix.indisunique AS is_unique, NOT ix.indimmediate AS is_deferrable, (SELECT uc.condeferred FROM pg_constraint uc WHERE uc.conindid = ix.indexrelid AND uc.contype = 'u') AS is_deferred, to_jsonb(ix) ->> 'indnullsnotdistinct' AS nulls_not_distinct, am.amname AS method, pg_get_expr(ix.indpred, ix.indrelid) AS predicate, pg_get_indexdef(ix.indexrelid) AS definition, a.attname AS column_name, quote_ident(a.attname) AS quoted_name, pg_get_indexdef(ix.indexrelid, k.ord::int, true) AS part_definition FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_class ic ON ic.oid = ix.indexrelid JOIN pg_am am ON am.oid = ic.relam JOIN LATERAL unnest(ix.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) ON true LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum AND k.attnum > 0 WHERE n.nspname = ${this.schema} AND t.relname = ${table} AND NOT ix.indisprimary AND NOT EXISTS (SELECT 1 FROM pg_constraint xc WHERE xc.conindid = ix.indexrelid AND xc.contype = 'x') ORDER BY ic.relname, k.ord`,
+        sql`SELECT ic.relname AS index_name, ix.indisunique AS is_unique, NOT ix.indimmediate AS is_deferrable, (SELECT uc.condeferred FROM pg_constraint uc WHERE uc.conindid = ix.indexrelid AND uc.contype = 'u') AS is_deferred, to_jsonb(ix) ->> 'indnullsnotdistinct' AS nulls_not_distinct, am.amname AS method, pg_get_expr(ix.indpred, ix.indrelid) AS predicate, pg_get_indexdef(ix.indexrelid) AS definition, a.attname AS column_name, pg_get_indexdef(ix.indexrelid, k.ord::int, true) AS part_definition, (ix.indoption[(k.ord - 1)::int] & 1) = 1 AS is_descending, (ix.indoption[(k.ord - 1)::int] & 2) = 2 AS nulls_first, (SELECT quote_ident(oc.opcname) FROM pg_opclass oc WHERE oc.oid = ix.indclass[(k.ord - 1)::int] AND NOT EXISTS (SELECT 1 FROM pg_opclass od WHERE od.opcdefault AND od.opcfamily = oc.opcfamily AND od.opcintype = oc.opcintype)) AS operator_class, (SELECT quote_ident(co.collname) FROM pg_collation co WHERE co.oid = ix.indcollation[(k.ord - 1)::int] AND co.oid <> a.attcollation) AS key_collation FROM pg_index ix JOIN pg_class t ON t.oid = ix.indrelid JOIN pg_namespace n ON n.oid = t.relnamespace JOIN pg_class ic ON ic.oid = ix.indexrelid JOIN pg_am am ON am.oid = ic.relam JOIN LATERAL unnest(ix.indkey::int2[]) WITH ORDINALITY AS k(attnum, ord) ON true LEFT JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum AND k.attnum > 0 WHERE n.nspname = ${this.schema} AND t.relname = ${table} AND NOT ix.indisprimary AND NOT EXISTS (SELECT 1 FROM pg_constraint xc WHERE xc.conindid = ix.indexrelid AND xc.contype = 'x') ORDER BY ic.relname, k.ord`,
       ),
     );
 
@@ -438,15 +443,33 @@ export class PostgresCatalogReader implements CatalogReader {
       const column = text(field(row, "column_name"));
       const part = text(field(row, "part_definition")) ?? "";
       if (column === null) {
-        index.unsupported.push(`expression ${part}`);
-      } else if (part !== text(field(row, "quoted_name"))) {
-        index.unsupported.push(`key part ${part}`);
+        index.unsupported.push(["expression", part, keyOptions(row)].filter(Boolean).join(" "));
       } else {
         index.columns.push(column);
+        const options = keyOptions(row);
+        // Under another collation two values may be equal, so a unique index
+        // without it would refuse other rows.
+        if (options && text(field(row, "key_collation"))) index.unsupported.push(`${options} on ${column}`);
+        else if (options) addKeyOption(index, `${options} on ${column}`);
       }
     }
     return [...byName.values()];
   }
+}
+
+/** How an index orders and compares a key column, as CREATE INDEX spells it. */
+function keyOptions(row: any): string {
+  const descending = bool(field(row, "is_descending"));
+  const nullsFirst = bool(field(row, "nulls_first"));
+  const collation = text(field(row, "key_collation"));
+  const parts = [
+    collation && `COLLATE ${collation}`,
+    text(field(row, "operator_class")),
+    descending && "DESC",
+    // The order it is written with when none is given: last, or first with DESC.
+    nullsFirst !== descending && `NULLS ${nullsFirst ? "FIRST" : "LAST"}`,
+  ];
+  return parts.filter(Boolean).join(" ");
 }
 
 /** `array_agg` comes back as a JS array from pg, or as `{a,b}` text. */

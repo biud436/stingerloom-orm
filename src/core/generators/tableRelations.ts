@@ -222,6 +222,8 @@ export interface TableForeignKeyEnv {
   namingStrategy: NamingStrategy;
   /** Table name of an entity whose metadata carries none. */
   tableNameOf?: (entity: ClazzType<any>) => string;
+  /** PostgreSQL keeps columns apart that differ only in case. */
+  dialect?: string;
 }
 
 /**
@@ -250,16 +252,15 @@ export function collectTableForeignKeys(
   const tableNameOf = env.tableNameOf ?? ((target: ClazzType<any>) => target.name);
   const foreignKeys: TableForeignKey[] = [];
   const extraColumns: JoinColumnDef[] = [];
-  const existingCols = new Set(
-    columns.map((c) => (c.name ?? c.propertyKey ?? "").toLowerCase()),
-  );
+  const columnKey = (name: string) => (env.dialect === "postgres" ? name : name.toLowerCase());
+  const existingCols = new Set(columns.map((c) => columnKey(c.name ?? c.propertyKey ?? "")));
 
   const pushJoinColumnIfMissing = (
     joinColumn: string,
     column: HeldColumn,
     { declaredBy, shared }: Omit<TableRelation<unknown>, "relation">,
   ) => {
-    const key = joinColumn.toLowerCase();
+    const key = columnKey(joinColumn);
     if (existingCols.has(key)) return;
     existingCols.add(key);
     const def = buildJoinColumnDef(joinColumn, column, declaredBy);

@@ -11,6 +11,7 @@ import {
   TableIR,
 } from "../SchemaIR";
 import {
+  addKeyOption,
   bool,
   CatalogQueryFn,
   CatalogReader,
@@ -335,6 +336,15 @@ export class SqliteCatalogReader implements CatalogReader {
     });
 
     const foreignKeys = await this.readForeignKeys(name);
+    // A key that references another table's holds that row's value. SQLite
+    // would fill it in only because every such column aliases the rowid.
+    if (!clauses.autoincrement) {
+      for (const column of columns) {
+        if (foreignKeys.some((fk) => fk.columns.length === 1 && fk.columns[0] === column.name)) {
+          column.identity = false;
+        }
+      }
+    }
     for (const fk of foreignKeys) {
       const columns = fk.columns.map((column) => column.toLowerCase()).join();
       if (clauses.deferredKeys.some((key) => key.join() === columns)) {
@@ -452,7 +462,7 @@ export class SqliteCatalogReader implements CatalogReader {
         }
         index.columns.push(column);
         if (Number(field(part, "desc") ?? 0) === 1) {
-          index.unsupported.push(`descending key ${column}`);
+          addKeyOption(index, `DESC on ${column}`);
         }
         if (collation !== "BINARY") {
           index.unsupported.push(`COLLATE ${collation} on ${column}`);

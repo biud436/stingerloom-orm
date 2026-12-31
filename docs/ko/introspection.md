@@ -206,7 +206,7 @@ export class User {
 눈여겨볼 점은 다음과 같습니다.
 
 - **`name:` 옵션이 데이터베이스 컬럼 이름을 보존합니다.** `access_key`와 `is_valid`가 그 예입니다. 이 옵션 덕분에 기본 네이밍 전략인 identity에서도 라운드 트립이 안정적입니다. 이 옵션이 없으면 엔티티를 적용했을 때 `access_key` 대신 `accessKey` 컬럼이 만들어집니다.
-- **TINYINT(1)은 `boolean`으로 인식합니다.** 다른 폭의 TINYINT는 작은 정수입니다.
+- **TINYINT(1)은 `boolean`으로 인식합니다.** 다른 폭의 TINYINT와 `TINYINT(1) UNSIGNED`는 작은 정수입니다.
 - **`INT UNSIGNED`에는 NOTE가 붙습니다.** ORM에는 부호 없는 정수 타입이 없습니다. 그래서 엔티티는 부호 있는 `INT`를 생성합니다. NOTE는 두 표기를 나란히 적어 이 차이를 알려 줍니다.
 - **`created_at` / `updated_at`은 타임스탬프 데코레이터로 출력됩니다.** 이 데코레이터가 대신 맡는 데이터베이스 기본값과 `ON UPDATE`는 아무 표시 없이 사라지지 않고 NOTE로 남습니다.
 - **외래 키 컬럼 `profile_id`는 `@Column`이 아닙니다.** 이 컬럼은 `@ManyToOne` + `@RelationColumn`으로 표현합니다. 여기에는 외래 키 컬럼 자신의 이름, 타입, null 허용 여부가 담깁니다. 제약 조건의 `ON DELETE SET NULL`도 담깁니다.
@@ -305,6 +305,7 @@ code-first 출력에는 빠지면 안 되는 부분이 두 가지 있습니다.
 | 식은 바깥 괄호를 벗겨서 저장 | 괄호를 남기는지는 카탈로그마다 다릅니다. ORM은 괄호를 정확히 한 쌍 다시 붙입니다 |
 | 기본 키는 절대 nullable로 출력하지 않음 | SQLite는 rowid 별칭인 `INTEGER PRIMARY KEY`를 `notnull = 0`으로 보고합니다 |
 | 클래스 이름은 전역 객체나 import한 이름을 피함(`errors` → `ErrorEntity`). 두 테이블이 같은 클래스나 파일을 쓰지 않음 | `design:type` 메타데이터가 `Error`, `Date` 등을 참조합니다. `user`와 `users`가 서로 덮어쓰는 일도 막습니다 |
+| 속성 이름은 모든 객체에 있는 메서드 이름(`to_string` → `toString_`)과 관계로만 선언한 조인 컬럼의 이름을 피함 | 엔티티는 이런 조인 컬럼의 값을 컬럼 이름과 같은 키에 담습니다 |
 
 이 장치들이 결과를 보장합니다. 레거시 데이터베이스를 인트로스펙션해 엔티티를 커밋해 두면 CI/CD가 이 엔티티를 스테이징 데이터베이스에 다시 적용해도 결과가 같습니다.
 
@@ -319,16 +320,19 @@ code-first 출력에는 빠지면 안 되는 부분이 두 가지 있습니다.
 | 대상의 기본 키 전체를 참조하지 않는 복합 외래 키 | 컬럼은 일반 컬럼으로 남깁니다. 마이그레이션으로 다시 생성해야 할 제약 조건은 NOTE에 적습니다 |
 | 생성 대상이 아닌 테이블을 참조하는 외래 키(제외한 테이블, 다른 스키마의 테이블) | 관계로 출력하면 존재하지 않는 클래스를 import하게 됩니다. 그래서 일반 컬럼으로 남깁니다 |
 | 고유하지 않은 컬럼을 참조하는 외래 키(MariaDB와 8.4 이전의 MySQL에서 허용) | 관계로 선언하고 NOTE를 답니다. 관계는 값이 같은 행 중에서 하나만 로드합니다 |
-| 부분·식·전문(FULLTEXT)·접두 길이·내림차순·`INCLUDE`·btree가 아닌 인덱스 | 선언하지 않습니다. 그 부분을 빼고 다시 생성하면 다른 인덱스가 되기 때문입니다. 범위가 더 넓은 고유 인덱스가 될 수도 있습니다. NOTE에 정의를 적습니다 |
+| 부분·식·전문(FULLTEXT)·접두 길이·`INCLUDE`·btree가 아닌 인덱스, 컬럼과 다른 콜레이션을 쓰는 인덱스 | 선언하지 않습니다. 그 부분을 빼고 다시 생성하면 다른 인덱스가 되기 때문입니다. 범위가 더 넓은 고유 인덱스가 될 수도 있습니다. NOTE에 정의를 적습니다 |
+| `DESC`, `NULLS FIRST` / `NULLS LAST`, 연산자 클래스(operator class)를 지정한 인덱스 | 선언하지 않고 NOTE에 정의를 적습니다. 다만 고유 인덱스는 옵션만 빼고 선언한 뒤 NOTE를 답니다. 어떤 순서로 정렬해도 값의 중복을 막는 것은 같기 때문입니다 |
 | `CHECK`·`EXCLUDE` 제약 조건 | 선언하지 않습니다. 마이그레이션으로 다시 생성할 수 있게 NOTE에 정의를 적습니다 |
-| 기본 콜레이션과 다른 컬럼의 `COLLATE`, 고유 제약 조건의 `NULLS NOT DISTINCT`, 고유 제약 조건이나 외래 키의 `DEFERRABLE`, 복합 외래 키의 `MATCH FULL` | 그 절만 빼고 선언합니다. 빠진 절은 NOTE에 적습니다 |
+| 기본 콜레이션과 다른 컬럼의 `COLLATE`, 고유 제약 조건의 `NULLS NOT DISTINCT`, 고유 제약 조건이나 외래 키의 `DEFERRABLE`, 복합 외래 키의 `MATCH FULL`과 `ON DELETE SET NULL (…)`의 컬럼 목록 | 그 절만 빼고 선언합니다. 빠진 절은 NOTE에 적습니다 |
+| 엔티티가 생성할 정수 타입의 범위를 벗어나는 기본값(`INT UNSIGNED DEFAULT 4294967295`) | 기본값 없이 컬럼만 선언하고 NOTE를 답니다 |
 | 생성(계산) 컬럼 | 일반 컬럼으로 출력하고 NOTE를 답니다 |
 | 타임스탬프 데코레이터가 대신 맡는 기본값·`ON UPDATE` | NOTE를 답니다. 컬럼 값은 ORM이 채웁니다 |
 | 단일 정수 기본 키가 아닌 identity 컬럼 | NOTE를 답니다 |
 | 기본 키가 없는 테이블 | NOTE를 답니다 |
 | SQLite의 가상 테이블(FTS5, R*Tree) | 일반 테이블로 선언하고 NOTE를 답니다. 가상 테이블의 데이터를 저장하는 섀도 테이블(shadow table)은 엔티티로 출력하지 않습니다. `search` 테이블의 `search_content`가 그 예입니다 |
+| MariaDB의 `WITH SYSTEM VERSIONING` 테이블 | 일반 테이블로 선언하고 NOTE를 답니다. 일반 테이블은 행의 변경 이력을 보관하지 않습니다 |
 | 컬럼 순서 | 관계의 조인 컬럼은 테이블의 다른 컬럼 뒤에 생성됩니다. 복합 기본 키의 컬럼은 키의 순서대로 선언합니다 |
-| 외래 키와 단일 컬럼 속성 인덱스의 제약 조건·인덱스 이름 | ORM의 네이밍 전략으로 새로 정해집니다 |
+| 외래 키와 단일 컬럼 속성 인덱스의 제약 조건·인덱스 이름 | ORM의 네이밍 전략으로 새로 정해집니다. 다만 새 이름을 이미 다른 인덱스가 쓰고 있으면 속성 인덱스는 원래 이름을 유지합니다 |
 | `@OneToMany`, `@OneToOne` | 한쪽 외래 키만 보는 인트로스펙션으로는 알 수 없습니다. [알려진 한계](#알려진-한계) 참고 |
 | 테이블과 컬럼의 주석(`COMMENT`), 트리거(trigger), 뷰(view), 테이블 옵션(엔진, 문자 집합, 콜레이션, 파티션, `STRICT`, `WITHOUT ROWID`), 기본 키의 `DEFERRABLE`과 `INCLUDE`, SQLite의 `ON CONFLICT` 절 | 읽지 않습니다. 그래서 NOTE도 달지 않습니다 |
 
@@ -413,7 +417,7 @@ identity 컬럼(`GENERATED … AS IDENTITY`)과 `serial` 컬럼은 데이터베�
 | `JSON`, `UUID` | `json` / `uuid` | `TEXT` / `VARCHAR(36)` | NOTE |
 | 선언 타입 없음, 모르는 이름 | SQLite 어피니티 규칙을 따름. 맞는 것이 없으면 `text` | | NOTE |
 
-단일 컬럼 `INTEGER PRIMARY KEY`는 SQLite의 rowid 별칭입니다. 그래서 `@PrimaryGeneratedColumn`이 됩니다. 다만 `INT PRIMARY KEY`와 `WITHOUT ROWID` 테이블의 기본 키는 여기에 해당하지 않습니다. 이 ORM이 생성한 데이터베이스는 그대로 다시 읽힙니다. 그래서 루프는 두 번째 세대부터 안정됩니다.
+단일 컬럼 `INTEGER PRIMARY KEY`는 SQLite의 rowid 별칭입니다. 그래서 `@PrimaryGeneratedColumn`이 됩니다. 다만 `INT PRIMARY KEY`와 `WITHOUT ROWID` 테이블의 기본 키는 여기에 해당하지 않습니다. 외래 키를 겸하는 `INTEGER PRIMARY KEY`는 다른 행의 키를 담습니다. 그래서 `AUTOINCREMENT`로 선언하지 않았으면 `@PrimaryColumn`이 됩니다. 이 ORM이 생성한 데이터베이스는 그대로 다시 읽힙니다. 그래서 루프는 두 번째 세대부터 안정됩니다.
 
 ---
 
@@ -513,11 +517,11 @@ export class PostCommentClosure {
 
 | 인덱스 종류 | 출력 형태 |
 |------------|----------|
-| 일반 컬럼 하나에 걸린 고유하지 않은 인덱스 | 속성 레벨 `@Index()` |
+| 일반 컬럼 하나에 걸린 고유하지 않은 인덱스 | 속성 레벨 `@Index()`. ORM이 지을 이름을 다른 인덱스가 쓰고 있으면 클래스 레벨 `@Index([col], name)` |
 | 단일 컬럼 고유 인덱스 | 클래스 레벨 `@UniqueIndex([col], name)` |
 | 고유하지 않은 다중 컬럼 인덱스, 또는 관계의 조인 컬럼에 걸린 인덱스 | 클래스 레벨 `@Index([col1, col2], name)` |
 | 다중 컬럼 고유 인덱스 | 클래스 레벨 `@UniqueIndex([col1, col2], name)` |
-| 부분·식·전문·접두 길이·내림차순·`INCLUDE`·btree가 아닌 인덱스 | 선언하지 않음. NOTE에 정의를 적습니다 |
+| 부분·식·전문·접두 길이·`INCLUDE`·btree가 아닌 인덱스, `DESC`·`NULLS FIRST`·`NULLS LAST`·연산자 클래스를 지정한 고유하지 않은 인덱스 | 선언하지 않음. NOTE에 정의를 적습니다 |
 
 기본 키와 같은 컬럼을 같은 순서로 담은 인덱스는 제외합니다. `@PrimaryColumn` / `@PrimaryGeneratedColumn`이 이미 처리하기 때문입니다. 컬럼 순서가 다르면 별개의 인덱스이므로 선언합니다. MySQL에서는 외래 키 컬럼을 정확히 덮는 고유하지 않은 인덱스도 제외합니다. InnoDB가 외래 키마다 이런 인덱스를 스스로 하나씩 생성하기 때문입니다. PostgreSQL과 SQLite는 이런 인덱스를 생성하지 않습니다. 그래서 PostgreSQL과 SQLite에서 이런 인덱스는 스키마 작성자가 직접 생성한 것으로 보고 그대로 유지합니다.
 

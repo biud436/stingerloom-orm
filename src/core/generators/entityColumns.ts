@@ -148,6 +148,7 @@ export function collectTableColumns<T>(
     {
       resolver: generatorRelationResolver(),
       namingStrategy: JOIN_COLUMN_NAMING,
+      dialect,
     },
   );
   return [

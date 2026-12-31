@@ -8,6 +8,7 @@ export interface SqliteTableClauses {
   /** The columns of each foreign key that is checked at COMMIT, in lower case. */
   deferredKeys: string[][];
   withoutRowid: boolean;
+  autoincrement: boolean;
 }
 
 interface Token {
@@ -31,6 +32,7 @@ export function readSqliteTableSql(statement: string): SqliteTableClauses {
     collations: new Map(),
     deferredKeys: [],
     withoutRowid: isWithoutRowid(statement),
+    autoincrement: false,
   };
   for (const definition of definitionsOf(statement)) {
     // A quoted name keeps its quotes here, so it is never taken for a keyword.
@@ -50,6 +52,8 @@ export function readSqliteTableSql(statement: string): SqliteTableClauses {
         };
         if (word(i - 2) === "CONSTRAINT") check.name = nameOf(definition[i - 1]);
         result.checks.push(check);
+      } else if (word(i) === "AUTOINCREMENT") {
+        result.autoincrement = true;
       } else if (column && word(i) === "COLLATE" && definition[i + 1]) {
         result.collations.set(column.toLowerCase(), nameOf(definition[i + 1]));
       } else if (
