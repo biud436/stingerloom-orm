@@ -33,6 +33,7 @@ import {
   withoutKeyReads,
   type KeysetPlan,
 } from "../entity-manager/CursorKeyset";
+import { compositeKeyOf } from "../entity-manager/CompositeKey";
 import { KEY_AS_IS, keyColumnTypes, keyExpressionFor } from "../entity-manager/CursorKeyReads";
 import { coerceRows, type RawResultOptions } from "../RawValueCoercion";
 import { COLUMN_TOKEN } from "../../decorators/Column";
@@ -329,12 +330,8 @@ export abstract class SelectQueryBuilderExecution<
     };
     const isAllNull = (row: any) =>
       !row || Object.values(row).every((v) => v === null || v === undefined);
-    const pkKeyOf = (pkCols: string[], row: any): string | null => {
-      if (pkCols.length === 0) return null;
-      const vals = pkCols.map((c) => row?.[c]);
-      if (vals.some((v) => v === null || v === undefined)) return null;
-      return vals.map((v) => String(v)).join("");
-    };
+    const pkKeyOf = (pkCols: string[], row: any): string | null =>
+      pkCols.length === 0 ? null : (compositeKeyOf(pkCols.map((c) => row?.[c])) ?? null);
 
     const polymorphic =
       internalState(this).polymorphicRootColumns && this.discriminatorMap?.size
