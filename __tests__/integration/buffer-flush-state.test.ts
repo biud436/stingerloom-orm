@@ -114,7 +114,9 @@ describe.each(drivers)(
 
       const results = await Promise.all([buf.flush(), buf.flush(), buf.flush()]);
 
-      expect(results).toEqual([{ ...nothing, inserts: 1 }, nothing, nothing]);
+      // The flush whose connection is ready first writes, whichever was called first.
+      expect(results.filter((result) => result.inserts > 0)).toEqual([{ ...nothing, inserts: 1 }]);
+      expect(results.filter((result) => result.inserts === 0)).toEqual([nothing, nothing]);
       expect(await titles()).toEqual(["once"]);
     });
 
