@@ -93,6 +93,7 @@ import {
   JOINED_CHILD_ALIAS,
   joinedKeyCondition,
   joinedRootColumnQualifier,
+  joinedRootKeys,
   joinedRootColumns,
   joinedSubclassColumnHolders,
   joinedSubclassColumns,
@@ -1013,7 +1014,7 @@ export class ReadExecutor {
       const relatedMetadata = this.resolver.resolveEntityMetadata(RelatedEntity);
       if (!relatedMetadata) continue;
 
-      const relAlias = rel.columnName;
+      const relAlias = this.relationAlias(op, rel.columnName);
       const node = op.relationTree?.nodes.get(rel.columnName);
       for (const name of this.relationColumnNames(RelatedEntity, relatedMetadata, node)) {
         const alias = joinedColumnAlias(rel.columnName, name);
@@ -1029,7 +1030,7 @@ export class ReadExecutor {
       const relatedMetadata = this.resolver.resolveEntityMetadata(RelatedEntity);
       if (!relatedMetadata) continue;
 
-      const relAlias = rel.propertyKey;
+      const relAlias = this.relationAlias(op, rel.propertyKey);
       const node = op.relationTree?.nodes.get(rel.propertyKey);
       for (const name of this.relationColumnNames(RelatedEntity, relatedMetadata, node)) {
         const alias = joinedColumnAlias(rel.propertyKey, name);
@@ -1038,6 +1039,36 @@ export class ReadExecutor {
         );
       }
     }
+  }
+
+  /**
+   * The table alias of a JOINed relation: its property name, unless the read
+   * already names a table so. `category.category` is JOINed as
+   * `category_joined`, because `category` is the row the relation belongs to.
+   * Names are compared as the databases that ignore their case do.
+   */
+  private relationAlias<T>(op: FindOperation<T>, relation: string): string {
+    const taken = new Set(
+      [...this.sourceNames(op), ...[...op.eagerM2O.map((r) => r.columnName), ...op.eagerO2O.map((r) => r.propertyKey)].filter((name) => name !== relation)]
+        .map((name) => name.toLowerCase()),
+    );
+    let alias = relation;
+    while (taken.has(alias.toLowerCase())) alias += "_joined";
+    return alias;
+  }
+
+  /** The names of the tables a read selects its own rows from. */
+  private sourceNames<T>(op: FindOperation<T>): string[] {
+    const names = [op.tableName];
+    const root = this.tptRootTableName(op);
+    if (root) names.push(root);
+    if (op.isTPTPolymorphic) {
+      for (const child of this.inheritanceResolver.getConcreteEntities(op.entity)) {
+        const name = this.resolver.resolveEntityMetadata(child)?.name;
+        if (name) names.push(name);
+      }
+    }
+    return names;
   }
 
   /**
@@ -1301,11 +1332,12 @@ export class ReadExecutor {
       if (!relatedMetadata) continue;
 
       const relatedTableName = relatedMetadata.name || RelatedEntity.name;
-      const relAlias = rel.columnName;
+      const relAlias = this.relationAlias(op, rel.columnName);
       const on = this.eagerJoinCondition(op, rel, RelatedEntity, relAlias);
       if (!on) continue;
       const joinCondition = this.appendRelationJoinFilters(
         op,
+        rel.columnName,
         RelatedEntity,
         relAlias,
         on,
@@ -1325,11 +1357,12 @@ export class ReadExecutor {
       if (!relatedMetadata) continue;
 
       const relatedTableName = relatedMetadata.name || RelatedEntity.name;
-      const relAlias = rel.propertyKey;
+      const relAlias = this.relationAlias(op, rel.propertyKey);
       const on = this.eagerJoinCondition(op, rel, RelatedEntity, relAlias);
       if (!on) continue;
       const joinCondition = this.appendRelationJoinFilters(
         op,
+        rel.propertyKey,
         RelatedEntity,
         relAlias,
         on,
@@ -1385,13 +1418,14 @@ export class ReadExecutor {
    */
   private appendRelationJoinFilters<T>(
     op: FindOperation<T>,
+    relation: string,
     RelatedEntity: ClazzType<any>,
     relAlias: string,
     joinCondition: Sql,
   ): Sql {
     const relatedDeletedAt = this.resolver.getDeletedAtColumn(RelatedEntity);
     const withDeleted =
-      op.relationTree?.nodes.get(relAlias)?.options?.withDeleted ?? op.findOption.withDeleted;
+      op.relationTree?.nodes.get(relation)?.options?.withDeleted ?? op.findOption.withDeleted;
     if (relatedDeletedAt && !withDeleted) {
       joinCondition = sql`${joinCondition} AND ${raw(this.ctx.wrap(relAlias))}.${raw(this.ctx.wrap(relatedDeletedAt))} IS NULL`;
     }
@@ -1533,7 +1567,7 @@ export class ReadExecutor {
         for (const row of results) {
           for (const col of boolColumns) {
             if (col in row) {
-              row[col] = !!row[col];
+              if (row[col] !== null) row[col] = !!row[col];
             }
           }
         }
@@ -1596,6 +1630,7 @@ export class ReadExecutor {
           discCol.name,
           this.tptChildPrefixMap(entity),
           joined,
+          joinedRootKeys(this.tpcSourceContext(), entity),
         ) as EntityResult<T>;
       }
     } else if (
@@ -2367,6 +2402,8 @@ export class ReadExecutor {
           discMap,
           discCol.name,
           this.tptChildPrefixMap(entity),
+          undefined,
+          joinedRootKeys(this.tpcSourceContext(), entity),
         );
       }
     }

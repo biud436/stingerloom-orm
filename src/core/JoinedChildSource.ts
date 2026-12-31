@@ -166,6 +166,23 @@ export function joinedSubclasses(
 }
 
 /**
+ * The names under which a polymorphic read of a JOINED root selects the
+ * columns of the root's own table. One of them may begin like a subclass's
+ * columns do: `van_id`, the join column of the root's relation to `Van`, is
+ * not the column `id` of the table `van`. A name that a subclass's column is
+ * selected under as well stands for that one.
+ */
+export function joinedRootKeys(
+  ctx: Pick<JoinedChildSourceContext, "inheritanceResolver" | "resolver" | "wrap">,
+  root: ClazzType<any>,
+): Set<string> {
+  const keys = joinedRootColumns(ctx.resolver, root);
+  for (const col of ctx.resolver.resolveEntityMetadata(root)?.columns ?? []) keys.add(col.name);
+  for (const { alias } of joinedSubclassColumns(ctx, root)) keys.delete(alias);
+  return keys;
+}
+
+/**
  * Discriminator value → subclass table name: the prefix a polymorphic read
  * of a JOINED root gives each subclass's own columns (see
  * {@link joinedSubclassColumns}).
