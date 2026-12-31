@@ -560,6 +560,7 @@ export class IdentityMapManager {
       const own = Object.getOwnPropertyDescriptor(instance, field.relation);
       if (!own || !("value" in own) || own.value === undefined) continue;
       if (own.value === null) {
+        if (this.isHidden(instance, field)) continue;
         // A column the primary key or another relation's key also holds
         // keeps its value, as save() leaves it. So does the tenant column.
         if (!field.shared && !this.keepsTenant(entityClass, field)) values.set(field.property, null);
@@ -665,6 +666,36 @@ export class IdentityMapManager {
     }
   }
 
+  /** By instance, the foreign keys whose row its read left out (see {@link noteHiddenTargets}). */
+  private readonly hiddenTargets = new WeakMap<EntityInstance, Map<string, unknown>>();
+
+  /**
+   * Notes the relations that a read gave `instance` as `null` although its
+   * foreign key is set: the row they name is soft-deleted, belongs to another
+   * tenant or does not exist. Nobody cleared such a relation, so it does not
+   * clear the key while the key stays what the read found.
+   */
+  noteHiddenTargets(instance: EntityInstance, entityClass: ClazzType<any>): void {
+    for (const field of this.foreignKeyFields(entityClass)) {
+      const own = Object.getOwnPropertyDescriptor(instance, field.relation);
+      // A row holds a key that no property is declared for under its column.
+      const key = instance[field.property];
+      const read = key ?? instance[field.column];
+      if (!own || own.value !== null || read === null || read === undefined) continue;
+      let hidden = this.hiddenTargets.get(instance);
+      if (!hidden) this.hiddenTargets.set(instance, (hidden = new Map()));
+      hidden.set(field.property, key);
+    }
+  }
+
+  private isHidden(instance: EntityInstance, field: ForeignKeyField): boolean {
+    const hidden = this.hiddenTargets.get(instance);
+    if (!hidden?.has(field.property)) return false;
+    const key = instance[field.property];
+    const read = hidden.get(field.property);
+    return key === read || holdsSameKey(key, read);
+  }
+
   /** The relations {@link pointRelationAt} set during the running flush. */
   private pointedRelations: Array<{ child: EntityInstance; relation: string; target: EntityInstance }> = [];
 
@@ -718,7 +749,7 @@ export class IdentityMapManager {
       else if (!("value" in own) || own.value === undefined) continue;
       // Clearing a relation leaves a column that the row keeps for something else.
       else if (own.value === null) {
-        if (field.shared || this.keepsTenant(entityClass, field)) continue;
+        if (field.shared || this.keepsTenant(entityClass, field) || this.isHidden(instance, field)) continue;
         named = null;
       } else named = this.loadedKeyOf(instance, field);
       if (!holdsSameKey(instance[field.property], named)) stale.add(field.relation);

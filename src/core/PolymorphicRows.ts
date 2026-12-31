@@ -4,7 +4,7 @@ import type { InheritanceResolver } from "./InheritanceResolver";
 import type { RelationMetadataResolver } from "./RelationMetadataResolver";
 import { joinedSubclassRow, type RowClassifier } from "./ResultTransformer";
 import { singleTableRowShape } from "./SingleTableRows";
-import { joinedSubclassPrefixes } from "./JoinedChildSource";
+import { joinedRootKeys, joinedSubclassPrefixes } from "./JoinedChildSource";
 import { tpcDiscriminatorColumn, tpcSiblingPruner } from "./TpcUnionSource";
 
 /**
@@ -44,12 +44,13 @@ export function polymorphicRowClassifier(
 
   const prefixes = joinedSubclassPrefixes(ctx, entity);
   const allPrefixes = new Set(prefixes.values());
+  const rootKeys = joinedRootKeys({ ...ctx, wrap: (name) => name }, entity);
   return (row) => {
     const value = row[discriminatorColumn];
     const prefix = value != null ? prefixes.get(String(value)) : undefined;
     return {
       entityClass: classOf(value),
-      row: joinedSubclassRow(row, discriminatorColumn, prefix, allPrefixes),
+      row: joinedSubclassRow(row, discriminatorColumn, prefix, allPrefixes, (key) => rootKeys.has(key)),
     };
   };
 }

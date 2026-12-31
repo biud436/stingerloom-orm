@@ -2343,6 +2343,7 @@ export class WriteBuffer {
     this.idMap.identityMap.set(key, instance);
     this.idMap.stateMap.set(instance, EntityState.MANAGED);
     this.resolveLoadedRelations(entityClass, instance, instance, resolved);
+    this.idMap.noteHiddenTargets(instance, entityClass);
     // Track AFTER the children were swapped for canonical instances, so the
     // collection baseline snapshots exactly what the instance now holds.
     this.track(instance);

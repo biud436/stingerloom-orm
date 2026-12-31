@@ -39,7 +39,7 @@ import { coerceRows, type RawResultOptions } from "../RawValueCoercion";
 import { COLUMN_TOKEN } from "../../decorators/Column";
 import { polymorphicRowClassifier, unionRowClassifier } from "../PolymorphicRows";
 import { tpcDiscriminatorColumn } from "../TpcUnionSource";
-import { joinedSubclassColumns } from "../JoinedChildSource";
+import { joinedRootKeys, joinedSubclassColumns } from "../JoinedChildSource";
 import { Logger } from "../../utils/Logger";
 import { aggregateToNumber } from "../BigintColumnTransformer";
 import { ExplainResult } from "../ExplainResult";
@@ -2018,12 +2018,15 @@ export abstract class SelectQueryBuilderExecution<
    * to their properties and transformers apply, as find() on the root.
    */
   private deserializeTPTPolymorphic(rows: any[]): any[] {
+    const hierarchy = joinedSourceContext(this.em);
     return ResultTransformerFactory.create().toTPTPolymorphicEntities(
       this.entity,
       { results: rows } as any,
       this.discriminatorMap!,
       this.discriminatorColumnName!,
       this.tptChildPrefixMap!,
+      undefined,
+      hierarchy ? joinedRootKeys(hierarchy, this.entity) : undefined,
     );
   }
 }

@@ -63,16 +63,22 @@ export type JoinedRelations = ReadonlyMap<string, RowClassifier | undefined>;
  * `prefix`: that subclass's columns (`<prefix>_<column>`) under their bare
  * names, the root's columns as they are, and neither the other subclasses'
  * columns nor the discriminator. `allPrefixes` are every subclass's table.
+ * `isOwn` names the keys that are not a subclass's, whatever they begin with.
  */
 export function joinedSubclassRow(
   row: Record<string, any>,
   discriminatorColumnName: string,
   prefix: string | undefined,
   allPrefixes: Iterable<string>,
+  isOwn: (key: string) => boolean = () => false,
 ): Record<string, any> {
   const flatRow: Record<string, any> = {};
   for (const key in row) {
     if (key === discriminatorColumnName) continue;
+    if (isOwn(key)) {
+      flatRow[key] = row[key];
+      continue;
+    }
     if (prefix && key.startsWith(`${prefix}_`)) {
       flatRow[key.substring(prefix.length + 1)] = row[key];
       continue;
@@ -535,6 +541,8 @@ export class ResultTransformer implements BaseResultTransformer {
    * Uses the discriminator column to determine the correct subclass,
    * then strips the prefix for matching child columns. `joined`: the
    * relations the rows carry eagerly JOINed (see {@link toRowEntity}).
+   * `rootKeys`: the row keys that are the root's own columns, for one that
+   * begins like a child's prefix.
    */
   public toTPTPolymorphicEntities<T>(
     rootEntityClass: MyClassConstructor<T>,
@@ -543,12 +551,14 @@ export class ResultTransformer implements BaseResultTransformer {
     discriminatorColumnName: string,
     childTablePrefixMap: Map<string, string>,
     joined?: JoinedRelations,
+    rootKeys?: ReadonlySet<string>,
   ): T[] {
     if (this.hasNoResults(result)) {
       return this.buildEmptyEntities<T>();
     }
 
     const allPrefixes = new Set(childTablePrefixMap.values());
+    const isOwn = (key: string) => rootKeys?.has(key) === true || isJoinedColumn(rootEntityClass, key);
 
     const r = result!;
     return r.results.map((item) => {
@@ -562,7 +572,7 @@ export class ResultTransformer implements BaseResultTransformer {
         ? childTablePrefixMap.get(String(discValue))
         : undefined;
 
-      const flatRow = joinedSubclassRow(item, discriminatorColumnName, childPrefix, allPrefixes);
+      const flatRow = joinedSubclassRow(item, discriminatorColumnName, childPrefix, allPrefixes, isOwn);
       return this.toRowEntity(TargetClass, flatRow, joined) as T;
     });
   }
