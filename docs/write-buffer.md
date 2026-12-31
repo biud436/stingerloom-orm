@@ -446,6 +446,8 @@ try {
 
 The tracked entities go back to where they were before the flush too. The keys, `@Version` values and timestamps the flush wrote onto them are undone, and a change the flush had already written to a row is pending again, so the retry writes it. An entity a DELETE in the failed flush took out of the buffer is tracked again.
 
+Inside an `em.transaction()` that you opened, a flush runs in a `SAVEPOINT` of its own. When it fails and you catch the error, only the rows of that flush are undone. The transaction goes on with what it wrote before.
+
 ### preview — Dry run
 
 Before flushing, inspect what operations will execute without touching the database:
