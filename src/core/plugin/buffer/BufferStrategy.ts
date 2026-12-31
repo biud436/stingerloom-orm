@@ -23,7 +23,7 @@ export interface BufferStrategy {
 }
 
 /** The bytes of a Buffer, a typed array or an ArrayBuffer; undefined for any other value. */
-function bytesOf(value: object): Buffer | undefined {
+export function bytesOf(value: object): Buffer | undefined {
   if (ArrayBuffer.isView(value)) return Buffer.from(value.buffer, value.byteOffset, value.byteLength);
   return value instanceof ArrayBuffer ? Buffer.from(value) : undefined;
 }

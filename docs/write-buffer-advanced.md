@@ -227,7 +227,7 @@ COMMIT;
 ```
 
 These execute as raw SQL statements during flush, **after** all tracked entity operations. If any tracked entities match the criteria, the buffer syncs them in memory:
-- Bulk updates with a plain equality `where`: matching tracked entities get the SET values applied in memory, along with the `@Version` and `@UpdateTimestamp` values the UPDATE wrote, so a later flush of them passes the version check. With any other `where` (an operator such as `lt`, or `OR`), the buffer cannot tell which rows matched, so it stops tracking every entity of that class; read them again to keep working with them.
+- Bulk updates with a plain equality `where`: matching tracked entities get the SET values applied in memory, along with the `@Version` and `@UpdateTimestamp` values the UPDATE wrote, so a later flush of them passes the version check. With any other `where` (an operator such as `lt`, or `OR`), the buffer cannot tell which rows matched, so it stops tracking every entity of that class; read them again to keep working with them. With a plain equality `where`, it also stops tracking an entity whose text differs from the value but that the database may take for equal, such as `"KIM"` and `"Kim"` on MySQL.
 - Bulk deletes: matching tracked entities are evicted from the Identity Map
 - For the root of an `@Inheritance` hierarchy, both include the tracked entities of its subclasses, whose rows the statement covers too
 

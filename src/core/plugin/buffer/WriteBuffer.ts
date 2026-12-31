@@ -15,7 +15,9 @@ import {
 } from "./BufferPreview";
 import { BufferStrategy, SnapshotStrategy, deepEquals } from "./BufferStrategy";
 import { EntityState } from "./EntityUnitState";
-import { sortForInsert, sortForDelete, buildTopologicalIndexMap, sortByIndex } from "./DependencyGraph";
+import {
+  sortForInsert, sortForDelete, buildTopologicalIndexMap, classesReferencing, sortByIndex,
+} from "./DependencyGraph";
 import {
   assignedCollections, snapshotCollections, counterpartSnapshot, diffCollection, readLoadedRelationValue,
   fkWriteKeysFromManyToOne,
@@ -382,7 +384,13 @@ export class WriteBuffer {
         // The instanceof guard covers STI/TPT root-keyed entries: a sibling-type
         // PK lookup must go to the DB (whose discriminator filter answers it),
         // never serve the cached instance of another subtype.
-        if (cached && !this.referenceStubs.has(cached) && cached instanceof entity) {
+        // Nor does a row that a relation read with `withDeleted` answer it.
+        if (
+          cached &&
+          !this.referenceStubs.has(cached) &&
+          cached instanceof entity &&
+          !this.idMap.isSoftDeleted(cached)
+        ) {
           this.idMap.touch(cacheKey);
           if (this.options.logging) {
             this.log("findOne → cache hit (skip DB)", {
@@ -477,15 +485,7 @@ export class WriteBuffer {
     this.idMap.validateEntity(entityClass);
     const { pkColumns } = this.idMap.getColumnInfo(entityClass);
 
-    // Normalize PK — support both scalar and object form
-    const instance = new entityClass() as any;
-    if (pkColumns.length === 1 && (typeof pk !== "object" || pk === null || pk instanceof Date)) {
-      instance[pkColumns[0]] = pk;
-    } else if (typeof pk === "object" && pk !== null) {
-      for (const [k, v] of Object.entries(pk)) {
-        instance[k] = v;
-      }
-    }
+    const instance = this.idMap.keyProbe(entityClass, pk);
 
     // Check identity map — return existing if found
     const key = this.idMap.buildIdentityKey(entityClass, instance, pkColumns);
@@ -855,14 +855,7 @@ export class WriteBuffer {
 
     // Build a probe instance to compute the identity key.
     // Mirrors the PK normalization in getReference().
-    const probe = new (entityClass as any)();
-    if (pkColumns.length === 1 && (typeof pk !== "object" || pk === null || pk instanceof Date)) {
-      probe[pkColumns[0]] = pk;
-    } else if (typeof pk === "object" && pk !== null) {
-      for (const [k, v] of Object.entries(pk)) {
-        probe[k] = v;
-      }
-    }
+    const probe = this.idMap.keyProbe(entityClass, pk);
 
     let key: string;
     try {
@@ -1254,6 +1247,14 @@ export class WriteBuffer {
       }
     }
 
+    const { replaced, remaining } = this.partitionDeletes(this.deleteQueue, this.persistQueue, this.insertQueue);
+    const previewDeletes = (deletes: QueuedDelete[]): void => {
+      for (const del of sortByIndex(deletes, indexMap, true)) {
+        entries.push({ action: "delete", entity: del.entity.name, criteria: del.criteria });
+      }
+    };
+    previewDeletes(replaced);
+
     // 2. Persists (instance-based inserts) + their cascade-persist children
     const sortedPersists = sortByIndex([...this.persistQueue], indexMap);
     const queuedKeys = this.cascade.previewQueuedKeys([...eligible, ...sortedPersists], queued);
@@ -1309,14 +1310,7 @@ export class WriteBuffer {
               if (v !== undefined && v !== null) criteria[pk] = v;
             }
             if (Object.keys(criteria).length === 0) continue;
-            const reparentedPks = reparented.pks.get(this.idMap.keySpaceOf(colSnap.relatedEntity, child).name);
-            if (
-              reparentedPks &&
-              childInfo.pkColumns.length === 1 &&
-              reparentedPks.has(criteria[childInfo.pkColumns[0]])
-            ) {
-              continue;
-            }
+            if (reparented.keys.has(this.idMap.rowKeyOf(colSnap.relatedEntity, child))) continue;
             entries.push({
               action: "delete",
               entity: rowClassOf(colSnap.relatedEntity, child).name,
@@ -1341,14 +1335,7 @@ export class WriteBuffer {
     entries.push(...run.links);
 
     // 5. Deletes (reverse topological order, matching flush)
-    const sortedDeletes = sortByIndex([...this.deleteQueue], indexMap, true);
-    for (const del of sortedDeletes) {
-      entries.push({
-        action: "delete",
-        entity: del.entity.name,
-        criteria: del.criteria,
-      });
-    }
+    previewDeletes(remaining);
 
     // 6. Bulk updates
     for (const bu of this.bulkUpdateQueue) {
@@ -1387,18 +1374,12 @@ export class WriteBuffer {
     reparented: ReparentedChildren;
     pendingDiffs: Array<{ entry: TrackedEntry; colSnap: CollectionSnapshot; diff: CollectionDiff }>;
   } {
-    const reparented: ReparentedChildren = { instances: new Set(), pks: new Map() };
+    const reparented: ReparentedChildren = { instances: new Set(), keys: new Set() };
     const pendingDiffs: Array<{ entry: TrackedEntry; colSnap: CollectionSnapshot; diff: CollectionDiff }> = [];
     const addReparented = (relatedEntity: ClazzType<any>, child: any): void => {
       reparented.instances.add(child);
-      const childPks = this.idMap.getColumnInfo(relatedEntity).pkColumns;
-      if (childPks.length !== 1) return;
-      const pk = child[childPks[0]];
-      if (pk == null) return;
-      const keySpace = this.idMap.keySpaceOf(relatedEntity, child).name;
-      let set = reparented.pks.get(keySpace);
-      if (!set) { set = new Set(); reparented.pks.set(keySpace, set); }
-      set.add(pk);
+      const key = this.idMap.rowKeyOf(relatedEntity, child);
+      if (key !== undefined) reparented.keys.add(key);
     };
     for (const entry of trackedList) {
       for (const diff of this.collectionDiffsOf(entry)) {
@@ -1747,6 +1728,21 @@ export class WriteBuffer {
       }
     }
 
+    // Whether the flush named the children of the rows it deleted, by class.
+    const deleted: Array<[ClazzType<any>, boolean]> = [];
+    // delete() cascades to rows the flush did not name.
+    const evictGoneRows = (): Promise<void> =>
+      this.flushExec.evictGoneRows(
+        txEm, this.cascade.classesDeletedByCascade(deleted.splice(0)), this.trackedEntries,
+      );
+
+    // The row of a removed instance makes room for a new one with its key.
+    const { replaced, remaining } = this.partitionDeletes(deletes, persists, inserts);
+    if (replaced.length > 0) {
+      await this.writeDeletes(txEm, replaced, deleted, result, indexMap);
+      await evictGoneRows();
+    }
+
     // 2. Persist queue (instance-based inserts — topological order)
     const sortedPersists = sortByIndex([...persists], indexMap);
     // A persisted instance whose key the caller chose may name a row that
@@ -1798,8 +1794,6 @@ export class WriteBuffer {
     // First pass (shared with preview()): compute every diff and collect
     // the children ADDED to any parent's O2M collection, so orphan
     // removal below spares reparented children.
-    // Whether the flush named the children of the rows it deleted, by class.
-    const deleted: Array<[ClazzType<any>, boolean]> = [];
     const { reparented, pendingDiffs } = this.collectCollectionDiffs(sortedTracked, persists);
     // What the diffs found is written below. A row that a listener puts into
     // a collection after this is a change for the next flush.
@@ -1827,11 +1821,6 @@ export class WriteBuffer {
     }
     for (const accept of acceptBaselines) accept();
 
-    // delete() cascades to rows the flush did not name.
-    const evictGoneRows = (): Promise<void> =>
-      this.flushExec.evictGoneRows(
-        txEm, this.cascade.classesDeletedByCascade(deleted.splice(0)), this.trackedEntries,
-      );
     await evictGoneRows();
     await this.cascade.writePendingLinks(txEm, result, isGone);
 
@@ -1843,31 +1832,8 @@ export class WriteBuffer {
     // of this flush that matches one updates or evicts its instance too.
     this.trackWrittenRows(persists);
 
-    // 5. Cascade delete — before parent delete, cascade-delete children.
-    // They stay out of `deletes`: a failed flush puts that back into
-    // the queue, and the parent's removal may then be cancelled.
-    const cascadeDeletes: DeleteEntry[] = [];
-    if (this.options.cascade.remove) {
-      for (const del of deletes) {
-        await this.cascade.collectCascadeDeletes(txEm, del.entity, del.criteria, cascadeDeletes, new Set(), del.ownRow);
-      }
-    }
-
-    // 6. Deletes (reverse topological order — children first)
-    const sortedDeletes: QueuedDelete[] = sortByIndex([...deletes, ...cascadeDeletes], indexMap, true);
-    for (const del of sortedDeletes) {
-      if (this.options.logging) this.log("flush: DELETE", { entity: del.entity.name, criteria: del.criteria });
-      await this.flushExec.emitFlushEvent("preDelete", del.entity, undefined, undefined, del.criteria);
-      const run = () => txEm.delete(del.entity, del.criteria);
-      await (del.ownRow ? onOwnTable(del.entity, run) : run());
-      result.deletes++;
-      deleted.push([del.entity, this.options.cascade.remove]);
-      // Keep the first-level cache honest: a criteria delete (or cascade
-      // delete) must not leave a matching tracked instance behind, or a
-      // later PK findOne would return the just-deleted row from cache.
-      this.flushExec.evictTrackedMatching(del.entity, del.criteria, this.trackedEntries, del.ownRow);
-      await this.flushExec.emitFlushEvent("postDelete", del.entity, undefined, undefined, del.criteria);
-    }
+    // 5. and 6. Deletes, with the children they cascade to
+    await this.writeDeletes(txEm, remaining, deleted, result, indexMap);
 
     // 7. Bulk UPDATE — sync tracked entries after execution
     for (const bu of bulkUpdates) {
@@ -1885,6 +1851,72 @@ export class WriteBuffer {
     }
 
     await evictGoneRows();
+  }
+
+  /**
+   * The queued deletes a flush runs before its INSERTs, and the others, which
+   * run after them. `remove()` names a row by its key, so when a new row takes
+   * that key the DELETE has to run first: after the INSERT it would delete
+   * the new row. What references the removed row goes with it.
+   */
+  private partitionDeletes(
+    deletes: readonly QueuedDelete[],
+    persists: readonly PersistEntry[],
+    inserts: readonly InsertEntry[],
+  ): { replaced: QueuedDelete[]; remaining: QueuedDelete[] } {
+    const written = new Set<string | undefined>([
+      ...persists.map(({ entity, instance }) => this.idMap.rowKeyOf(entity, instance)),
+      ...inserts.map(({ entity, data }) => this.idMap.rowKeyOf(entity, data)),
+    ]);
+    written.delete(undefined);
+    const first = new Set(
+      written.size === 0
+        ? []
+        : deletes.filter((del) => del.ownRow && written.has(this.idMap.rowKeyOf(del.entity, del.criteria))),
+    );
+    for (const target of new Set([...first].map((del) => del.entity))) {
+      const referencing = classesReferencing(this.ctx.getEntities(), target);
+      for (const del of deletes) {
+        if (referencing.has(del.entity)) first.add(del);
+      }
+    }
+    return {
+      replaced: deletes.filter((del) => first.has(del)),
+      remaining: deletes.filter((del) => !first.has(del)),
+    };
+  }
+
+  /** Runs queued deletes, children first, and notes in `deleted` the classes they deleted from. */
+  private async writeDeletes(
+    txEm: EntityManager,
+    deletes: readonly QueuedDelete[],
+    deleted: Array<[ClazzType<any>, boolean]>,
+    result: BufferFlushResult,
+    indexMap: Map<ClazzType<any>, number>,
+  ): Promise<void> {
+    // The children stay out of the queue: a failed flush puts that back, and
+    // the parent's removal may then be cancelled.
+    const cascadeDeletes: DeleteEntry[] = [];
+    if (this.options.cascade.remove) {
+      for (const del of deletes) {
+        await this.cascade.collectCascadeDeletes(txEm, del.entity, del.criteria, cascadeDeletes, new Set(), del.ownRow);
+      }
+    }
+    // Reverse topological order — children first
+    const sortedDeletes: QueuedDelete[] = sortByIndex([...deletes, ...cascadeDeletes], indexMap, true);
+    for (const del of sortedDeletes) {
+      if (this.options.logging) this.log("flush: DELETE", { entity: del.entity.name, criteria: del.criteria });
+      await this.flushExec.emitFlushEvent("preDelete", del.entity, undefined, undefined, del.criteria);
+      const run = () => txEm.delete(del.entity, del.criteria);
+      await (del.ownRow ? onOwnTable(del.entity, run) : run());
+      result.deletes++;
+      deleted.push([del.entity, this.options.cascade.remove]);
+      // Keep the first-level cache honest: a criteria delete (or cascade
+      // delete) must not leave a matching tracked instance behind, or a
+      // later PK findOne would return the just-deleted row from cache.
+      this.flushExec.evictTrackedMatching(del.entity, del.criteria, this.trackedEntries, del.ownRow);
+      await this.flushExec.emitFlushEvent("postDelete", del.entity, undefined, undefined, del.criteria);
+    }
   }
 
   /**
@@ -2286,6 +2318,8 @@ export class WriteBuffer {
     // Track AFTER the children were swapped for canonical instances, so the
     // collection baseline snapshots exactly what the instance now holds.
     this.track(instance);
+    // Read in full, as a reference is, before it answers a findOne().
+    if (this.idMap.isPartial(entityClass, instance)) this.referenceStubs.add(instance);
     this.lazyInjector.injectLazyRelations(instance, entityClass);
     return instance;
   }
@@ -2405,15 +2439,20 @@ export class WriteBuffer {
   ): void {
     const { columnNames } = this.idMap.getColumnInfo(entityClass);
     const entry = this.trackedEntries.get(stub);
-    for (const col of columnNames) {
+    // A relation read with a `select` of its own gives some of the columns,
+    // and leaves the rest to the next read.
+    const read = columnNames.filter((col) => loaded[col] !== undefined);
+    for (const col of read) {
       const userWrote =
         entry !== undefined && !deepEquals(stub[col], entry.snapshot[col]);
       if (!userWrote) stub[col] = loaded[col];
     }
-    for (const property of this.idMap.computedProperties(stub)) stub[property] = loaded[property];
-    this.referenceStubs.delete(stub);
+    for (const property of this.idMap.computedProperties(stub)) {
+      if (loaded[property] !== undefined) stub[property] = loaded[property];
+    }
+    if (!this.idMap.isPartial(entityClass, loaded)) this.referenceStubs.delete(stub);
     if (entry) {
-      entry.snapshot = this.strategy.snapshot(loaded, entry.columnNames);
+      entry.snapshot = { ...entry.snapshot, ...this.strategy.snapshot(loaded, read) };
     } else {
       this.track(stub);
     }

@@ -4,6 +4,7 @@ import { COLUMN_TOKEN } from "../../../decorators/Column";
 import { VERSION_TOKEN } from "../../../decorators/Version";
 import { CREATE_TIMESTAMP_TOKEN } from "../../../decorators/CreateTimestamp";
 import { UPDATE_TIMESTAMP_TOKEN } from "../../../decorators/UpdateTimestamp";
+import { DELETED_AT_TOKEN } from "../../../decorators/DeletedAt";
 import { isNonTenantEntity } from "../../../decorators/TenantColumn";
 import { tenantFieldOf, type TenantField } from "../../entity-manager/tenant-field";
 import { ColumnMetadata } from "../../../scanner/ColumnScanner";
@@ -36,7 +37,7 @@ import { readLoadedRelationValue, type CounterpartRelation } from "./CollectionT
 import { ONE_TO_ONE_TOKEN } from "../../../decorators/OneToOne";
 import { PluginContext } from "../PluginContext";
 import { EntityState } from "./EntityUnitState";
-import { deepEquals, holdsSameKey } from "./BufferStrategy";
+import { bytesOf, deepEquals, holdsSameKey } from "./BufferStrategy";
 import type { TrackedEntry } from "./BufferEntry";
 import type { EntityManager } from "../../EntityManager";
 
@@ -137,6 +138,9 @@ export class IdentityMapManager {
       pkColumns: string[],
     ): Record<string, any> | null;
   };
+
+  /** The classes in identity keys, by name (see {@link classLabel}). */
+  private readonly classesByName = new Map<string, ClazzType<any>[]>();
 
   constructor(ctx: PluginContext) {
     this.ctx = ctx;
@@ -994,7 +998,7 @@ export class IdentityMapManager {
     instance: EntityInstance,
     pkColumns: string[],
   ): string {
-    const pkParts = pkColumns.map((pk) => {
+    for (const pk of pkColumns) {
       const value = instance[pk];
       if (value === undefined || value === null) {
         // Code PRIMARY_KEY_NOT_FOUND — callers that swallow "no usable PK"
@@ -1007,11 +1011,73 @@ export class IdentityMapManager {
           `Use save() to queue new entities for insertion instead.`,
         );
       }
-      return `${pk}=${value}`;
-    }).join(",");
-    const keyClass = this.resolveIdentityKeyClass(entityClass, instance);
-    const prefix = this.resolveTenantPrefixFromInstance(entityClass, instance);
-    return `${prefix}${keyClass.name}:${pkParts}`;
+    }
+    return this.resolveTenantPrefixFromInstance(entityClass, instance) + this.rowKey(entityClass, instance, pkColumns);
+  }
+
+  /**
+   * An identity key without the tenant: the class whose keys tell the row
+   * from others, and its key. Equal for one row in whatever form the key is
+   * held, and different for two rows. Undefined for an incomplete key.
+   */
+  rowKeyOf(entityClass: ClazzType<any>, row: EntityInstance): string | undefined {
+    const { pkColumns } = this.getColumnInfo(entityClass);
+    if (pkColumns.length === 0 || pkColumns.some((pk) => row[pk] === undefined || row[pk] === null)) return undefined;
+    return this.rowKey(entityClass, row, pkColumns);
+  }
+
+  private rowKey(entityClass: ClazzType<any>, row: EntityInstance, pkColumns: readonly string[]): string {
+    const parts = pkColumns.map((pk) => {
+      const text = this.keyText(entityClass, pk, row[pk]);
+      // Several parts: a separator inside one must not read as the next.
+      return `${pk}=${pkColumns.length > 1 ? text.replace(/[\\,=]/g, "\\$&") : text}`;
+    });
+    return `${this.classLabel(this.keySpaceOf(entityClass, row))}:${parts.join(",")}`;
+  }
+
+  /**
+   * A key value as text. `String()` drops the milliseconds of a Date, and
+   * gives any two objects, and two binary keys that are no valid text, the
+   * same.
+   */
+  private keyText(entityClass: ClazzType<any>, property: string, value: unknown): string {
+    if (typeof value !== "object" || value === null) return String(value);
+    const column = columnsOf(entityClass).find((col) => (col.propertyKey ?? col.name) === property);
+    const stored = column ? storedKeyValue(column, value) : value;
+    if (typeof stored !== "object" || stored === null) return String(stored);
+    if (stored instanceof Date) return Number.isNaN(stored.getTime()) ? String(stored) : stored.toISOString();
+    return bytesOf(stored)?.toString("hex") ?? JSON.stringify(stored);
+  }
+
+  /** The name of a class in identity keys. Another class of that name, from another module, gets a number. */
+  classLabel(cls: ClazzType<any>): string {
+    let named = this.classesByName.get(cls.name);
+    if (!named) this.classesByName.set(cls.name, (named = []));
+    const at = named.includes(cls) ? named.indexOf(cls) : named.push(cls) - 1;
+    return at === 0 ? cls.name : `${cls.name}#${at + 1}`;
+  }
+
+  /** An object with the key `pk` names, given as the value of the only key column or by property. */
+  keyProbe(entityClass: ClazzType<any>, pk: any): EntityInstance {
+    const { pkColumns } = this.getColumnInfo(entityClass);
+    const probe = new (entityClass as any)();
+    const byProperty = typeof pk === "object" && pk !== null && (pkColumns.length > 1 || pkColumns[0] in pk);
+    if (!byProperty) {
+      if (pkColumns.length === 1) probe[pkColumns[0]] = pk;
+      return probe;
+    }
+    return Object.assign(probe, pk);
+  }
+
+  /** Whether a loaded row lacks columns, as a relation read with a `select` of its own does. */
+  isPartial(entityClass: ClazzType<any>, row: EntityInstance): boolean {
+    return columnsOf(rowClassOf(entityClass, row)).some((col) => row[col.propertyKey ?? col.name] === undefined);
+  }
+
+  /** Whether the row of `instance` was soft-deleted when it was read. */
+  isSoftDeleted(instance: EntityInstance): boolean {
+    const property = this.resolveTokenPropertyKey(instance.constructor as ClazzType<any>, DELETED_AT_TOKEN);
+    return property !== null && (instance[property] ?? null) !== null;
   }
 
   /**
@@ -1369,22 +1435,40 @@ export class IdentityMapManager {
   }
 
   /**
-   * Check if an entity instance matches a simple WHERE clause (equality check).
+   * Whether the row of a tracked entity matches a simple WHERE clause. The
+   * row is compared as last read or written: the instance may hold a change
+   * that no flush wrote. Undefined when only the database can tell, such as
+   * for text that differs in case, which a MySQL collation takes for equal.
    *
    * Only meaningful for a plain equality map — guard with
    * {@link isPureEqualityWhere} before calling for a WHERE that may contain
    * operator objects or AND/OR/NOT combinators.
-   *
-   * With `entityClass`, a foreign key matches in any form it is held in: the
-   * row may have the `"7"` its driver gave where the clause has 7.
    */
-  matchesWhere(instance: EntityInstance, where: ColumnValueMap, entityClass?: ClazzType<any>): boolean {
-    for (const [col, val] of Object.entries(where)) {
-      if (instance[col] === val) continue;
-      const isKey = !!entityClass && this.foreignKeyFields(entityClass).some((field) => field.property === col);
-      if (!isKey || !holdsSameKey(instance[col], val)) return false;
+  matchesWhere(entry: TrackedEntry, where: ColumnValueMap): boolean | undefined {
+    let known = true;
+    for (const [property, value] of Object.entries(where)) {
+      const held = property in entry.snapshot ? entry.snapshot[property] : entry.instance[property];
+      const same = this.sameInDatabase(held, value);
+      if (same === false) return false;
+      if (same === undefined) known = false;
     }
-    return true;
+    return known ? true : undefined;
+  }
+
+  /** Whether the database takes a value a row holds for the operand of an equality. */
+  private sameInDatabase(held: unknown, operand: unknown): boolean | undefined {
+    // Also a column a reference has not loaded: its row is read before it is used.
+    if (held === undefined || held === null || operand === null) return (held ?? null) === operand && held !== undefined;
+    if (sameKeyValue(held, operand)) return true;
+    if (typeof held === "object") return undefined;
+    if (typeof held === "string" && typeof operand === "string") {
+      if (this.ctx.isPostgres()) return false;
+      const collated = held.trimEnd().localeCompare(operand.trimEnd(), undefined, { sensitivity: "base" }) === 0;
+      return collated ? undefined : false;
+    }
+    // A decimal or bigint a driver gives as text, or a boolean it gives as a number.
+    if (Number(held) === Number(operand)) return true;
+    return typeof held === typeof operand ? false : undefined;
   }
 
   /**
@@ -1498,15 +1582,11 @@ export class IdentityMapManager {
     const tenantPrefix = this.resolveTenantPrefixFromContext(entityClass);
     if (tenantPrefix === null) return null;
 
-    const pkParts = pkColumns
-      .map((pk) => `${pk}=${whereObj[pk]}`)
-      .join(",");
-    // Key by the same class buildIdentityKey uses (STI/TPT root), so a
+    // Keyed by the same class buildIdentityKey uses (STI/TPT root), so a
     // root-class cache probe hits an entry tracked from a subclass instance.
     // The caller must still `instanceof`-guard the hit — a root-keyed entry
     // may be a different subtype than the one being queried.
-    const keyClass = this.resolveIdentityKeyClass(entityClass);
-    return `${tenantPrefix}${keyClass.name}:${pkParts}`;
+    return tenantPrefix + this.rowKey(entityClass, whereObj, pkColumns);
   }
 
   private isLiteralScalar(value: unknown): boolean {

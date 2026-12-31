@@ -534,12 +534,13 @@ export class FlushExecutor {
    * After a bulk UPDATE, reconcile the in-memory identity map with the DB.
    *
    * For a plain equality WHERE + plain scalar SET, matchesWhere() reproduces
-   * the DB's row selection exactly, so matching instances are synced in place
-   * (apply SET values + re-snapshot). For an operator/combinator WHERE (or a
-   * raw-`Sql` SET value) the row selection is resolved by the database and
-   * cannot be reproduced faithfully in memory — so every tracked instance of
-   * this entity is conservatively detached, forcing the next read to reload
-   * fresh instead of serving a stale identity-map hit.
+   * the DB's row selection, so matching instances are synced in place (apply
+   * SET values + re-snapshot), and one it cannot tell about is detached. For
+   * an operator/combinator WHERE (or a raw-`Sql` SET value) the row selection
+   * is resolved by the database and cannot be reproduced faithfully in memory
+   * — so every tracked instance of this entity is conservatively detached,
+   * forcing the next read to reload fresh instead of serving a stale
+   * identity-map hit.
    *
    * The UPDATE also bumps `@Version` and stamps `@UpdateTimestamp` on every
    * row it matches, values the SET does not name. Those are read back for
@@ -559,10 +560,14 @@ export class FlushExecutor {
       return;
     }
     const synced = new Map<TrackedEntry, string[]>();
-    for (const tracked of trackedEntries.values()) {
+    for (const tracked of [...trackedEntries.values()]) {
       if (!this.idMap.coveredBy(entry.entity, tracked)) continue;
-      const where = this.idMap.asHeldBy(entry.entity, tracked.entity, entry.where);
-      if (!this.idMap.matchesWhere(tracked.instance, where, tracked.entity)) continue;
+      const matches = this.idMap.matchesWhere(
+        tracked,
+        this.idMap.asHeldBy(entry.entity, tracked.entity, entry.where),
+      );
+      if (matches === undefined) this.idMap.detachTracked(tracked.instance, trackedEntries);
+      if (!matches) continue;
       const set = this.idMap.asHeldBy(entry.entity, tracked.entity, entry.set);
       Object.assign(tracked.instance, set);
       synced.set(tracked, Object.keys(set));
@@ -621,8 +626,9 @@ export class FlushExecutor {
   /**
    * Evict the Identity-Map entries a DELETE of `entity` WHERE `where` removed.
    *
-   * A plain equality WHERE evicts exactly the matching tracked instances; an
-   * operator/combinator WHERE conservatively detaches every tracked instance of
+   * A plain equality WHERE evicts the matching tracked instances, and those
+   * only the database can tell about; an operator/combinator WHERE
+   * conservatively detaches every tracked instance of
    * this entity (the DB decided which rows were deleted, and keeping a stale
    * identity-map entry risks a later phantom cache hit of a deleted row).
    *
@@ -647,8 +653,7 @@ export class FlushExecutor {
     for (const tracked of trackedEntries.values()) {
       if (!this.idMap.coveredBy(entity, tracked, ownRow)) continue;
       const held = this.idMap.asHeldBy(entity, tracked.entity, where);
-      if (!this.idMap.matchesWhere(tracked.instance, held, tracked.entity)) continue;
-      toEvict.push(tracked.instance);
+      if (this.idMap.matchesWhere(tracked, held) !== false) toEvict.push(tracked.instance);
     }
     for (const instance of toEvict) {
       this.idMap.detachTracked(instance, trackedEntries);

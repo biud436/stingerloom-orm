@@ -348,6 +348,8 @@ If the entity was `persist()`-ed but not yet flushed, `remove()` simply cancels 
 
 It works the other way too: `persist()` on a removed entity before the flush cancels the pending DELETE. The entity is `MANAGED` again, and the changes made to it since it was loaded are written at the next flush.
 
+To replace a row whose key you choose, `remove()` the old instance and `persist()` a new one with the same key. The flush deletes the old row, with the children it cascades to, and then inserts the new one.
+
 A row deleted with `remove()` stays deleted even if a collection or relation of another entity still holds its instance: cascades skip that instance. To store the row again, `persist()` the instance. If the database generates its key, clear the key first; otherwise the buffer takes the row for an existing one and does not insert it. The rows in the instance's own `@ManyToMany` collections are linked again; a link that only another entity's collection still shows does not come back.
 
 ### delete — Criteria-based DELETE
@@ -396,6 +398,7 @@ COMMIT;
 The flush executes operations in a carefully ordered sequence:
 
 1. **UPDATEs** — dirty tracked entities (parents before children)
+   - Then, only when a new row takes the primary key of a removed one: the DELETE of the removed row and of the queued rows that reference it
 2. **INSERTs** — persisted instances, then queued saves (parents before children)
 3. **Collection diffs** — O2M orphan removal, M2M pivot table sync
 4. **Cascade DELETEs** — recursively collected children

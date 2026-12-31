@@ -83,14 +83,14 @@ export interface CascadeFlushHooks {
 
 /**
  * Children added to some tracked parent's O2M collection during a flush,
- * indexed by instance identity and by PK (per class whose rows share a key
- * space, see {@link IdentityMapManager.keySpaceOf}). Used to spare
+ * by instance and by row (see {@link IdentityMapManager.rowKeyOf}), for one
+ * that was read again as another instance. Used to spare
  * reparented children from orphan removal — a child moved from parent A to
  * parent B appears in A.removed AND B.added, and must not be deleted.
  */
 export interface ReparentedChildren {
   instances: Set<EntityInstance>;
-  pks: Map<string, Set<any>>;
+  keys: Set<string | undefined>;
 }
 
 /**
@@ -986,14 +986,7 @@ export class CascadeProcessor {
         if (Object.keys(criteria).length === 0) continue;
 
         // Same row moved as a fresh instance (reloaded) — match by PK too.
-        const reparentedPks = reparented?.pks.get(this.idMap.keySpaceOf(snapshot.relatedEntity, child).name);
-        if (
-          reparentedPks &&
-          childInfo.pkColumns.length === 1 &&
-          reparentedPks.has(criteria[childInfo.pkColumns[0]])
-        ) {
-          continue;
-        }
+        if (reparented?.keys.has(this.idMap.rowKeyOf(snapshot.relatedEntity, child))) continue;
 
         const ChildEntity = rowClassOf(snapshot.relatedEntity, child);
         await onOwnTable(ChildEntity, () => txEm.delete(ChildEntity, criteria));
@@ -1271,7 +1264,7 @@ export class CascadeProcessor {
     visited: Set<string>,
     ownRow = false,
   ): Promise<void> {
-    const key = `${entityClass.name}:${renderCriteria(criteria)}`;
+    const key = `${this.idMap.classLabel(entityClass)}:${renderCriteria(criteria)}`;
     if (visited.has(key)) return;
     visited.add(key);
 
