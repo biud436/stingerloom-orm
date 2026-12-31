@@ -140,7 +140,11 @@ UPDATE "user" SET "email" = $1 WHERE "id" = $2
 -- name is NOT included — it was already "Bob" in the refreshed snapshot
 ```
 
-비교에는 깊은 동등성(deep equality)을 사용합니다. `Date`는 timestamp로 비교하고 중첩 객체는 값으로 비교합니다. `null`과 `undefined`는 구분합니다.
+나머지 컬럼은 데이터베이스의 값을 그대로 유지합니다. 엔티티를 조회한 뒤에 다른 연결이 그 컬럼을 변경했더라도 마찬가지입니다. 이런 변경이 있을 때 에러를 받으려면 [`@Version`](./entities.md#낙관적-잠금-version)을 사용합니다.
+
+비교는 값을 기준으로 합니다. `Date`는 타임스탬프로 비교합니다. 중첩 객체, 배열, `Map`, `Set`, `URL`, 바이너리 데이터는 안에 든 값으로 비교합니다. `null`과 `undefined`는 서로 다른 값입니다.
+
+버퍼는 객체의 `#private` 필드를 읽지 못합니다. JavaScript가 이 필드를 클래스 밖에 공개하지 않기 때문입니다. 그래서 객체 안에서 `#private` 필드만 변경하면 버퍼가 감지하지 못합니다. 이 값을 변경할 때는 새 객체를 대입합니다.
 
 ### 엔티티 상태: 생명주기
 

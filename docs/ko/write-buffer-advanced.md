@@ -293,17 +293,16 @@ await buf.flush();
 
 **`batchUpdate` 없이** (라운드 트립 3번):
 ```sql
-UPDATE "user" SET "name" = $1, "email" = $2 WHERE "id" = $3 RETURNING *;
-UPDATE "user" SET "name" = $4, "email" = $5 WHERE "id" = $6 RETURNING *;
-UPDATE "user" SET "name" = $7, "email" = $8 WHERE "id" = $9 RETURNING *;
+UPDATE "user" SET "name" = $1 WHERE "id" = $2 RETURNING *;
+UPDATE "user" SET "name" = $3 WHERE "id" = $4 RETURNING *;
+UPDATE "user" SET "name" = $5 WHERE "id" = $6 RETURNING *;
 ```
 
 **`batchUpdate: true`** (라운드 트립 1번):
 ```sql
 UPDATE "user" SET
-  "name"  = CASE "id" WHEN $1 THEN $2 WHEN $3 THEN $4 WHEN $5 THEN $6 ELSE "name" END,
-  "email" = CASE "id" WHEN $7 THEN $8 WHEN $9 THEN $10 WHEN $11 THEN $12 ELSE "email" END
-WHERE "id" IN ($13, $14, $15) RETURNING *
+  "name" = CASE "id" WHEN $1 THEN $2 WHEN $3 THEN $4 WHEN $5 THEN $6 ELSE "name" END
+WHERE "id" IN ($7, $8, $9) RETURNING *
 ```
 
 각 행에는 `save()`와 같은 처리가 적용됩니다. 검증, 생명주기 훅, 구독자, 컬럼 트랜스포머, `@Version`, `@UpdateTimestamp`, 테넌트 조건이 여기에 해당합니다. 버전이 오래된 행이 있으면 flush는 `OptimisticLockError`를 던지고 롤백합니다. 인스턴스가 하나뿐인 그룹, 복합 기본 키를 쓰는 엔티티의 그룹, `JOINED` 자식의 그룹은 한 행씩 저장합니다.
