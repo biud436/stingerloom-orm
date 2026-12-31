@@ -322,25 +322,47 @@ describe("IdentityMapManager", () => {
   // ── matchesWhere ─────────────────────────────────────────────
 
   describe("matchesWhere()", () => {
+    const tracked = (stored: Record<string, unknown>, changed: Record<string, unknown> = {}) => ({
+      entity: User,
+      instance: Object.assign(new User(), stored, changed),
+      snapshot: stored,
+      columnNames: ["id", "name", "email"],
+      pkColumns: ["id"],
+    });
+
     it("should return true when all criteria match", () => {
-      const user = Object.assign(new User(), { id: 1, name: "Alice", email: "a@b.com" });
+      const user = tracked({ id: 1, name: "Alice", email: "a@b.com" });
       expect(mgr.matchesWhere(user, { id: 1, name: "Alice" })).toBe(true);
-    });
-
-    it("should return false when any criterion does not match", () => {
-      const user = Object.assign(new User(), { id: 1, name: "Alice", email: "a@b.com" });
-      expect(mgr.matchesWhere(user, { id: 1, name: "Bob" })).toBe(false);
-    });
-
-    it("should return true for empty where clause", () => {
-      const user = Object.assign(new User(), { id: 1, name: "Alice" });
       expect(mgr.matchesWhere(user, {})).toBe(true);
     });
 
-    it("should use strict equality (===)", () => {
-      const user = Object.assign(new User(), { id: 1, name: "Alice" });
-      // "1" !== 1
-      expect(mgr.matchesWhere(user, { id: "1" as any })).toBe(false);
+    it("should return false when any criterion does not match", () => {
+      const user = tracked({ id: 1, name: "Alice", email: null });
+      expect(mgr.matchesWhere(user, { id: 1, name: "Bob" })).toBe(false);
+      expect(mgr.matchesWhere(user, { id: 1, email: "a@b.com" })).toBe(false);
+      expect(mgr.matchesWhere(user, { id: 1, name: null })).toBe(false);
+      expect(mgr.matchesWhere(user, { id: 1, email: null })).toBe(true);
+    });
+
+    it("should compare the stored values, not a change nothing wrote", () => {
+      const user = tracked({ id: 1, name: "Alice" }, { name: "Bob" });
+      expect(mgr.matchesWhere(user, { name: "Alice" })).toBe(true);
+      expect(mgr.matchesWhere(user, { name: "Bob" })).toBe(false);
+    });
+
+    it("should match one value in the forms a driver and a caller give it", () => {
+      expect(mgr.matchesWhere(tracked({ id: "7" }), { id: 7 })).toBe(true);
+      expect(mgr.matchesWhere(tracked({ id: "7" }), { id: 7n })).toBe(true);
+      expect(mgr.matchesWhere(tracked({ id: 1.5 }), { id: "1.50" })).toBe(true);
+      expect(mgr.matchesWhere(tracked({ id: true }), { id: 1 })).toBe(true);
+      expect(mgr.matchesWhere(tracked({ id: 7 }), { id: 8 })).toBe(false);
+    });
+
+    it("should leave open what only the database can tell", () => {
+      const user = tracked({ id: 1, name: "Alice", email: new Date(0) });
+      expect(mgr.matchesWhere(user, { name: "ALICE" })).toBeUndefined();
+      expect(mgr.matchesWhere(user, { email: "1970-01-01" })).toBeUndefined();
+      expect(mgr.matchesWhere(user, { id: 2, name: "ALICE" })).toBe(false);
     });
   });
 

@@ -49,6 +49,42 @@ function dependsOn(
   return false;
 }
 
+/** The classes whose keys the rows of `cls` hold. */
+function referencedClasses(cls: ClazzType<any>): ClazzType<any>[] {
+  const manyToOne: any[] = Reflect.getMetadata(MANY_TO_ONE_TOKEN, cls) ?? [];
+  const oneToOne: any[] = Reflect.getMetadata(ONE_TO_ONE_TOKEN, cls) ?? [];
+  return [
+    ...manyToOne.map((m) => (typeof m.getMappingEntity === "function" ? m.getMappingEntity() : m.type)),
+    ...oneToOne
+      .filter((m) => m.joinColumn || holdsJoinColumn(cls, m.propertyKey))
+      .map((m) => m.getRelatedEntity?.()),
+  ].filter(Boolean);
+}
+
+/**
+ * The classes whose rows reference a row of `target`, directly or through
+ * other rows: those rows are deleted before the one of `target` is. `target`
+ * is one of them only when it references itself.
+ */
+export function classesReferencing(
+  registered: readonly ClazzType<any>[],
+  target: ClazzType<any>,
+): Set<ClazzType<any>> {
+  // A relation may name the root of a hierarchy for a row of a subclass.
+  const sameHierarchy = (a: ClazzType<any>, b: ClazzType<any>): boolean =>
+    a === b || a.prototype instanceof b || b.prototype instanceof a;
+  const found = new Set<ClazzType<any>>();
+  const open = [target];
+  for (let of = open.pop(); of; of = open.pop()) {
+    for (const cls of registered) {
+      if (found.has(cls) || !referencedClasses(cls).some((to) => sameHierarchy(to, of!))) continue;
+      found.add(cls);
+      open.push(cls);
+    }
+  }
+  return found;
+}
+
 /**
  * Build a dependency graph from @ManyToOne and owning @OneToOne metadata.
  * A child "depends on" its parent (the entity it references via FK).
