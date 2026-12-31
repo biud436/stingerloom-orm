@@ -94,6 +94,7 @@ import {
 } from "./entity-access";
 import { restoreOnRollback } from "./rollback-restore";
 import { takesOwnTable } from "./own-table";
+import { unchangedColumnsOf } from "./unchanged-columns";
 import { refuseDowngradedInsertErrors } from "./ignoredInsertErrors";
 import { withRelationJoinColumns } from "../PropertyColumnMap";
 import { renderDefaultValue } from "../../dialects/columnDefault";
@@ -1627,8 +1628,10 @@ export class WriteExecutor {
     site = "save()",
   ): UpdateSetPlan {
     const { entity, metadata, itemFields, pkColumns } = op;
+    const isUnchanged = unchangedColumnsOf(op.item);
 
     const versionColName = this.resolver.getVersionColumn(entity);
+    const updateTsColName = this.resolver.getUpdateTimestampColumn(entity);
     const pkColumnNames = new Set(
       pkColumns.map((col: ColumnMetadata) => col.name),
     );
@@ -1645,7 +1648,9 @@ export class WriteExecutor {
         // applies: an entity that round-tripped through find() carries it, and
         // writing it back would let a save move the row to another tenant.
         if (tenantColumnName && column.name === tenantColumnName) return false;
-        return itemFields[this.ctx.propKey(column)] !== undefined;
+        const value = itemFields[this.ctx.propKey(column)];
+        if (value === undefined) return false;
+        return column.name === updateTsColName || !isUnchanged?.(column.name, value);
       },
     );
     const assignments = updatableColumns.map((column: ColumnMetadata) => {
@@ -1657,7 +1662,6 @@ export class WriteExecutor {
     const appended: string[] = [];
 
     // Auto-inject @UpdateTimestamp
-    const updateTsColName = this.resolver.getUpdateTimestampColumn(entity);
     if (updateTsColName) {
       const existingIdx = updatableColumns.findIndex(
         (col: ColumnMetadata) => col.name === updateTsColName,
@@ -1691,6 +1695,7 @@ export class WriteExecutor {
           // clearing the relation leaves its tenant alone.
           if (fkValue === null && isCompositeJoin(rel)) continue;
         }
+        if (isUnchanged?.(joinColumn, fkValue)) continue;
 
         // A column another relation's key also holds is set once.
         const assignment = { column: joinColumn, value: fkValue };

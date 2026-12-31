@@ -1232,6 +1232,48 @@ describe("Buffer Plugin", () => {
       expect(cloned).toEqual(arr);
       expect(cloned).not.toBe(arr);
     });
+
+    it("should copy what a Map, a Set, a Buffer and a class instance hold", () => {
+      class Tag {
+        readonly format = () => this.name;
+        constructor(public name: string, readonly at: Date) {}
+      }
+      const value = {
+        map: new Map([["k", { n: 1 }]]),
+        set: new Set(["a"]),
+        bytes: Buffer.from([1, 2]),
+        floats: Float32Array.of(1.5, 2.5),
+        tag: new Tag("x", new Date(0)),
+      };
+      const cloned = cloneValue(value);
+      expect(deepEquals(value, cloned)).toBe(true);
+      expect(cloned.tag).toBeInstanceOf(Tag);
+
+      value.map.get("k")!.n = 2;
+      expect(cloned.map.get("k").n).toBe(1);
+      value.set.add("b");
+      expect([...cloned.set]).toEqual(["a"]);
+      value.bytes[0] = 9;
+      expect(cloned.bytes[0]).toBe(1);
+      value.floats[0] = 9;
+      expect(cloned.floats[0]).toBe(1.5);
+      value.tag.at.setTime(5);
+      expect(cloned.tag.at.getTime()).toBe(0);
+    });
+
+    it("should copy a value that holds itself, and a key named __proto__", () => {
+      const cyclic: any = { name: "a", list: [] };
+      cyclic.list.push(cyclic);
+      const cloned = cloneValue(cyclic);
+      expect(cloned.list[0]).toBe(cloned);
+      expect(deepEquals(cyclic, cloned)).toBe(true);
+      cyclic.name = "b";
+      expect(deepEquals(cyclic, cloned)).toBe(false);
+
+      const parsed = JSON.parse('{"__proto__": {"a": 1}}');
+      expect(Object.keys(cloneValue(parsed))).toEqual(["__proto__"]);
+      expect(deepEquals(parsed, cloneValue(parsed))).toBe(true);
+    });
   });
 
   // ── deepEquals ────────────────────────────────────────────────
@@ -1265,6 +1307,75 @@ describe("Buffer Plugin", () => {
     it("should handle nested structures", () => {
       expect(deepEquals({ a: { b: [1, 2] } }, { a: { b: [1, 2] } })).toBe(true);
       expect(deepEquals({ a: { b: [1, 2] } }, { a: { b: [1, 3] } })).toBe(false);
+    });
+
+    it("should tell apart objects that Object.keys() shows nothing of", () => {
+      class Money {
+        #cents: number;
+        constructor(cents: number) {
+          this.#cents = cents;
+        }
+        get cents() {
+          return this.#cents;
+        }
+      }
+      const money = new Money(1);
+      expect(deepEquals(money, money)).toBe(true);
+      expect(deepEquals(money, new Money(2))).toBe(false);
+      expect(deepEquals(new Map([["a", 1]]), new Map([["a", 1]]))).toBe(true);
+      expect(deepEquals(new Map([["a", 1]]), new Map([["a", 2]]))).toBe(false);
+      expect(deepEquals(new Set([1]), new Set([2]))).toBe(false);
+      expect(deepEquals(new URL("https://a.test/"), new URL("https://a.test/"))).toBe(true);
+      expect(deepEquals(new URL("https://a.test/"), new URL("https://b.test/"))).toBe(false);
+      expect(deepEquals(/a/g, /a/g)).toBe(true);
+      expect(deepEquals(/a/g, /a/)).toBe(false);
+      expect(deepEquals(new Date(0), {})).toBe(false);
+      expect(deepEquals(new Map(), {})).toBe(false);
+      expect(deepEquals([], {})).toBe(false);
+    });
+
+    it("should see a replaced object whose private field alone differs", () => {
+      class Amount {
+        #value: number;
+        constructor(public currency: string, value: number) {
+          this.#value = value;
+        }
+        get value() {
+          return this.#value;
+        }
+      }
+      class Tax extends Amount {}
+      for (const Class of [Amount, Tax]) {
+        const amount = new Class("KRW", 1);
+        const snapshot = cloneValue({ amount });
+        expect(deepEquals({ amount }, snapshot)).toBe(true);
+        expect(deepEquals({ amount: new Class("KRW", 2) }, snapshot)).toBe(false);
+        amount.currency = "USD";
+        expect(deepEquals({ amount }, snapshot)).toBe(false);
+      }
+
+      class Plain {
+        constructor(private readonly value: number) {}
+      }
+      expect(deepEquals(new Plain(1), new Plain(1))).toBe(true);
+      expect(deepEquals(new Plain(1), new Plain(2))).toBe(false);
+    });
+
+    it("should compare bytes whatever holds them", () => {
+      expect(deepEquals(Buffer.from([1, 2]), Uint8Array.of(1, 2))).toBe(true);
+      expect(deepEquals(Buffer.from([1, 2]), Buffer.from([1, 3]))).toBe(false);
+      expect(deepEquals(Buffer.from([1]), [1])).toBe(false);
+    });
+
+    it("should take NaN and an invalid date for the same value again", () => {
+      expect(deepEquals(NaN, NaN)).toBe(true);
+      expect(deepEquals({ n: NaN }, { n: NaN })).toBe(true);
+      expect(deepEquals(new Date(NaN), new Date(NaN))).toBe(true);
+    });
+
+    it("should not take a missing key for one that is undefined", () => {
+      expect(deepEquals({ a: undefined }, { b: undefined })).toBe(false);
+      expect(deepEquals({ a: 1, b: undefined }, { a: 1, c: 2 })).toBe(false);
     });
   });
 
@@ -4847,9 +4958,10 @@ describe("Buffer Plugin", () => {
     it("should update updatedAt but NOT createdAt on UPDATE", async () => {
       const em = createExtendedEm(AuditableItem);
       jest.spyOn(em, "transaction").mockImplementation(async (cb) => cb(em as any));
+      // The row save() gives back leaves the timestamp out.
       jest.spyOn(em, "save").mockImplementation(async (_e: any, data: any) => ({
         ...data,
-        // MySQL: no RETURNING
+        updatedAt: undefined,
       }));
 
       const originalCreatedAt = new Date("2025-01-01T00:00:00Z");

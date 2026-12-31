@@ -14,8 +14,10 @@ import { OrmErrorCode } from "../../../errors/OrmErrorCode";
 import { MetadataContext } from "../../../metadata/MetadataContext";
 import { SchemaQualifiedStrategy, SearchPathStrategy } from "../../TenantQueryStrategy";
 import { InheritanceResolver } from "../../InheritanceResolver";
+import { declaredComputedColumns } from "../../generators/entityColumns";
 import { isTpcPolymorphicRoot } from "../../TpcUnionSource";
 import { rowClassOf } from "../../rowClass";
+import { writeOnlyChanges } from "../../entity-manager/unchanged-columns";
 import { markUnloaded } from "../../LazyLoader";
 import {
   RelationMetadataResolver,
@@ -34,7 +36,7 @@ import { readLoadedRelationValue, type CounterpartRelation } from "./CollectionT
 import { ONE_TO_ONE_TOKEN } from "../../../decorators/OneToOne";
 import { PluginContext } from "../PluginContext";
 import { EntityState } from "./EntityUnitState";
-import { holdsSameKey } from "./BufferStrategy";
+import { deepEquals, holdsSameKey } from "./BufferStrategy";
 import type { TrackedEntry } from "./BufferEntry";
 import type { EntityManager } from "../../EntityManager";
 
@@ -1279,6 +1281,39 @@ export class IdentityMapManager {
       if (instance[col] !== undefined) data[col] = instance[col];
     }
     return data;
+  }
+
+  /**
+   * {@link extractColumnData} for a row that exists and was last seen with the
+   * values of `stored`: `save()` gets the whole entity and writes the columns
+   * that differ from them.
+   */
+  extractChangedData(
+    entityClass: ClazzType<any>,
+    instance: EntityInstance,
+    columnNames: string[],
+    stored: ColumnValueMap,
+  ): ColumnValueMap {
+    const data = this.extractColumnData(instance, columnNames);
+    const properties = new Map(this.getColumnBindings(entityClass).map(({ column, prop }) => [column, prop]));
+    writeOnlyChanges(data, (column, value) => {
+      const property = properties.get(column);
+      return property !== undefined && deepEquals(value, stored[property]);
+    });
+    return data;
+  }
+
+  /** The properties a read fills in and no write does: the `@ComputedColumn`s. */
+  computedProperties(instance: EntityInstance): string[] {
+    return declaredComputedColumns(instance.constructor as ClazzType<any>).map((col) => col.propertyKey);
+  }
+
+  /** Copies the values `save()` read back onto the instance it wrote. */
+  copySaved(instance: EntityInstance, saved: EntityInstance | null | undefined, columnNames: string[]): void {
+    if (!saved) return;
+    for (const property of [...columnNames, ...this.computedProperties(instance)]) {
+      if (saved[property] !== undefined) instance[property] = saved[property];
+    }
   }
 
   /**

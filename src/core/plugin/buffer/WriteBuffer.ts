@@ -1067,7 +1067,7 @@ export class WriteBuffer {
       );
     }
 
-    for (const col of entry.columnNames) {
+    for (const col of [...entry.columnNames, ...this.idMap.computedProperties(instance)]) {
       instance[col] = (fresh as any)[col];
     }
     this.referenceStubs.delete(instance);
@@ -1726,21 +1726,16 @@ export class WriteBuffer {
             this.log("flush: UPDATE (dirty)", { entity: entry.entity.name, pk, changed: Object.keys(diff) });
           }
           await this.flushExec.emitFlushEvent("preUpdate", entry.entity, entry.instance, diff);
-          const saveData = this.idMap.extractColumnData(entry.instance, entry.columnNames);
-          const updated = await txEm.save(entry.entity, saveData);
-          if (updated) {
-            for (const col of entry.columnNames) {
-              const freshValue = (updated as any)[col];
-              if (freshValue !== undefined) {
-                entry.instance[col] = freshValue;
-              }
-            }
-          }
+          const updated = await txEm.save(
+            entry.entity,
+            this.idMap.extractChangedData(entry.entity, entry.instance, entry.columnNames, entry.snapshot),
+          );
+          this.idMap.copySaved(entry.instance, updated, entry.columnNames);
           // @Version: ensure version is incremented on the instance
           // (MySQL without RETURNING may not return the new value)
           this.flushExec.ensureVersionIncrement(entry.entity, entry.instance, entry.snapshot);
           // @UpdateTimestamp: ensure timestamp is set on the instance
-          this.flushExec.ensureTimestamps(entry.entity, entry.instance, false);
+          this.flushExec.ensureTimestamps(entry.entity, entry.instance, false, updated);
           // The row holds these values now: a relation that reaches it
           // again in this flush must not write them a second time.
           this.idMap.rebaselineSnapshot(entry);
@@ -1782,14 +1777,9 @@ export class WriteBuffer {
         this.flushExec.syncForeignKeys(entry.entity, entry.instance);
         const saveData = this.idMap.extractColumnData(entry.instance, entry.columnNames);
         const saved = await txEm.save(entry.entity, saveData);
-        if (saved) {
-          for (const col of entry.columnNames) {
-            const v = (saved as any)[col];
-            if (v !== undefined) entry.instance[col] = v;
-          }
-        }
+        this.idMap.copySaved(entry.instance, saved, entry.columnNames);
         // @CreateTimestamp / @UpdateTimestamp: ensure timestamps on the instance
-        this.flushExec.ensureTimestamps(entry.entity, entry.instance, true);
+        this.flushExec.ensureTimestamps(entry.entity, entry.instance, true, saved);
         this.idMap.noteWritten(entry.instance);
         result.inserts++;
         visited.add(entry.instance);
@@ -2062,7 +2052,7 @@ export class WriteBuffer {
       const { columnNames } = this.idMap.getColumnInfo(ctor);
       if (columnNames.length === 0) return;
       const columns: Record<string, any> = {};
-      for (const col of columnNames) columns[col] = instance[col];
+      for (const col of [...columnNames, ...this.idMap.computedProperties(instance)]) columns[col] = instance[col];
       // A cascade writes the parent's key onto the child's relation and key
       // properties, replacing a lazy accessor with a plain value. Their
       // descriptors are kept, so a failed flush can put the accessor back;
@@ -2420,6 +2410,7 @@ export class WriteBuffer {
         entry !== undefined && !deepEquals(stub[col], entry.snapshot[col]);
       if (!userWrote) stub[col] = loaded[col];
     }
+    for (const property of this.idMap.computedProperties(stub)) stub[property] = loaded[property];
     this.referenceStubs.delete(stub);
     if (entry) {
       entry.snapshot = this.strategy.snapshot(loaded, entry.columnNames);

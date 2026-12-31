@@ -286,17 +286,16 @@ await buf.flush();
 
 **Without `batchUpdate`** (3 round-trips):
 ```sql
-UPDATE "user" SET "name" = $1, "email" = $2 WHERE "id" = $3 RETURNING *;
-UPDATE "user" SET "name" = $4, "email" = $5 WHERE "id" = $6 RETURNING *;
-UPDATE "user" SET "name" = $7, "email" = $8 WHERE "id" = $9 RETURNING *;
+UPDATE "user" SET "name" = $1 WHERE "id" = $2 RETURNING *;
+UPDATE "user" SET "name" = $3 WHERE "id" = $4 RETURNING *;
+UPDATE "user" SET "name" = $5 WHERE "id" = $6 RETURNING *;
 ```
 
 **With `batchUpdate: true`** (1 round-trip):
 ```sql
 UPDATE "user" SET
-  "name"  = CASE "id" WHEN $1 THEN $2 WHEN $3 THEN $4 WHEN $5 THEN $6 ELSE "name" END,
-  "email" = CASE "id" WHEN $7 THEN $8 WHEN $9 THEN $10 WHEN $11 THEN $12 ELSE "email" END
-WHERE "id" IN ($13, $14, $15) RETURNING *
+  "name" = CASE "id" WHEN $1 THEN $2 WHEN $3 THEN $4 WHEN $5 THEN $6 ELSE "name" END
+WHERE "id" IN ($7, $8, $9) RETURNING *
 ```
 
 Each row gets what `save()` gives it: validation, lifecycle hooks, subscribers, column transformers, `@Version` and `@UpdateTimestamp`, and the tenant predicate. A stale version fails the flush with `OptimisticLockError` and rolls it back. A group of one instance, a composite key or a `JOINED` child is written one row at a time.

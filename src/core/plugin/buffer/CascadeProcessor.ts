@@ -64,6 +64,7 @@ export interface CascadeFlushHooks {
     entityClass: ClazzType<any>,
     instance: EntityInstance,
     isInsert: boolean,
+    saved?: EntityInstance | null,
   ): void;
   syncForeignKeys(
     entityClass: ClazzType<any>,
@@ -603,17 +604,12 @@ export class CascadeProcessor {
       if (!diff && !fk?.changed) return "skipped";
       const eventDiff = diff ?? fk!.diff;
       await this.flushHooks?.emitFlushEvent("preUpdate", ChildEntity, child, eventDiff);
-      const data = this.idMap.extractColumnData(child, entry.columnNames);
+      const data = this.idMap.extractChangedData(ChildEntity, child, entry.columnNames, entry.snapshot);
       if (fk) fk.assign(data);
       const saved = await txEm.save(ChildEntity, data);
-      if (saved) {
-        for (const col of entry.columnNames) {
-          const v = (saved as any)[col];
-          if (v !== undefined) child[col] = v;
-        }
-      }
+      this.idMap.copySaved(child, saved, entry.columnNames);
       this.flushHooks?.ensureVersionIncrement(ChildEntity, child, entry.snapshot);
-      this.flushHooks?.ensureTimestamps(ChildEntity, child, false);
+      this.flushHooks?.ensureTimestamps(ChildEntity, child, false, saved);
       this.idMap.rebaselineSnapshot(entry);
       result.updates++;
       await this.flushHooks?.emitFlushEvent("postUpdate", ChildEntity, child, eventDiff);
@@ -638,13 +634,7 @@ export class CascadeProcessor {
       hadFullPk &&
       (this.idMap.hasDatabaseGeneratedPk(ChildEntity) ||
         (await this.idMap.rowExistsForChosenKey(txEm, ChildEntity, child, childInfo.pkColumns)));
-    const saved = await txEm.save(ChildEntity, data);
-    if (saved) {
-      for (const col of childInfo.columnNames) {
-        const v = (saved as any)[col];
-        if (v !== undefined) child[col] = v;
-      }
-    }
+    this.idMap.copySaved(child, await txEm.save(ChildEntity, data), childInfo.columnNames);
     if (wasUpdate) result.updates++;
     else {
       result.inserts++;

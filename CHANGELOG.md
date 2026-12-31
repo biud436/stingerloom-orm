@@ -41,6 +41,9 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
 
 ### Fixed
 
+- **The UPDATE of a write buffer sets only the columns that changed.** It set every column of the entity, so a change that another connection, `em.update()` or a nested buffer had made to the other columns since the entity was read was overwritten with the old values. What a `@BeforeUpdate` hook changes is still written.
+- **A write buffer sees every change of a column value.** A changed or replaced `Map`, `Set` or `URL`, a replaced object with `#private` fields, a mutable date object that holds functions, and a JSON value whose key was replaced by an `undefined` one counted as unchanged and were not saved. A `NaN` counted as changed in every flush.
+- **A write buffer updates `@ComputedColumn` and `@UpdateTimestamp` values from the row it wrote.** The computed value stayed as it was before the flush, and the timestamp could be a millisecond later than the one stored. `refresh()` left the computed value as well.
 - **A write buffer keeps the work that arrives while it flushes.** An entity that a flush listener passed to `persist()`, or that was persisted while `flush()` ran, was dropped without an error. So was a change a listener made to a row that was already written. The next flush now writes them.
   - When two flushes of one buffer ran at the same time, each of them inserted the same rows. Flushes now run one after another, and reads at the same time under `FlushMode.AUTO` share one flush.
   - Under `FlushMode.AUTO`, a read in a flush listener started another flush without end, until the process ran out of memory. It now reads what the flush has written so far. `flush()` in a listener, hook or subscriber of the same buffer does nothing and logs a warning.

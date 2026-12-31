@@ -141,7 +141,11 @@ UPDATE "user" SET "email" = $1 WHERE "id" = $2
 -- name is NOT included — it was already "Bob" in the refreshed snapshot
 ```
 
-The diff uses deep equality: `Date` objects are compared by timestamp, nested objects by value, and `null` vs `undefined` are distinguished.
+The other columns keep what the database holds, even when another connection changed them after you loaded the entity. Use [`@Version`](./entities.md#optimistic-locking-version) to be told about such a change instead.
+
+The diff compares by value: a `Date` by its timestamp, and nested objects, arrays, `Map`, `Set`, `URL` and binary data by what they hold. `null` and `undefined` are different values.
+
+JavaScript does not show the `#private` fields of an object to the buffer. Assign a new object to change one: a change made inside the object is not detected.
 
 ### Entity States — The Lifecycle
 

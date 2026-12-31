@@ -146,13 +146,10 @@ export class FlushExecutor {
     }
     for (const [instance, entity] of rows) {
       const { columnNames } = this.idMap.getColumnInfo(entity);
-      const saved = await txEm.save(entity, this.idMap.extractColumnData(instance, columnNames));
-      if (saved) {
-        for (const col of columnNames) {
-          const v = (saved as EntityInstance)[col];
-          if (v !== undefined) instance[col] = v;
-        }
-      }
+      // The row went out earlier in this flush, or is tracked: only its key is new.
+      const stored = this.idMap.getTrackedEntry(instance)?.snapshot ?? this.idMap.writtenValues(instance) ?? {};
+      const data = this.idMap.extractChangedData(entity, instance, columnNames, stored);
+      this.idMap.copySaved(instance, await txEm.save(entity, data), columnNames);
       this.idMap.noteWritten(instance);
     }
   }
@@ -200,15 +197,16 @@ export class FlushExecutor {
 
   /**
    * Ensure @CreateTimestamp is set on INSERT and @UpdateTimestamp is set on
-   * INSERT/UPDATE. `EntityManager.save()` handles the SQL, but the returned
-   * object may not contain the timestamp (MySQL without RETURNING) — this
-   * keeps the INSTANCE consistent regardless of driver. Shared by the
+   * INSERT/UPDATE. `EntityManager.save()` handles the SQL, and the row it
+   * returns (`saved`) holds the timestamps the table got. Only when it does
+   * not are they set here, so the instance has one either way. Shared by the
    * per-row flush path (via WriteBuffer) and the batched fallback paths.
    */
   ensureTimestamps(
     entityClass: ClazzType<any>,
     instance: EntityInstance,
     isInsert: boolean,
+    saved?: EntityInstance | null,
   ): void {
     const now = new Date();
     if (isInsert) {
@@ -218,10 +216,8 @@ export class FlushExecutor {
       }
     }
     const updateCol = this.idMap.getUpdateTimestampColumn(entityClass);
-    if (updateCol) {
-      // Always update — EntityManager.save() sets this on both INSERT and UPDATE
-      instance[updateCol] = now;
-    }
+    // EntityManager.save() sets this on both INSERT and UPDATE.
+    if (updateCol && (saved?.[updateCol] ?? null) === null) instance[updateCol] = now;
   }
 
   /**
@@ -303,13 +299,7 @@ export class FlushExecutor {
           await this.cascade.saveReferencedRows(txEm, entry.entity, entry.instance, visited, result);
           this.syncForeignKeys(entry.entity, entry.instance);
           const saveData = this.idMap.extractColumnData(entry.instance, entry.columnNames);
-          const saved = await txEm.save(entry.entity, saveData);
-          if (saved) {
-            for (const col of entry.columnNames) {
-              const v = (saved as any)[col];
-              if (v !== undefined) entry.instance[col] = v;
-            }
-          }
+          this.idMap.copySaved(entry.instance, await txEm.save(entry.entity, saveData), entry.columnNames);
           this.idMap.noteWritten(entry.instance);
           result.inserts++;
           visited.add(entry.instance);
@@ -338,12 +328,8 @@ export class FlushExecutor {
       );
       const saved = await txEm.saveMany(entityClass, items);
       for (let i = 0; i < entries.length; i++) {
-        const row = saved[i] as EntityInstance | undefined;
-        if (!row) continue;
-        for (const col of entries[i].columnNames) {
-          const v = row[col];
-          if (v !== undefined) entries[i].instance[col] = v;
-        }
+        if (!saved[i]) continue;
+        this.idMap.copySaved(entries[i].instance, saved[i], entries[i].columnNames);
         this.idMap.noteWritten(entries[i].instance);
       }
 
@@ -399,13 +385,8 @@ export class FlushExecutor {
     await this.emitFlushEvent("preUpdate", entry.entity, entry.instance, changed());
     const saveData = this.idMap.extractColumnData(entry.instance, entry.columnNames);
     const saved = await txEm.save(entry.entity, saveData);
-    if (saved) {
-      for (const col of entry.columnNames) {
-        const v = (saved as EntityInstance)[col];
-        if (v !== undefined) entry.instance[col] = v;
-      }
-    }
-    this.ensureTimestamps(entry.entity, entry.instance, false);
+    this.idMap.copySaved(entry.instance, saved, entry.columnNames);
+    this.ensureTimestamps(entry.entity, entry.instance, false, saved);
     this.idMap.noteWritten(entry.instance);
     result.updates++;
     visited.add(entry.instance);
@@ -490,22 +471,16 @@ export class FlushExecutor {
         await this.emitFlushEvent("preUpdate", entry.entity, entry.instance, diff);
       }
       const saveData = items.map(({ entry }) =>
-        this.idMap.extractColumnData(entry.instance, entry.columnNames),
+        this.idMap.extractChangedData(entityClass, entry.instance, entry.columnNames, entry.snapshot),
       );
       const saved = await txEm.saveMany(entityClass, saveData);
       items.forEach(({ entry }, i) => {
-        const updated = saved[i];
-        if (updated) {
-          for (const col of entry.columnNames) {
-            const freshValue = (updated as any)[col];
-            if (freshValue !== undefined) entry.instance[col] = freshValue;
-          }
-        }
+        this.idMap.copySaved(entry.instance, saved[i], entry.columnNames);
         // Keep the instance's @Version / @UpdateTimestamp consistent with
         // the row just written (MySQL without RETURNING does not report
         // them back), as the per-row flush path does.
         this.ensureVersionIncrement(entry.entity, entry.instance, entry.snapshot);
-        this.ensureTimestamps(entry.entity, entry.instance, false);
+        this.ensureTimestamps(entry.entity, entry.instance, false, saved[i]);
         // As on the per-row path: a relation that reaches the row again in
         // this flush must not write it a second time.
         this.idMap.rebaselineSnapshot(entry);
