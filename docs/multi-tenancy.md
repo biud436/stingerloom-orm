@@ -603,7 +603,7 @@ With `tenantStrategy: "tenant_column"` the ORM applies four behaviors to every e
 | any write that sets the tenant column itself | `TENANT_MISMATCH` — a tenant cannot hand one of its own rows to another tenant either. `save()` / `updateMany()` accept the *current* tenant and drop it from the `SET` list; `createUpdateBuilder().set()` and `createInsertBuilder().doUpdate()` reject the column outright, because their values are already rendered by the time the statement runs. The guard applies while a tenant context is active — `MetadataContext.runUnscoped()` and `MetadataContext.run("public", ...)` are the way to move a row deliberately |
 | a write whose relation names tenant B's row, when its foreign key holds the tenant column | `TENANT_MISMATCH`, both for a key that is the tenant column alone, as in a `tenant` relation, and for one that includes it, such as `(tenant_id, user_id)`. For the latter the error can be `INVALID_QUERY` instead, when the tenant column is also part of the row's primary key. A relation set to `null` clears the other columns of its key and keeps the tenant |
 | `clear()` | deletes tenant A's rows only — tenant B's rows stay |
-| `attachRelation()` / `detachRelation()` on a `@ManyToMany` pivot | `attachRelation()` throws `EntityNotFoundError`; `detachRelation()` returns `affected: 0`. The join table has no tenant column, so both look up the two ids in their own tables with the tenant predicate before writing. A link is written only when both rows belong to tenant A, or when one side is a `@NonTenantEntity()`. A write buffer `flush()` that syncs a changed `@ManyToMany` collection goes through the same lookups |
+| `attachRelation()` / `detachRelation()` on a `@ManyToMany` pivot | `attachRelation()` throws `EntityNotFoundError`; `detachRelation()` returns `affected: 0`. The join table has no tenant column, so both look up the two ids in their own tables with the tenant predicate before writing. A link is written only when both rows belong to tenant A, or when one side is a `@NonTenantEntity()`. A write buffer `flush()` that syncs a changed `@ManyToMany` collection goes through the same lookups, under the tenant the entity was loaded in |
 | `em.query()` raw SQL | **not scoped** — warns once per call site |
 
 `upsert()` / `batchUpsert()` / `createInsertBuilder().doUpdate()` are INSERTs first: they always reject without a tenant context, under every `tenantOnMissingContext` policy and under `runUnscoped()` / `run("public", ...)` too, because there is no tenant value to write into the new row.
@@ -791,6 +791,8 @@ The ORM does not read your SQL, so a statement that filters by `tenant_id` itsel
 ### First-level cache isolation
 
 Stingerloom's Identity Map (WriteBuffer) prefixes its cache keys with the current tenant under this strategy, so `em.findByPK(Post, 1)` in tenant "acme" never serves a cached row from tenant "globex". Inside `runUnscoped()` the identity cache is skipped entirely, because a bare PK is ambiguous when you're reading across tenants.
+
+A flush also writes each row in its own tenant, here and under `search_path` and `schema_qualified`. See [One buffer under several tenants](./write-buffer.md#one-buffer-under-several-tenants).
 
 ### Why Stingerloom does not support RLS
 

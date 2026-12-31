@@ -39,7 +39,9 @@ import { InvalidQueryError } from "../../../errors/InvalidQueryError";
 import { OrmError } from "../../../errors/OrmError";
 import { OrmErrorCode } from "../../../errors/OrmErrorCode";
 import { LazyRelationInjector } from "./LazyRelationInjector";
+import { byTenant, inTenantOf, type InTenant, type TenantContext } from "./TenantContext";
 import { ambientSessionFor } from "../../../decorators/Transactional";
+import { MetadataContext } from "../../../metadata/MetadataContext";
 import { renderCriteria } from "../../entity-manager/CompositeKey";
 import { rowClassOf } from "../../rowClass";
 import { onOwnTable } from "../../entity-manager/own-table";
@@ -73,7 +75,6 @@ interface PreFlushColumnState {
 interface PreFlushTracked {
   instance: any;
   entry: TrackedEntry;
-  key: string;
   state: string | undefined;
   snapshot: TrackedEntry["snapshot"];
   collectionSnapshots: TrackedEntry["collectionSnapshots"];
@@ -82,14 +83,17 @@ interface PreFlushTracked {
   stub: boolean;
 }
 
+/** Queued work, with the tenant context it was queued in. */
+type Queued<T> = T & InTenant;
+
 /** The work one flush writes, and the state it found. */
 interface FlushRun {
   result: BufferFlushResult;
-  inserts: InsertEntry[];
-  deletes: QueuedDelete[];
-  persists: PersistEntry[];
-  bulkUpdates: BulkUpdateEntry[];
-  bulkDeletes: BulkDeleteEntry[];
+  inserts: Queued<InsertEntry>[];
+  deletes: Queued<QueuedDelete>[];
+  persists: Queued<PersistEntry>[];
+  bulkUpdates: Queued<BulkUpdateEntry>[];
+  bulkDeletes: Queued<BulkDeleteEntry>[];
   columns: Map<any, PreFlushColumnState>;
   tracking: PreFlushTracked[];
   /** The instances `remove()` had taken out. */
@@ -148,11 +152,11 @@ export class WriteBuffer {
   // instance again against the values it was loaded with, so the edits made
   // before or after remove() are still written.
   private removedEntries = new WeakMap<object, TrackedEntry>();
-  private readonly insertQueue: InsertEntry[] = [];
-  private readonly deleteQueue: QueuedDelete[] = [];
-  private readonly persistQueue: PersistEntry[] = [];
-  private readonly bulkUpdateQueue: BulkUpdateEntry[] = [];
-  private readonly bulkDeleteQueue: BulkDeleteEntry[] = [];
+  private readonly insertQueue: Queued<InsertEntry>[] = [];
+  private readonly deleteQueue: Queued<QueuedDelete>[] = [];
+  private readonly persistQueue: Queued<PersistEntry>[] = [];
+  private readonly bulkUpdateQueue: Queued<BulkUpdateEntry>[] = [];
+  private readonly bulkDeleteQueue: Queued<BulkDeleteEntry>[] = [];
   private readonly strategy: BufferStrategy;
   private readonly ctx: PluginContext;
   private readonly options: ResolvedBufferOptions;
@@ -343,6 +347,8 @@ export class WriteBuffer {
       snapshot,
       columnNames,
       pkColumns,
+      key,
+      context: this.idMap.trackedContext(entityClass),
       collectionSnapshots: collectionSnapshots.length > 0 ? collectionSnapshots : undefined,
     });
     this.idMap.identityMap.set(key, instance);
@@ -583,7 +589,9 @@ export class WriteBuffer {
     options: { where: Record<string, any>; set: Record<string, any> },
   ): this {
     this.idMap.validateEntity(entity);
-    this.bulkUpdateQueue.push({ entity, where: options.where, set: options.set });
+    this.bulkUpdateQueue.push({
+      entity, where: options.where, set: options.set, context: MetadataContext.capture(),
+    });
     return this;
   }
 
@@ -593,7 +601,7 @@ export class WriteBuffer {
    */
   deleteMany<T>(entity: ClazzType<T>, where: Record<string, any>): this {
     this.idMap.validateEntity(entity);
-    this.bulkDeleteQueue.push({ entity, where });
+    this.bulkDeleteQueue.push({ entity, where, context: MetadataContext.capture() });
     return this;
   }
 
@@ -650,7 +658,9 @@ export class WriteBuffer {
    */
   save(entityClass: ClazzType<any>, data: Record<string, any>): this {
     this.idMap.validateEntity(entityClass);
-    this.insertQueue.push({ entity: rowClassOf(entityClass, data), data });
+    this.insertQueue.push({
+      entity: rowClassOf(entityClass, data), data, context: this.idMap.queuedContext(),
+    });
     return this;
   }
 
@@ -659,7 +669,7 @@ export class WriteBuffer {
    */
   delete(entityClass: ClazzType<any>, criteria: Record<string, any>): this {
     this.idMap.validateEntity(entityClass);
-    this.deleteQueue.push({ entity: entityClass, criteria });
+    this.deleteQueue.push({ entity: entityClass, criteria, context: MetadataContext.capture() });
     return this;
   }
 
@@ -680,7 +690,7 @@ export class WriteBuffer {
       // persist() of a removed instance whose DELETE has not run cancels it.
       if (
         this.idMap.stateMap.get(instance) === EntityState.REMOVED &&
-        this.cancelQueuedDelete(entityClass, instance, pkColumns)
+        this.cancelQueuedDelete(entityClass, instance, pkColumns, this.removedEntries.get(instance)?.context)
       ) {
         const removed = this.removedEntries.get(instance);
         if (removed) return this.trackRemovedAgain(instance, removed);
@@ -704,7 +714,9 @@ export class WriteBuffer {
     // Idempotent — same reference
     if (this.persistQueue.some(e => e.instance === instance)) return this;
 
-    this.persistQueue.push({ entity: entityClass, instance, columnNames, pkColumns });
+    this.persistQueue.push({
+      entity: entityClass, instance, columnNames, pkColumns, context: this.idMap.queuedContext(),
+    });
     this.idMap.stateMap.set(instance, EntityState.NEW);
     if (this.options.logging) this.log("persist (queued INSERT)", { entity: entityClass.name });
     return this;
@@ -750,7 +762,9 @@ export class WriteBuffer {
       this.untrack(instance);
     }
 
-    this.deleteQueue.push({ entity: entityClass, criteria, ownRow: true });
+    this.deleteQueue.push({
+      entity: entityClass, criteria, ownRow: true, context: entry ? entry.context : this.idMap.queuedContext(),
+    });
     this.idMap.stateMap.set(instance, EntityState.REMOVED);
     if (this.options.logging) this.log("remove (queued DELETE)", { entity: entityClass.name, criteria });
     return this;
@@ -761,20 +775,25 @@ export class WriteBuffer {
    * persist() after remove() re-manages the entity instead of deleting it
    * (Hibernate semantics: persisting a removed entity cancels the removal).
    * Only exact PK-shaped criteria are cancelled — criteria deletes queued
-   * via delete() with non-PK shapes are left untouched.
+   * via delete() with non-PK shapes are left untouched. So is the DELETE of
+   * the row that has this key in the schema of another tenant than `context`.
    */
   private cancelQueuedDelete(
     entityClass: ClazzType<any>,
     instance: any,
     pkColumns: string[],
+    context: TenantContext = null,
   ): boolean {
+    const schemaIn = (entry: InTenant): string | undefined =>
+      inTenantOf(entry, () => this.idMap.tenantSchemaOf(entityClass));
     let cancelled = false;
     for (let i = this.deleteQueue.length - 1; i >= 0; i--) {
       const e = this.deleteQueue[i];
       if (
         e.entity === entityClass &&
         Object.keys(e.criteria).length === pkColumns.length &&
-        pkColumns.every(pk => e.criteria[pk] === instance[pk])
+        pkColumns.every(pk => e.criteria[pk] === instance[pk]) &&
+        schemaIn(e) === schemaIn({ context })
       ) {
         this.deleteQueue.splice(i, 1);
         cancelled = true;
@@ -790,7 +809,7 @@ export class WriteBuffer {
    */
   private trackRemovedAgain(instance: any, removed: TrackedEntry): this {
     this.removedEntries.delete(instance);
-    this.track(instance);
+    inTenantOf(removed, () => this.track(instance));
     const entry = this.trackedEntries.get(instance);
     if (entry) {
       entry.snapshot = removed.snapshot;
@@ -817,8 +836,7 @@ export class WriteBuffer {
     // Remove from tracking + identity map
     const entry = this.trackedEntries.get(instance);
     if (entry) {
-      const key = this.idMap.buildIdentityKey(entry.entity, instance, entry.pkColumns);
-      this.idMap.identityMap.delete(key);
+      this.idMap.forgetKey(entry);
       this.trackedEntries.delete(instance);
     }
 
@@ -1048,7 +1066,12 @@ export class WriteBuffer {
 
     const entry = this.trackedEntries.get(instance);
     if (!entry) throw notTracked("refresh", instance);
+    await inTenantOf(entry, () => this.refreshEntry(entry, seen));
+    return this;
+  }
 
+  private async refreshEntry(entry: TrackedEntry, seen: Set<any>): Promise<void> {
+    const { instance } = entry;
     const where: Record<string, any> = {};
     for (const pk of entry.pkColumns) where[pk] = instance[pk];
     const fresh = await this.idMap.ownRow(this.ctx.em, entry.entity, { where: where as any });
@@ -1080,8 +1103,6 @@ export class WriteBuffer {
         await this.refresh(child, seen);
       }
     }
-
-    return this;
   }
 
   /**
@@ -1147,9 +1168,8 @@ export class WriteBuffer {
   untrack(instance: any): this {
     const entry = this.trackedEntries.get(instance);
     if (entry) {
-      const key = this.idMap.buildIdentityKey(entry.entity, instance, entry.pkColumns);
-      this.idMap.identityMap.delete(key);
-      if (this.options.logging) this.log("untrack", { entity: entry.entity.name, key });
+      this.idMap.forgetKey(entry);
+      if (this.options.logging) this.log("untrack", { entity: entry.entity.name, key: entry.key });
     }
     this.trackedEntries.delete(instance);
     this.idMap.stateMap.delete(instance);
@@ -1310,7 +1330,7 @@ export class WriteBuffer {
               if (v !== undefined && v !== null) criteria[pk] = v;
             }
             if (Object.keys(criteria).length === 0) continue;
-            if (reparented.keys.has(this.idMap.rowKeyOf(colSnap.relatedEntity, child))) continue;
+            if (reparented.keys.has(inTenantOf(entry, () => this.idMap.rowKeyOf(colSnap.relatedEntity, child)))) continue;
             entries.push({
               action: "delete",
               entity: rowClassOf(colSnap.relatedEntity, child).name,
@@ -1369,7 +1389,7 @@ export class WriteBuffer {
    */
   private collectCollectionDiffs(
     trackedList: TrackedEntry[],
-    persisted: readonly PersistEntry[],
+    persisted: readonly Queued<PersistEntry>[],
   ): {
     reparented: ReparentedChildren;
     pendingDiffs: Array<{ entry: TrackedEntry; colSnap: CollectionSnapshot; diff: CollectionDiff }>;
@@ -1386,16 +1406,20 @@ export class WriteBuffer {
         const colSnap = diff.snapshot;
         pendingDiffs.push({ entry, colSnap, diff });
         if (colSnap.relationType === "oneToMany") {
-          for (const child of diff.added) addReparented(colSnap.relatedEntity, child);
+          inTenantOf(entry, () => {
+            for (const child of diff.added) addReparented(colSnap.relatedEntity, child);
+          });
         }
       }
     }
     // A child a persisted parent holds moves to that parent when the persist
     // step cascades, so it is no orphan of the tracked parent it left.
-    for (const { instance, entity } of persisted) {
-      for (const colSnap of snapshotCollections(instance, entity)) {
+    for (const entry of persisted) {
+      for (const colSnap of snapshotCollections(entry.instance, entry.entity)) {
         if (colSnap.relationType !== "oneToMany") continue;
-        for (const child of colSnap.originalItems) addReparented(colSnap.relatedEntity, child);
+        inTenantOf(entry, () => {
+          for (const child of colSnap.originalItems) addReparented(colSnap.relatedEntity, child);
+        });
       }
     }
     return { reparented, pendingDiffs };
@@ -1669,7 +1693,7 @@ export class WriteBuffer {
     // points elsewhere (or nowhere).
     this.flushExec.resetPendingForeignKeys();
     for (const entry of sortedTracked) {
-      this.flushExec.syncForeignKeys(entry.entity, entry.instance);
+      inTenantOf(entry, () => this.flushExec.syncForeignKeys(entry.entity, entry.instance));
     }
 
     // A dirty still-unhydrated getReference() stub is about to UPDATE a
@@ -1688,20 +1712,24 @@ export class WriteBuffer {
       );
       if (!stubDiff) continue;
       const where = this.idMap.buildPkWhere(entry.instance, entry.pkColumns);
-      const loaded = await this.idMap.ownRow(txEm, entry.entity, { where: where as any });
-      if (!loaded) {
-        throw new EntityNotFoundError(
-          entry.entity.name,
-          `The buffer holds a change to ${renderCriteria(where)}, a row that does not exist; the flush was rolled back.`,
-        );
-      }
-      this.hydrateReference(entry.entity, entry.instance, loaded);
+      await inTenantOf(entry, async () => {
+        const loaded = await this.idMap.ownRow(txEm, entry.entity, { where: where as any });
+        if (!loaded) {
+          throw new EntityNotFoundError(
+            entry.entity.name,
+            `The buffer holds a change to ${renderCriteria(where)}, a row that does not exist; the flush was rolled back.`,
+          );
+        }
+        this.hydrateReference(entry.entity, entry.instance, loaded);
+      });
     }
 
-    if (this.options.batchUpdate) {
-      await this.flushExec.flushUpdatesBatched(txEm, sortedTracked, visited, result);
-    } else {
-      for (const entry of sortedTracked) {
+    await this.eachTenant(sortedTracked, indexMap, async (entries) => {
+      if (this.options.batchUpdate) {
+        await this.flushExec.flushUpdatesBatched(txEm, entries, visited, result);
+        return;
+      }
+      for (const entry of entries) {
         // A dirty parent's cascade may already have written this instance
         // (with a snapshot re-baseline); writing it again would double
         // the UPDATE and the flush-event pairs.
@@ -1732,7 +1760,7 @@ export class WriteBuffer {
           await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result);
         }
       }
-    }
+    });
 
     // Whether the flush named the children of the rows it deleted, by class.
     const deleted: Array<[ClazzType<any>, boolean]> = [];
@@ -1754,45 +1782,48 @@ export class WriteBuffer {
     // A persisted instance whose key the caller chose may name a row that
     // is already there; save() updates that row, so it is flushed — and
     // counted and announced — as an update.
-    const existing = await this.flushExec.existingPersists(txEm, sortedPersists);
+    const existing = new Set<any>();
+    await this.eachTenant(sortedPersists, indexMap, async (entries) => {
+      for (const instance of await this.flushExec.existingPersists(txEm, entries)) existing.add(instance);
+    });
 
-    if (this.options.batchInsert && sortedPersists.length > 0) {
+    if (this.options.batchInsert) {
       const newRows = sortedPersists.filter((entry) => !existing.has(entry.instance));
-      if (newRows.length > 0) {
-        await this.flushExec.flushPersistsBatched(txEm, newRows, visited, result);
-      }
+      await this.eachTenant(newRows, indexMap, (entries) =>
+        this.flushExec.flushPersistsBatched(txEm, entries, visited, result));
       // After the inserts: an existing row may now point at a new one.
-      for (const entry of sortedPersists) {
-        if (existing.has(entry.instance)) {
-          await this.flushExec.flushPersistedUpdate(txEm, entry, visited, result);
-        }
-      }
+      const existingRows = sortedPersists.filter((entry) => existing.has(entry.instance));
+      await this.eachTenant(existingRows, indexMap, async (entries) => {
+        for (const entry of entries) await this.flushExec.flushPersistedUpdate(txEm, entry, visited, result);
+      });
     } else {
-      for (const entry of sortedPersists) {
-        if (existing.has(entry.instance)) {
-          await this.flushExec.flushPersistedUpdate(txEm, entry, visited, result);
-          continue;
+      await this.eachTenant(sortedPersists, indexMap, async (entries) => {
+        for (const entry of entries) {
+          if (existing.has(entry.instance)) {
+            await this.flushExec.flushPersistedUpdate(txEm, entry, visited, result);
+            continue;
+          }
+          if (this.options.logging) this.log("flush: INSERT", { entity: entry.entity.name });
+          await this.flushExec.emitFlushEvent("preInsert", entry.entity, entry.instance);
+          await this.cascade.saveReferencedRows(txEm, entry.entity, entry.instance, visited, result);
+          this.flushExec.syncForeignKeys(entry.entity, entry.instance);
+          const saveData = this.idMap.extractColumnData(entry.instance, entry.columnNames);
+          const saved = await txEm.save(entry.entity, saveData);
+          this.idMap.copySaved(entry.instance, saved, entry.columnNames);
+          // @CreateTimestamp / @UpdateTimestamp: ensure timestamps on the instance
+          this.flushExec.ensureTimestamps(entry.entity, entry.instance, true, saved);
+          this.idMap.noteWritten(entry.instance);
+          result.inserts++;
+          visited.add(entry.instance);
+          await this.flushExec.emitFlushEvent("postInsert", entry.entity, entry.instance);
+          await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result, "all");
         }
-        if (this.options.logging) this.log("flush: INSERT", { entity: entry.entity.name });
-        await this.flushExec.emitFlushEvent("preInsert", entry.entity, entry.instance);
-        await this.cascade.saveReferencedRows(txEm, entry.entity, entry.instance, visited, result);
-        this.flushExec.syncForeignKeys(entry.entity, entry.instance);
-        const saveData = this.idMap.extractColumnData(entry.instance, entry.columnNames);
-        const saved = await txEm.save(entry.entity, saveData);
-        this.idMap.copySaved(entry.instance, saved, entry.columnNames);
-        // @CreateTimestamp / @UpdateTimestamp: ensure timestamps on the instance
-        this.flushExec.ensureTimestamps(entry.entity, entry.instance, true, saved);
-        this.idMap.noteWritten(entry.instance);
-        result.inserts++;
-        visited.add(entry.instance);
-        await this.flushExec.emitFlushEvent("postInsert", entry.entity, entry.instance);
-        await this.cascade.processCascadeInsertUpdate(txEm, entry.entity, entry.instance, visited, result, "all");
-      }
+      });
     }
 
     // 3. Legacy inserts (plain object)
     for (const insert of inserts) {
-      await txEm.save(insert.entity, insert.data);
+      await inTenantOf(insert, () => txEm.save(insert.entity, insert.data));
       result.inserts++;
     }
 
@@ -1811,19 +1842,21 @@ export class WriteBuffer {
       (trackedAtStart.has(instance) && !this.trackedEntries.has(instance));
     for (const { entry, colSnap, diff } of pendingDiffs) {
       if (isGone(entry.instance)) continue;
-      if (colSnap.relationType === "oneToMany") {
-        await this.cascade.processOneToManyCollectionDiff(
-          txEm, entry, diff, visited, result, reparented,
-          (entity, criteria) => {
-            deleted.push([entity, false]);
-            this.flushExec.evictTrackedMatching(entity, criteria, this.trackedEntries, true);
-          },
-        );
-      } else if (colSnap.relationType === "oneToOne") {
-        await this.cascade.processCounterpartDiff(txEm, entry, diff, visited, result);
-      } else if (colSnap.relationType === "manyToMany") {
-        await this.cascade.processManyToManyCollectionDiff(txEm, entry, diff, visited, result);
-      }
+      await inTenantOf(entry, async () => {
+        if (colSnap.relationType === "oneToMany") {
+          await this.cascade.processOneToManyCollectionDiff(
+            txEm, entry, diff, visited, result, reparented,
+            (entity, criteria) => {
+              deleted.push([entity, false]);
+              this.flushExec.evictTrackedMatching(entity, criteria, this.trackedEntries, true);
+            },
+          );
+        } else if (colSnap.relationType === "oneToOne") {
+          await this.cascade.processCounterpartDiff(txEm, entry, diff, visited, result);
+        } else if (colSnap.relationType === "manyToMany") {
+          await this.cascade.processManyToManyCollectionDiff(txEm, entry, diff, visited, result);
+        }
+      });
     }
     for (const accept of acceptBaselines) accept();
 
@@ -1843,20 +1876,38 @@ export class WriteBuffer {
 
     // 7. Bulk UPDATE — sync tracked entries after execution
     for (const bu of bulkUpdates) {
-      await this.flushExec.executeBulkUpdate(txEm, bu);
-      result.updates++;
-      await this.flushExec.syncTrackedAfterBulkUpdate(txEm, bu, this.trackedEntries);
+      await inTenantOf(bu, async () => {
+        await this.flushExec.executeBulkUpdate(txEm, bu);
+        result.updates++;
+        await this.flushExec.syncTrackedAfterBulkUpdate(txEm, bu, this.trackedEntries);
+      });
     }
 
     // 8. Bulk DELETE — evict matching tracked entries after execution
     for (const bd of bulkDeletes) {
-      await this.flushExec.executeBulkDelete(txEm, bd);
-      result.deletes++;
-      this.flushExec.evictTrackedAfterBulkDelete(bd, this.trackedEntries);
+      await inTenantOf(bd, async () => {
+        await this.flushExec.executeBulkDelete(txEm, bd);
+        result.deletes++;
+        this.flushExec.evictTrackedAfterBulkDelete(bd, this.trackedEntries);
+      });
       deleted.push([bd.entity, false]);
     }
 
     await evictGoneRows();
+  }
+
+  /**
+   * Runs `write` on `sorted`, the rows of one tenant at a time, each in the
+   * tenant context it was read or queued in.
+   */
+  private async eachTenant<T extends InTenant & { entity: ClazzType<any> }>(
+    sorted: readonly T[],
+    indexMap: Map<ClazzType<any>, number>,
+    write: (entries: T[]) => Promise<void>,
+  ): Promise<void> {
+    for (const tenant of byTenant(sorted, indexMap)) {
+      await inTenantOf(tenant, () => write(tenant.entries));
+    }
   }
 
   /**
@@ -1866,19 +1917,21 @@ export class WriteBuffer {
    * the new row. What references the removed row goes with it.
    */
   private partitionDeletes(
-    deletes: readonly QueuedDelete[],
-    persists: readonly PersistEntry[],
-    inserts: readonly InsertEntry[],
-  ): { replaced: QueuedDelete[]; remaining: QueuedDelete[] } {
+    deletes: readonly Queued<QueuedDelete>[],
+    persists: readonly Queued<PersistEntry>[],
+    inserts: readonly Queued<InsertEntry>[],
+  ): { replaced: Queued<QueuedDelete>[]; remaining: Queued<QueuedDelete>[] } {
+    const keyOf = (entry: InTenant & { entity: ClazzType<any> }, row: any): string | undefined =>
+      inTenantOf(entry, () => this.idMap.rowKeyOf(entry.entity, row));
     const written = new Set<string | undefined>([
-      ...persists.map(({ entity, instance }) => this.idMap.rowKeyOf(entity, instance)),
-      ...inserts.map(({ entity, data }) => this.idMap.rowKeyOf(entity, data)),
+      ...persists.map((entry) => keyOf(entry, entry.instance)),
+      ...inserts.map((entry) => keyOf(entry, entry.data)),
     ]);
     written.delete(undefined);
     const first = new Set(
       written.size === 0
         ? []
-        : deletes.filter((del) => del.ownRow && written.has(this.idMap.rowKeyOf(del.entity, del.criteria))),
+        : deletes.filter((del) => del.ownRow && written.has(keyOf(del, del.criteria))),
     );
     for (const target of new Set([...first].map((del) => del.entity))) {
       const referencing = classesReferencing(this.ctx.getEntities(), target);
@@ -1895,34 +1948,39 @@ export class WriteBuffer {
   /** Runs queued deletes, children first, and notes in `deleted` the classes they deleted from. */
   private async writeDeletes(
     txEm: EntityManager,
-    deletes: readonly QueuedDelete[],
+    deletes: readonly Queued<QueuedDelete>[],
     deleted: Array<[ClazzType<any>, boolean]>,
     result: BufferFlushResult,
     indexMap: Map<ClazzType<any>, number>,
   ): Promise<void> {
     // The children stay out of the queue: a failed flush puts that back, and
     // the parent's removal may then be cancelled.
-    const cascadeDeletes: DeleteEntry[] = [];
+    const cascadeDeletes: Queued<DeleteEntry>[] = [];
     if (this.options.cascade.remove) {
       for (const del of deletes) {
-        await this.cascade.collectCascadeDeletes(txEm, del.entity, del.criteria, cascadeDeletes, new Set(), del.ownRow);
+        const children: DeleteEntry[] = [];
+        await inTenantOf(del, () =>
+          this.cascade.collectCascadeDeletes(txEm, del.entity, del.criteria, children, new Set(), del.ownRow));
+        for (const child of children) cascadeDeletes.push({ ...child, context: del.context });
       }
     }
     // Reverse topological order — children first
-    const sortedDeletes: QueuedDelete[] = sortByIndex([...deletes, ...cascadeDeletes], indexMap, true);
-    for (const del of sortedDeletes) {
-      if (this.options.logging) this.log("flush: DELETE", { entity: del.entity.name, criteria: del.criteria });
-      await this.flushExec.emitFlushEvent("preDelete", del.entity, undefined, undefined, del.criteria);
-      const run = () => txEm.delete(del.entity, del.criteria);
-      await (del.ownRow ? onOwnTable(del.entity, run) : run());
-      result.deletes++;
-      deleted.push([del.entity, this.options.cascade.remove]);
-      // Keep the first-level cache honest: a criteria delete (or cascade
-      // delete) must not leave a matching tracked instance behind, or a
-      // later PK findOne would return the just-deleted row from cache.
-      this.flushExec.evictTrackedMatching(del.entity, del.criteria, this.trackedEntries, del.ownRow);
-      await this.flushExec.emitFlushEvent("postDelete", del.entity, undefined, undefined, del.criteria);
-    }
+    const sortedDeletes: Queued<QueuedDelete>[] = sortByIndex([...deletes, ...cascadeDeletes], indexMap, true);
+    await this.eachTenant(sortedDeletes, indexMap, async (entries) => {
+      for (const del of entries) {
+        if (this.options.logging) this.log("flush: DELETE", { entity: del.entity.name, criteria: del.criteria });
+        await this.flushExec.emitFlushEvent("preDelete", del.entity, undefined, undefined, del.criteria);
+        const run = () => txEm.delete(del.entity, del.criteria);
+        await (del.ownRow ? onOwnTable(del.entity, run) : run());
+        result.deletes++;
+        deleted.push([del.entity, this.options.cascade.remove]);
+        // Keep the first-level cache honest: a criteria delete (or cascade
+        // delete) must not leave a matching tracked instance behind, or a
+        // later PK findOne would return the just-deleted row from cache.
+        this.flushExec.evictTrackedMatching(del.entity, del.criteria, this.trackedEntries, del.ownRow);
+        await this.flushExec.emitFlushEvent("postDelete", del.entity, undefined, undefined, del.criteria);
+      }
+    });
   }
 
   /**
@@ -1930,23 +1988,26 @@ export class WriteBuffer {
    * each was written with: what a listener changed on one afterwards is a
    * change for the next flush.
    */
-  private trackWrittenRows(persists: readonly PersistEntry[]): void {
-    for (const { instance } of persists) {
+  private trackWrittenRows(persists: readonly Queued<PersistEntry>[]): void {
+    for (const persist of persists) {
+      const { instance } = persist;
       const written = this.idMap.writtenValues(instance);
       const entry = this.trackedEntries.get(instance);
-      if (!entry) this.startTracking(instance, written);
+      if (!entry) inTenantOf(persist, () => this.startTracking(instance, written));
       else if (written) entry.snapshot = written;
     }
     // So are the children a cascade inserted. Left untracked, a later edit to
     // one was never written, and a findOne of its key built a second instance
     // for the row.
-    for (const child of this.cascade.cascadeInserted()) {
+    for (const [child, context] of this.cascade.cascadeInserted()) {
       if (this.trackedEntries.has(child)) continue;
-      const { pkColumns } = this.idMap.getColumnInfo(child.constructor);
-      const key = this.idMap.buildIdentityKey(child.constructor, child, pkColumns);
-      const held = this.idMap.identityMap.get(key);
-      if (held && held !== child) continue;
-      this.startTracking(child, this.idMap.writtenValues(child));
+      inTenantOf({ context }, () => {
+        const { pkColumns } = this.idMap.getColumnInfo(child.constructor);
+        const key = this.idMap.buildIdentityKey(child.constructor, child, pkColumns);
+        const held = this.idMap.identityMap.get(key);
+        if (held && held !== child) return;
+        this.startTracking(child, this.idMap.writtenValues(child));
+      });
     }
   }
 
@@ -2013,7 +2074,7 @@ export class WriteBuffer {
   private insertedBy(run: FlushRun): Set<any> {
     return new Set([
       ...run.persists.map((entry) => entry.instance),
-      ...this.cascade.cascadeInserted(),
+      ...this.cascade.cascadeInserted().keys(),
     ]);
   }
 
@@ -2053,7 +2114,9 @@ export class WriteBuffer {
     for (const instance of inserted) {
       const { pkColumns } = this.idMap.getColumnInfo(instance.constructor);
       if (this.idMap.stateMap.get(instance) === EntityState.REMOVED) {
-        this.cancelQueuedDelete(instance.constructor, instance, pkColumns);
+        this.cancelQueuedDelete(
+          instance.constructor, instance, pkColumns, this.removedEntries.get(instance)?.context,
+        );
       }
     }
     this.untrackInserted(run, inserted);
@@ -2131,14 +2194,13 @@ export class WriteBuffer {
 
   /**
    * What the buffer tracks when a flush starts: every tracked entry with its
-   * baseline, identity key and state. Snapshots are replaced, never changed
+   * baseline and state. Snapshots are replaced, never changed
    * in place, while a flush runs, so keeping the references is enough.
    */
   private capturePreFlushTracking(): PreFlushTracked[] {
     return [...this.trackedEntries].map(([instance, entry]) => ({
       instance,
       entry,
-      key: this.idMap.buildIdentityKey(entry.entity, instance, entry.pkColumns),
       state: this.idMap.stateMap.get(instance),
       snapshot: entry.snapshot,
       collectionSnapshots: entry.collectionSnapshots ? [...entry.collectionSnapshots] : undefined,
@@ -2166,7 +2228,7 @@ export class WriteBuffer {
       // Its columns are unset again, so a findOne() has to load the row.
       if (k.stub) this.referenceStubs.add(k.instance);
       this.trackedEntries.set(k.instance, k.entry);
-      this.idMap.identityMap.set(k.key, k.instance);
+      this.idMap.identityMap.set(k.entry.key, k.instance);
       if (k.state === undefined) this.idMap.stateMap.delete(k.instance);
       else this.idMap.stateMap.set(k.instance, k.state);
     }

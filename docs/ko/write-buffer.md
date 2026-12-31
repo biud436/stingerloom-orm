@@ -454,6 +454,26 @@ try {
 
 직접 연 `em.transaction()` 안에서는 flush마다 세이브포인트를 하나씩 만듭니다. 그래서 flush가 실패했을 때 에러를 잡으면 그 flush가 기록한 행만 롤백됩니다. 트랜잭션은 그 전에 기록한 내용을 유지한 채 계속 진행됩니다.
 
+### 여러 테넌트에서 쓰는 버퍼
+
+flush는 각 변경을 그 변경이 속한 테넌트에 기록합니다. `flush()`를 어느 테넌트에서 호출해도 결과는 같습니다.
+
+```typescript
+const buf = em.buffer();
+
+const invoice = await MetadataContext.run("acme", () => buf.findOne(Invoice, { where: { id: 1 } }));
+invoice.paid = true;
+await MetadataContext.run("globex", async () => buf.persist(newInvoice));
+
+await buf.flush(); // 트랜잭션 하나에서 "acme"에 UPDATE, "globex"에 INSERT를 실행합니다
+```
+
+- 로드한 엔티티의 갱신, 삭제, 다시 조회는 그 엔티티를 로드한 테넌트에서 실행합니다. 관계를 따라 캐스케이드되는 쓰기도 그 테넌트에서 실행합니다.
+- `persist()`, `save()`, `delete()`, `updateMany()`, `deleteMany()`는 호출한 테넌트에서 실행합니다. `tenant_column`에서 `delete()`, `updateMany()`, `deleteMany()`를 `runUnscoped()` 안에서 호출하면 모든 테넌트의 행이 대상이 됩니다.
+- 테넌트 밖에서 큐에 넣은 작업은 flush를 호출한 테넌트에서 실행합니다. 공유 테이블에서 로드한 엔티티도 마찬가지입니다. 공유 테이블의 행은 모든 테넌트에서 같기 때문입니다.
+
+`search_path`와 `schema_qualified`에서는 테넌트 밖에서 로드한 엔티티가 기본 스키마에 속합니다. 그래서 변경도 기본 스키마에 기록합니다. `tenant_column`에서는 이런 엔티티를 테넌트 밖이나 그 행의 테넌트에서 flush하세요. 다른 테넌트에서 호출하면 `flush()`가 `ORM_TENANT_MISMATCH` 에러를 던집니다.
+
 ### preview: 드라이 런
 
 flush하기 전에 데이터베이스를 건드리지 않고 어떤 연산이 실행될지 미리 볼 수 있습니다.

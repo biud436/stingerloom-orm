@@ -21,9 +21,17 @@ import { CascadeProcessor } from "./CascadeProcessor";
 import { readLoadedRelationValue } from "./CollectionTracker";
 import { InheritanceResolver } from "../../InheritanceResolver";
 import type { EntityManager } from "../../EntityManager";
+import { MetadataContext } from "../../../metadata/MetadataContext";
+import { byTenant, inTenantOf, type InTenant } from "./TenantContext";
 
 /** How many tracked rows one eviction lookup asks for. */
 const EVICTION_LOOKUP_SIZE = 500;
+
+/** An instance whose row is written in a tenant context. */
+interface RowInTenant extends InTenant {
+  entity: ClazzType<any>;
+  instance: EntityInstance;
+}
 
 /**
  * Executes flush operations: batch INSERT/UPDATE, bulk DML, and flush events.
@@ -60,7 +68,7 @@ export class FlushExecutor {
    * — a row the flush inserts after them. Written by
    * {@link writePendingForeignKeys} once every insert has run.
    */
-  private pendingForeignKeys: Array<PendingForeignKey & { entity: ClazzType<any>; instance: EntityInstance }> = [];
+  private pendingForeignKeys: Array<PendingForeignKey & RowInTenant> = [];
 
   /** Starts a flush with no pending foreign keys. */
   resetPendingForeignKeys(): void {
@@ -93,7 +101,7 @@ export class FlushExecutor {
   ): void {
     const unresolved = this.idMap.syncForeignKeys(instance, entityClass, exceptRelation);
     for (const pending of unresolved) {
-      this.pendingForeignKeys.push({ ...pending, entity: entityClass, instance });
+      this.pendingForeignKeys.push({ ...pending, entity: entityClass, instance, context: MetadataContext.capture() });
     }
     if (unresolved.length > 0) this.awaitingKey.add(instance);
     else this.awaitingKey.delete(instance);
@@ -112,7 +120,7 @@ export class FlushExecutor {
   ): void {
     for (const field of this.idMap.foreignKeyFields(entityClass)) {
       if (field.relation !== relation) continue;
-      this.pendingForeignKeys.push({ field, target, entity: entityClass, instance });
+      this.pendingForeignKeys.push({ field, target, entity: entityClass, instance, context: MetadataContext.capture() });
     }
   }
 
@@ -126,8 +134,8 @@ export class FlushExecutor {
   async writePendingForeignKeys(txEm: EntityManager): Promise<void> {
     const pending = this.pendingForeignKeys;
     this.pendingForeignKeys = [];
-    const rows = new Map<EntityInstance, ClazzType<any>>();
-    for (const { entity, instance, field, target } of pending) {
+    const rows = new Map<EntityInstance, RowInTenant>();
+    for (const { entity, instance, field, target, context } of pending) {
       // A cascade gave the row to another parent since, and wrote that key.
       if (readLoadedRelationValue(instance, field.relation) !== target) continue;
       const key = this.idMap.referencedKeyOf(target, field);
@@ -142,15 +150,18 @@ export class FlushExecutor {
       if (holdsSameKey(instance[field.property], key)) continue;
       this.idMap.assertSharedKeyAgrees(instance, field, key);
       instance[field.property] = key;
-      rows.set(instance, entity);
+      rows.set(instance, { entity, instance, context });
     }
-    for (const [instance, entity] of rows) {
+    for (const row of rows.values()) {
+      const { entity, instance } = row;
       const { columnNames } = this.idMap.getColumnInfo(entity);
       // The row went out earlier in this flush, or is tracked: only its key is new.
       const stored = this.idMap.getTrackedEntry(instance)?.snapshot ?? this.idMap.writtenValues(instance) ?? {};
       const data = this.idMap.extractChangedData(entity, instance, columnNames, stored);
-      this.idMap.copySaved(instance, await txEm.save(entity, data), columnNames);
-      this.idMap.noteWritten(instance);
+      await inTenantOf(row, async () => {
+        this.idMap.copySaved(instance, await txEm.save(entity, data), columnNames);
+        this.idMap.noteWritten(instance);
+      });
     }
   }
 
@@ -561,7 +572,7 @@ export class FlushExecutor {
     }
     const synced = new Map<TrackedEntry, string[]>();
     for (const tracked of [...trackedEntries.values()]) {
-      if (!this.idMap.coveredBy(entry.entity, tracked)) continue;
+      if (!this.idMap.coveredBy(entry.entity, tracked) || !this.idMap.inCurrentTenant(tracked)) continue;
       const matches = this.idMap.matchesWhere(
         tracked,
         this.idMap.asHeldBy(entry.entity, tracked.entity, entry.where),
@@ -651,7 +662,7 @@ export class FlushExecutor {
     }
     const toEvict: EntityInstance[] = [];
     for (const tracked of trackedEntries.values()) {
-      if (!this.idMap.coveredBy(entity, tracked, ownRow)) continue;
+      if (!this.idMap.coveredBy(entity, tracked, ownRow) || !this.idMap.inCurrentTenant(tracked)) continue;
       const held = this.idMap.asHeldBy(entity, tracked.entity, where);
       if (this.idMap.matchesWhere(tracked, held) !== false) toEvict.push(tracked.instance);
     }
@@ -670,13 +681,11 @@ export class FlushExecutor {
     classes: Iterable<ClazzType<any>>,
     trackedEntries: Map<EntityInstance, TrackedEntry>,
   ): Promise<void> {
-    for (const entity of classes) {
-      const candidates = [...trackedEntries.values()].filter((entry) => {
-        if (!this.idMap.coveredBy(entity, entry)) return false;
-        // Another tenant's schema is not visible from here.
-        const key = this.idMap.buildIdentityKey(entry.entity, entry.instance, entry.pkColumns);
-        return this.idMap.identityMap.get(key) === entry.instance;
-      });
+    const lookUps = [...classes].flatMap((entity) =>
+      byTenant([...trackedEntries.values()].filter((entry) => this.idMap.coveredBy(entity, entry)), new Map())
+        .map((tenant) => ({ ...tenant, entity })));
+    for (const lookUp of lookUps) {
+      const { entity, entries: candidates } = lookUp;
       for (let i = 0; i < candidates.length; i += EVICTION_LOOKUP_SIZE) {
         const chunk = candidates.slice(i, i + EVICTION_LOOKUP_SIZE);
         const { pkColumns } = chunk[0];
@@ -687,12 +696,12 @@ export class FlushExecutor {
         const left: EntityInstance[] = [];
         for (const where of lookups) {
           left.push(
-            ...(await txEm.find(entity, {
+            ...(await inTenantOf(lookUp, () => txEm.find(entity, {
               where,
               select: pkColumns,
               withDeleted: true,
               withoutTenantScope: true,
-            } as any)),
+            } as any))),
           );
         }
         for (const entry of chunk) {
@@ -719,7 +728,7 @@ export class FlushExecutor {
   ): void {
     const toDetach: EntityInstance[] = [];
     for (const tracked of trackedEntries.values()) {
-      if (this.idMap.coveredBy(entity, tracked)) toDetach.push(tracked.instance);
+      if (this.idMap.coveredBy(entity, tracked) && this.idMap.inCurrentTenant(tracked)) toDetach.push(tracked.instance);
     }
     for (const instance of toDetach) {
       this.idMap.detachTracked(instance, trackedEntries);

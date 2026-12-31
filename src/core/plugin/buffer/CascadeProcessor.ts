@@ -37,6 +37,8 @@ import {
   OneToManyKeyPart,
 } from "./IdentityMapManager";
 import type { EntityManager } from "../../EntityManager";
+import { MetadataContext } from "../../../metadata/MetadataContext";
+import { inTenantOf, type InTenant, type TenantContext } from "./TenantContext";
 import type { FlushEventType } from "./BufferPreview";
 import { holdsSameKey } from "./BufferStrategy";
 import { compositeKeyOf, renderCriteria, renderKeyValue } from "../../entity-manager/CompositeKey";
@@ -138,7 +140,7 @@ interface LinkedCollection {
 }
 
 /** The rows to link to `instance` once every row of the flush is inserted. */
-interface PendingLinks {
+interface PendingLinks extends InTenant {
   entity: ClazzType<any>;
   instance: EntityInstance;
   collection: LinkedCollection;
@@ -225,8 +227,8 @@ export class CascadeProcessor {
     this.flushHooks = hooks;
   }
 
-  /** Entity instances the running flush inserted through a cascade. */
-  private insertedThisFlush = new Set<EntityInstance>();
+  /** Entity instances the running flush inserted through a cascade, each with the tenant context of its row. */
+  private insertedThisFlush = new Map<EntityInstance, TenantContext>();
 
   /** The instances `persist()` queued, which the running flush inserts itself. */
   private queued: ReadonlySet<EntityInstance> = new Set();
@@ -242,7 +244,7 @@ export class CascadeProcessor {
 
   /** Starts a flush of the `queued` instances, with no cascade insert recorded. */
   beginFlush(queued: Iterable<EntityInstance>): void {
-    this.insertedThisFlush = new Set();
+    this.insertedThisFlush = new Map();
     this.saving = new Set();
     this.pendingLinks = new Map();
     this.existingRows = new Set();
@@ -341,17 +343,18 @@ export class CascadeProcessor {
 
   /**
    * The entity instances the last flush inserted through a cascade, in
-   * insert order. The buffer tracks them once that flush commits.
+   * insert order, each with the tenant context it was inserted in. The
+   * buffer tracks them once that flush commits.
    */
-  cascadeInserted(): EntityInstance[] {
-    return [...this.insertedThisFlush];
+  cascadeInserted(): ReadonlyMap<EntityInstance, TenantContext> {
+    return this.insertedThisFlush;
   }
 
   private recordCascadeInsert(entityClass: ClazzType<any>, child: EntityInstance): void {
     // A plain object pushed into a collection is saved but has no entity
     // class to be tracked by.
     if (!(child instanceof entityClass)) return;
-    this.insertedThisFlush.add(child);
+    this.insertedThisFlush.set(child, MetadataContext.capture());
     this.idMap.noteWritten(child);
   }
 
@@ -585,6 +588,19 @@ export class CascadeProcessor {
     result: BufferFlushResult,
     fk?: CascadeChildKey,
   ): Promise<"skipped" | "updated" | "inserted"> {
+    // A shared parent is written in no tenant of its own; the child may be a tenant's.
+    const context = this.idMap.getTrackedEntry(child)?.context ?? null;
+    return inTenantOf({ context }, () => this.writeCascadeChild(txEm, ChildEntity, child, visited, result, fk));
+  }
+
+  private async writeCascadeChild(
+    txEm: EntityManager,
+    ChildEntity: ClazzType<any>,
+    child: EntityInstance,
+    visited: Set<EntityInstance>,
+    result: BufferFlushResult,
+    fk?: CascadeChildKey,
+  ): Promise<"skipped" | "updated" | "inserted"> {
     // The child's own foreign keys, except the back-reference the cascade
     // assigns from the parent.
     this.flushHooks?.syncForeignKeys(ChildEntity, child, fk?.relation);
@@ -811,7 +827,9 @@ export class CascadeProcessor {
     const owed = this.pendingLinks.get(instance) ?? new Map<string, PendingLinks>();
     this.pendingLinks.set(instance, owed);
     if (owed.has(collection.propertyKey)) return;
-    owed.set(collection.propertyKey, { entity, instance, collection, rows: [...rows], ignoreExisting });
+    owed.set(collection.propertyKey, {
+      entity, instance, collection, rows: [...rows], ignoreExisting, context: MetadataContext.capture(),
+    });
   }
 
   /**
@@ -828,10 +846,12 @@ export class CascadeProcessor {
     const written = new Set<string>();
     for (const [parent, owed] of this.pendingLinks) {
       if (isGone(parent)) continue;
-      for (const { entity, instance, collection, rows, ignoreExisting } of owed.values()) {
+      for (const { entity, instance, collection, rows, ignoreExisting, context } of owed.values()) {
         const { propertyKey, joinTable, relatedEntity } = collection;
         const parentPk = this.idMap.storedPkValue(instance, entity);
         if (parentPk == null) continue;
+        // The same two keys name another link in the join table of another tenant.
+        const schema = inTenantOf({ context }, () => this.idMap.tenantSchemaOf(entity)) ?? "";
         const kept = rows.filter((row) => !isGone(row));
         if (kept.some((row) => this.isUnsaved(row, relatedEntity))) {
           const related = relatedEntity.name;
@@ -842,14 +862,16 @@ export class CascadeProcessor {
           );
         }
         for (const [rendered, key] of this.linkKeys(kept, relatedEntity)) {
-          const link = linkIdentity(joinTable, renderKeyValue(parentPk), rendered);
+          const link = `${schema}|${linkIdentity(joinTable, renderKeyValue(parentPk), rendered)}`;
           if (written.has(link)) continue;
           written.add(link);
           // Under a tenant attachRelation() refuses a row the active tenant
           // cannot see, as it does for a direct call. The refusal names
           // flush(), the call the application made.
-          const linked = await runAtCallSite("flush()", () =>
-            txEm.attachRelation(entity, parentPk, propertyKey as never, key, { ignoreExisting }),
+          const linked = await inTenantOf({ context }, () =>
+            runAtCallSite("flush()", () =>
+              txEm.attachRelation(entity, parentPk, propertyKey as never, key, { ignoreExisting }),
+            ),
           );
           result.inserts += ignoreExisting ? linked.affected : 1;
         }
