@@ -186,7 +186,7 @@ export class LazyRelationInjector {
 
       // Deferred loads replay the context that hydrated the instance —
       // access-time context may belong to another tenant (or be absent).
-      const hydrationContext = MetadataContext.capture();
+      const hydrationContext = this.idMap.readContext(instance.constructor as ClazzType<any>);
       injectLazyProxy(instance, rel.columnName, async () =>
         MetadataContext.runCaptured(hydrationContext, async () => {
           let fk = readFk();
@@ -263,7 +263,7 @@ export class LazyRelationInjector {
     // itself on first access.
     if (!keyOf() && !hydrateStub) return;
 
-    const hydrationContext = MetadataContext.capture();
+    const hydrationContext = this.idMap.readContext(instance.constructor as ClazzType<any>);
     injectLazyProxy(instance, relation, async () =>
       MetadataContext.runCaptured(hydrationContext, async () => {
         let where = keyOf();
@@ -364,7 +364,7 @@ export class LazyRelationInjector {
     // itself on first access.
     if (!readFk() && !hydrateStub) return;
 
-    const hydrationContext = MetadataContext.capture();
+    const hydrationContext = this.idMap.readContext(instance.constructor as ClazzType<any>);
     injectLazyProxy(instance, rel.propertyKey, async () =>
       MetadataContext.runCaptured(hydrationContext, async () => {
         let fk = readFk();
@@ -404,7 +404,7 @@ export class LazyRelationInjector {
       where[this.idMap.criteriaField(field)] = value;
     }
 
-    const hydrationContext = MetadataContext.capture();
+    const hydrationContext = this.idMap.readContext(instance.constructor as ClazzType<any>);
     injectLazyProxy(instance, rel.propertyKey, async () =>
       MetadataContext.runCaptured(hydrationContext, async () => {
         const result = await this.ctx.em.findOne(RelatedEntity, { where } as any);
@@ -455,7 +455,7 @@ export class LazyRelationInjector {
     where: Record<string, any>,
   ): void {
     // Deferred loads replay the hydration-time context — see injectLazyManyToOne.
-    const hydrationContext = MetadataContext.capture();
+    const hydrationContext = this.idMap.readContext(instance.constructor as ClazzType<any>);
     let loaded = false;
     let cachedValue: any[] | undefined;
     let loadPromise: Promise<any[] | undefined> | null = null;
@@ -470,16 +470,17 @@ export class LazyRelationInjector {
         // Reuse the in-flight load so concurrent accesses issue one query
         if (!loadPromise) {
           loadPromise = Promise.resolve(
-            MetadataContext.runCaptured(hydrationContext, () =>
-              this.ctx.em.find(ChildEntity, { where: where as any }),
-            ),
+            MetadataContext.runCaptured(hydrationContext, async () => {
+              const results = await this.ctx.em.find(ChildEntity, { where: where as any });
+              // A setter may have run while the load was in flight — keep its value
+              return loaded ? undefined : results.map((r) => this.resolveIdentity(ChildEntity, r));
+            }),
           )
             .then(
               (results) => {
                 loadPromise = null;
-                // A setter may have run while the load was in flight — keep its value
                 if (loaded) return cachedValue;
-                cachedValue = results.map((r) => this.resolveIdentity(ChildEntity, r));
+                cachedValue = results;
                 loaded = true;
                 Object.defineProperty(instance, propertyKey, {
                   configurable: true, enumerable: true, writable: true,
@@ -525,7 +526,7 @@ export class LazyRelationInjector {
     parentPk: any,
   ): void {
     // Deferred loads replay the hydration-time context — see injectLazyManyToOne.
-    const hydrationContext = MetadataContext.capture();
+    const hydrationContext = this.idMap.readContext(instance.constructor as ClazzType<any>);
     let loaded = false;
     let cachedValue: any[] | undefined;
     let loadPromise: Promise<any[]> | null = null;
@@ -546,13 +547,13 @@ export class LazyRelationInjector {
           return [];
         }
 
-        const wrappedTable = this.ctx.wrapTable(tableName);
         const wrappedJoinCol = this.ctx.wrap(joinColumn);
         const wrappedInverseCol = this.ctx.wrap(inverseJoinColumn);
         const relatedPk = relatedPkCols[0];
 
         loadPromise = Promise.resolve(
           MetadataContext.runCaptured(hydrationContext, async () => {
+            const wrappedTable = this.ctx.wrapTable(tableName);
             const rows: any[] = await runInternalQuery(() =>
               this.ctx.em.query(
                 `SELECT ${wrappedInverseCol} FROM ${wrappedTable} WHERE ${wrappedJoinCol} = ?`,

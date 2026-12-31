@@ -13,7 +13,7 @@ import { requestedRelationNames } from "../../RelationTree";
 import { OrmError } from "../../../errors/OrmError";
 import { OrmErrorCode } from "../../../errors/OrmErrorCode";
 import { MetadataContext } from "../../../metadata/MetadataContext";
-import { SchemaQualifiedStrategy, SearchPathStrategy } from "../../TenantQueryStrategy";
+import { hasTablePerTenant, readContext, type TenantTables } from "../../entity-manager/read-context";
 import { InheritanceResolver } from "../../InheritanceResolver";
 import { declaredComputedColumns } from "../../generators/entityColumns";
 import { isTpcPolymorphicRoot } from "../../TpcUnionSource";
@@ -39,6 +39,7 @@ import { PluginContext } from "../PluginContext";
 import { EntityState } from "./EntityUnitState";
 import { bytesOf, deepEquals, holdsSameKey } from "./BufferStrategy";
 import type { TrackedEntry } from "./BufferEntry";
+import { inTenantOf, type TenantContext } from "./TenantContext";
 import type { EntityManager } from "../../EntityManager";
 
 /**
@@ -142,8 +143,15 @@ export class IdentityMapManager {
   /** The classes in identity keys, by name (see {@link classLabel}). */
   private readonly classesByName = new Map<string, ClazzType<any>[]>();
 
+  private readonly tenantTables: TenantTables;
+
   constructor(ctx: PluginContext) {
     this.ctx = ctx;
+    this.tenantTables = {
+      isPostgres: () => ctx.isPostgres(),
+      getTenantStrategy: () => ctx.em.getTenantStrategy?.(),
+      resolveEntitySchema: (entity) => ctx.em.resolveEntitySchema?.(entity as ClazzType<any>),
+    };
   }
 
   /**
@@ -236,6 +244,11 @@ export class IdentityMapManager {
   /** What {@link noteWritten} noted for an instance that is not tracked. */
   writtenValues(instance: EntityInstance): ColumnValueMap | undefined {
     return this.written.get(instance)?.values;
+  }
+
+  /** Takes the key of a tracked entry out of the Identity Map, unless another instance has it by now. */
+  forgetKey({ key, instance }: TrackedEntry): void {
+    if (this.identityMap.get(key) === instance) this.identityMap.delete(key);
   }
 
   /** Forgets the rows of a flush that failed before it tracked them. */
@@ -563,7 +576,7 @@ export class IdentityMapManager {
         if (this.isHidden(instance, field)) continue;
         // A column the primary key or another relation's key also holds
         // keeps its value, as save() leaves it. So does the tenant column.
-        if (!field.shared && !this.keepsTenant(entityClass, field)) values.set(field.property, null);
+        if (!field.shared && !this.keepsTenant(entityClass, field, instance)) values.set(field.property, null);
         continue;
       }
       if (typeof own.value !== "object") {
@@ -749,7 +762,7 @@ export class IdentityMapManager {
       else if (!("value" in own) || own.value === undefined) continue;
       // Clearing a relation leaves a column that the row keeps for something else.
       else if (own.value === null) {
-        if (field.shared || this.keepsTenant(entityClass, field) || this.isHidden(instance, field)) continue;
+        if (field.shared || this.keepsTenant(entityClass, field, instance) || this.isHidden(instance, field)) continue;
         named = null;
       } else named = this.loadedKeyOf(instance, field);
       if (!holdsSameKey(instance[field.property], named)) stale.add(field.relation);
@@ -1047,14 +1060,16 @@ export class IdentityMapManager {
   }
 
   /**
-   * An identity key without the tenant: the class whose keys tell the row
-   * from others, and its key. Equal for one row in whatever form the key is
-   * held, and different for two rows. Undefined for an incomplete key.
+   * The class whose keys tell the row from others, and its key, under the
+   * schema of the current tenant where each tenant has its own. Equal for one
+   * row in whatever form the key is held, and different for two rows.
+   * Undefined for an incomplete key.
    */
   rowKeyOf(entityClass: ClazzType<any>, row: EntityInstance): string | undefined {
     const { pkColumns } = this.getColumnInfo(entityClass);
     if (pkColumns.length === 0 || pkColumns.some((pk) => row[pk] === undefined || row[pk] === null)) return undefined;
-    return this.rowKey(entityClass, row, pkColumns);
+    const schema = this.tenantKeying(entityClass) === "schema" ? this.schemaTenantPrefix() : "";
+    return schema + this.rowKey(entityClass, row, pkColumns);
   }
 
   private rowKey(entityClass: ClazzType<any>, row: EntityInstance, pkColumns: readonly string[]): string {
@@ -1127,16 +1142,7 @@ export class IdentityMapManager {
   private tenantKeying(entityClass: ClazzType<any>): "column" | "schema" | null {
     if (isNonTenantEntity(entityClass)) return null;
     if ((this.ctx.em.getTenantColumnConfig?.() ?? null) !== null) return "column";
-    if (!this.ctx.isPostgres()) return null;
-    const strategy = this.ctx.em.getTenantStrategy?.();
-    if (
-      !(strategy instanceof SearchPathStrategy) &&
-      !(strategy instanceof SchemaQualifiedStrategy)
-    ) {
-      return null;
-    }
-    if (this.ctx.em.resolveEntitySchema?.(entityClass) !== undefined) return null;
-    return "schema";
+    return hasTablePerTenant(this.tenantTables, entityClass) ? "schema" : null;
   }
 
   /** The tenant column of `entityClass`, or null when its rows have none. */
@@ -1151,9 +1157,68 @@ export class IdentityMapManager {
    * column alone. Outside the tenant scope, a relation on that column alone
    * clears it, as in save().
    */
-  private keepsTenant(entityClass: ClazzType<any>, field: ForeignKeyField): boolean {
+  private keepsTenant(entityClass: ClazzType<any>, field: ForeignKeyField, instance: EntityInstance): boolean {
     if (field.column !== this.tenantFieldOf(entityClass)?.column) return false;
-    return !!field.keyColumns || !(MetadataContext.isUnscoped() || MetadataContext.getCurrentTenant() === "public");
+    if (field.keyColumns) return true;
+    const context = this.getTrackedEntry(instance)?.context ?? MetadataContext.capture();
+    return context !== null && !context.unscoped && context.tenantId !== "public";
+  }
+
+  /**
+   * The tenant context whose row a tracked instance of `entityClass` is, for
+   * the flush that writes it: the one it is read in now.
+   *
+   * Null leaves the write to the context of the flush. That holds for a
+   * shared row, which is the same one for every tenant, and under
+   * `tenant_column` for a row read outside any one tenant: it says itself
+   * which tenant it belongs to.
+   */
+  trackedContext(entityClass: ClazzType<any>): TenantContext {
+    const keying = this.tenantKeying(entityClass);
+    if (keying === null) return null;
+    const context = this.readContext(entityClass);
+    return keying === "column" && context?.tenantId === "public" ? null : context;
+  }
+
+  /**
+   * The tenant context a row of `entityClass` read now comes from, for the
+   * lazy loads of its relations.
+   */
+  readContext(entityClass: ClazzType<any>): TenantContext {
+    return readContext(this.tenantTables, entityClass);
+  }
+
+  /**
+   * The tenant context a row queued now is inserted or deleted in. Under
+   * `tenant_column` a row needs a tenant, so one queued outside any takes
+   * that of the flush.
+   */
+  queuedContext(): TenantContext {
+    const context = MetadataContext.capture();
+    const needsTenant = (this.ctx.em.getTenantColumnConfig?.() ?? null) !== null;
+    return needsTenant && context?.tenantId === "public" ? null : context;
+  }
+
+  /**
+   * Whether a write by criteria in the current tenant context can reach the
+   * row of `entry`. The same key, or any other value, names a row in each
+   * tenant's schema, and the tenant column narrows the criteria.
+   */
+  inCurrentTenant(entry: TrackedEntry): boolean {
+    const keying = this.tenantKeying(entry.entity);
+    if (keying === null) return true;
+    const tenant = MetadataContext.getCurrentTenant();
+    if (keying === "schema") return (entry.context?.tenantId ?? tenant) === tenant;
+    if (MetadataContext.isUnscoped() || tenant === "public") return true;
+    return inTenantOf(entry, () => this.resolveTenantPrefixFromInstance(entry.entity, entry.instance)) === `${tenant}|`;
+  }
+
+  /**
+   * The schema the active context reads `entityClass` in, by its tenant:
+   * undefined when every tenant reads the same table.
+   */
+  tenantSchemaOf(entityClass: ClazzType<any>): string | undefined {
+    return this.tenantKeying(entityClass) === "schema" ? MetadataContext.getCurrentTenant() : undefined;
   }
 
   /**
@@ -1475,7 +1540,10 @@ export class IdentityMapManager {
    * {@link isPureEqualityWhere} before calling for a WHERE that may contain
    * operator objects or AND/OR/NOT combinators.
    */
-  matchesWhere(entry: TrackedEntry, where: ColumnValueMap): boolean | undefined {
+  matchesWhere(
+    entry: Pick<TrackedEntry, "instance" | "snapshot">,
+    where: ColumnValueMap,
+  ): boolean | undefined {
     let known = true;
     for (const [property, value] of Object.entries(where)) {
       const held = property in entry.snapshot ? entry.snapshot[property] : entry.instance[property];
@@ -1544,8 +1612,7 @@ export class IdentityMapManager {
 
   /**
    * Remove a tracked instance from the identity map, tracked entries, and state
-   * map. The identity key is computed from the entry's own pkColumns before the
-   * entry is deleted, so this stays O(1) (no scan of the identity map).
+   * map.
    */
   detachTracked(
     instance: EntityInstance,
@@ -1553,8 +1620,7 @@ export class IdentityMapManager {
   ): void {
     const entry = trackedEntries.get(instance);
     if (entry) {
-      const key = this.buildIdentityKey(entry.entity, instance, entry.pkColumns);
-      this.identityMap.delete(key);
+      this.forgetKey(entry);
       trackedEntries.delete(instance);
     }
     this.stateMap.delete(instance);

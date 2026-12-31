@@ -1,16 +1,19 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { ClazzType } from "../../../utils";
 import { CollectionSnapshot } from "./CollectionTracker";
+import type { InTenant } from "./TenantContext";
 
 /**
  * A tracked entity with its snapshot for dirty checking.
  */
-export interface TrackedEntry {
+export interface TrackedEntry extends InTenant {
   entity: ClazzType<any>;
   instance: any;
   snapshot: Record<string, any>;
   columnNames: string[];
   pkColumns: string[];
+  /** The key the Identity Map holds the instance by */
+  key: string;
   /** Collection snapshots for O2M/M2M diff tracking */
   collectionSnapshots?: CollectionSnapshot[];
   /** When true, skip dirty checking on flush (immutable entity) */

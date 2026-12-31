@@ -595,6 +595,8 @@ SELECT * FROM "owner" WHERE "id" = 3;
 
 Lazy loading is useful when the relation is rarely accessed. If you list 50 cats and only display the owner for the first one, you avoid 49 unnecessary queries.
 
+Under [multi-tenancy](./multi-tenancy.md), the query runs in the tenant the row was read in, also when the property is accessed in another one.
+
 Naming a lazy relation in `relations` loads it with the read like any other relation, so `cat.owner` holds the owner itself (`await cat.owner` keeps working) and its [nested relations](#nested-relations) can be loaded with it.
 
 > **Hint** An unloaded lazy property is non-enumerable, so `JSON.stringify(cat)`, spread, and `Object.keys` skip it without firing a query. Once loaded (or assigned), it becomes a plain enumerable value and serializes normally — serialization always reflects exactly what has been loaded. A failed lazy load rejects callers that `await` it, but a discarded synchronous access never crashes the process with an unhandled rejection.

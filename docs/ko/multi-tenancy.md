@@ -607,7 +607,7 @@ await em.register({
 | 테넌트 컬럼 자체를 쓰는 모든 연산 | `TENANT_MISMATCH`: 자기 행을 다른 테넌트에 넘기는 것도 막습니다. `save()`와 `updateMany()`는 *현재* 테넌트 값이면 통과시키고 `SET` 목록에서 뺍니다. 반면 `createUpdateBuilder().set()`과 `createInsertBuilder().doUpdate()`는 SQL 문이 실행될 때 값이 이미 렌더링되어 있으므로 컬럼 자체를 거부합니다. 이 가드는 테넌트 컨텍스트가 활성인 동안 적용됩니다. 의도적으로 행을 옮기려면 `MetadataContext.runUnscoped()`나 `MetadataContext.run("public", ...)`을 쓰세요 |
 | 테넌트 컬럼이 외래 키에 들어 있는 관계에 테넌트 B의 행을 지정한 쓰기 | `TENANT_MISMATCH`를 던집니다. 외래 키가 테넌트 컬럼 하나뿐인 `tenant` 관계와 `(tenant_id, user_id)` 같은 복합 외래 키를 쓰는 관계에 모두 적용됩니다. 복합 외래 키를 쓰는 관계에서 테넌트 컬럼이 행의 기본 키에도 포함되면 에러 코드가 `INVALID_QUERY`일 수 있습니다. 관계에 `null`을 지정하면 외래 키의 나머지 컬럼만 NULL로 바꾸고 테넌트 컬럼의 값은 유지합니다 |
 | `clear()` | 테넌트 A의 행만 삭제합니다. 테넌트 B의 행은 남습니다 |
-| `@ManyToMany` 조인 테이블의 `attachRelation()` / `detachRelation()` | `attachRelation()`은 `EntityNotFoundError`를 던지고 `detachRelation()`은 `affected: 0`을 반환합니다. 조인 테이블에는 테넌트 컬럼이 없습니다. 그래서 쓰기 전에 두 id를 각자의 테이블에서 테넌트 조건으로 조회합니다. 두 행이 모두 테넌트 A의 것이거나 한쪽이 `@NonTenantEntity()`일 때만 연결을 추가하거나 제거합니다. 쓰기 버퍼가 `flush()`에서 `@ManyToMany` 컬렉션의 변경을 조인 테이블에 반영할 때도 두 id를 같은 방식으로 먼저 조회합니다 |
+| `@ManyToMany` 조인 테이블의 `attachRelation()` / `detachRelation()` | `attachRelation()`은 `EntityNotFoundError`를 던지고 `detachRelation()`은 `affected: 0`을 반환합니다. 조인 테이블에는 테넌트 컬럼이 없습니다. 그래서 쓰기 전에 두 id를 각자의 테이블에서 테넌트 조건으로 조회합니다. 두 행이 모두 테넌트 A의 것이거나 한쪽이 `@NonTenantEntity()`일 때만 연결을 추가하거나 제거합니다. 쓰기 버퍼가 `flush()`에서 `@ManyToMany` 컬렉션의 변경을 조인 테이블에 반영할 때도 두 id를 같은 방식으로 먼저 조회합니다. 이때는 엔티티를 로드한 테넌트의 조건을 씁니다 |
 | `em.query()` raw SQL | 범위 없음: 호출 지점마다 한 번 경고합니다 |
 
 `upsert()`, `batchUpsert()`, `createInsertBuilder().doUpdate()`는 먼저 INSERT를 시도합니다. 그래서 테넌트 컨텍스트가 없으면 항상 거부합니다. 새 행에 채워 넣을 테넌트 값이 없기 때문입니다. `tenantOnMissingContext` 정책과 관계없고 `runUnscoped()`나 `run("public", ...)` 안에서도 마찬가지입니다.
@@ -795,6 +795,8 @@ ORM은 SQL 내용을 읽지 않습니다. 그래서 `tenant_id`로 직접 거르
 ### 1차 캐시 격리
 
 이 전략에서는 쓰기 버퍼의 Identity Map이 캐시 키 앞에 현재 테넌트를 붙입니다. 그래서 테넌트 "acme"에서 `em.findByPK(Post, 1)`을 호출해도 테넌트 "globex"의 캐시된 행을 절대 반환하지 않습니다. `runUnscoped()` 안에서는 Identity Map을 아예 건너뜁니다. 테넌트를 가로질러 읽을 때는 기본 키만으로는 행을 하나로 특정하지 못하기 때문입니다.
+
+flush도 각 행을 그 행의 테넌트에 기록합니다. `search_path`와 `schema_qualified`에서도 같습니다. 자세한 내용은 [여러 테넌트에서 쓰는 버퍼](./write-buffer.md#여러-테넌트에서-쓰는-버퍼)를 참고하세요.
 
 ### Stingerloom이 RLS를 지원하지 않는 이유
 

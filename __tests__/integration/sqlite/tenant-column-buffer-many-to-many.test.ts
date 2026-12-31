@@ -7,8 +7,9 @@
  * itself and sent through `em.query()`:
  *
  *   - nothing checked that both rows belong to the active tenant, so a flush
- *     linked a parent to another tenant's row, or unlinked another tenant's
- *     parent, where `attachRelation()` / `detachRelation()` refuse;
+ *     linked a parent to another tenant's row, where `attachRelation()`
+ *     refuses. The active tenant is that of the parent, whichever one
+ *     `flush()` is called in;
  *   - the ORM told the user that their `em.query()` call bypassed tenant
  *     scoping, at a call site inside the ORM. The read of a lazy collection
  *     raised the same warning.
@@ -172,7 +173,7 @@ describe("[Integration] SQLite: tenant_column buffer @ManyToMany", () => {
     });
   });
 
-  it("leaves the links of another tenant's parent alone", async () => {
+  it("unlinks the rows of a parent in the parent's own tenant", async () => {
     const buf: WriteBuffer = (em as any).buffer();
     const post = await MetadataContext.run("globex", async () => {
       const theirs = await em.save(TbpTag, { label: "theirs" } as any);
@@ -183,15 +184,14 @@ describe("[Integration] SQLite: tenant_column buffer @ManyToMany", () => {
       await buf.flush();
       return created;
     });
-    const before = await pivotRows();
-    expect(before).toHaveLength(1);
+    expect(await pivotRows()).toHaveLength(1);
 
     const result = await MetadataContext.run("acme", async () => {
       post.tags = [];
       return buf.flush();
     });
 
-    expect(result.deletes).toBe(0);
-    expect(await pivotRows()).toEqual(before);
+    expect(result.deletes).toBe(1);
+    expect(await pivotRows()).toEqual([]);
   });
 });

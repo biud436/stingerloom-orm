@@ -448,6 +448,26 @@ The tracked entities go back to where they were before the flush too. The keys, 
 
 Inside an `em.transaction()` that you opened, a flush runs in a `SAVEPOINT` of its own. When it fails and you catch the error, only the rows of that flush are undone. The transaction goes on with what it wrote before.
 
+### One buffer under several tenants
+
+A flush writes each change in the tenant it belongs to, whichever tenant `flush()` is called in:
+
+```typescript
+const buf = em.buffer();
+
+const invoice = await MetadataContext.run("acme", () => buf.findOne(Invoice, { where: { id: 1 } }));
+invoice.paid = true;
+await MetadataContext.run("globex", async () => buf.persist(newInvoice));
+
+await buf.flush(); // UPDATE in "acme" and INSERT in "globex", in one transaction
+```
+
+- A loaded entity is updated, removed and refreshed in the tenant it was loaded in. What its relations cascade to goes there too.
+- `persist()`, `save()`, `delete()`, `updateMany()` and `deleteMany()` run in the tenant they were called in. Under `tenant_column`, `delete()`, `updateMany()` and `deleteMany()` called in `runUnscoped()` reach the rows of every tenant.
+- Work queued outside any tenant takes the tenant of the flush. So does a loaded entity of a shared table, whose row is the same for every tenant.
+
+An entity loaded outside any tenant belongs to the default schema under `search_path` and `schema_qualified`, and is written back there. Under `tenant_column`, flush it outside any tenant or in its own: another tenant's flush fails with `ORM_TENANT_MISMATCH`.
+
 ### preview — Dry run
 
 Before flushing, inspect what operations will execute without touching the database:

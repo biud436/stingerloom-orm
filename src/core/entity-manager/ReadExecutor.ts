@@ -21,6 +21,7 @@ import {
 } from "../ResultTransformer";
 import { injectLazyProxy } from "../LazyLoader";
 import { MetadataContext } from "../../metadata/MetadataContext";
+import { readContext } from "./read-context";
 import { EntityMetadataNotFoundError } from "../../errors/EntityMetadataNotFoundError";
 import { InvalidQueryError } from "../../errors/InvalidQueryError";
 import { assertCompositeKey } from "./CompositeKey";
@@ -1746,7 +1747,7 @@ export class ReadExecutor {
 
         const em = this;
         const proxyWithDeleted = findOption.withDeleted;
-        const hydrationContext = MetadataContext.capture();
+        const hydrationContext = readContext(this.ctx, op.entity);
         injectLazyProxy(item as any, rel.columnName, async () => {
           const result = await MetadataContext.runCaptured(
             hydrationContext,
