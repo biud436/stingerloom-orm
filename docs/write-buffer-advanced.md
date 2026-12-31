@@ -567,7 +567,11 @@ COMMIT;                                  -- products 1 and 3 saved, product 2 sk
 
 If the enclosing `em.transaction()` itself fails after a nested flush succeeded, its rollback reclaims the nested work too — the savepoint is genuinely part of the outer transaction.
 
-Rolling back a savepoint, such as that of an `em.transaction()` with `propagation: "NESTED"`, takes the buffers flushed inside it back to the state before that flush. New instances lose their generated key, and changed entities are dirty again. Entities loaded since then are no longer tracked. Work the flush took off the queues is not queued again, so call `persist()` or `delete()` again to retry it.
+Rolling back a savepoint, such as that of an `em.transaction()` with `propagation: "NESTED"`, takes the buffers flushed inside it back to the state before that flush. New instances lose their generated key, and changed entities are dirty again. Work the flush took off the queues is not queued again, so call `persist()` or `delete()` again to retry it.
+
+An entity that the buffer read inside the savepoint stays tracked, but it may hold values that the rollback took back. The next `findOne()` or `find()` that returns it therefore reads the row again, and so does a flush before it writes a change to it. The same holds when a whole transaction is rolled back and the buffer only read in it.
+
+When a whole transaction is rolled back after a flush in it, the buffer no longer tracks any entity. Load the entities again before you change them.
 
 **Do not skip the `em.transaction()` wrapper.** Without it, every `flush()` opens and commits its own transaction. A nested buffer's SAVEPOINT then spans nothing beyond its own flush: the work commits immediately and independently, and rolling back the "parent" later cannot reclaim it. The buffer logs a warning when a nested `flush()` runs outside an enclosing transaction.
 

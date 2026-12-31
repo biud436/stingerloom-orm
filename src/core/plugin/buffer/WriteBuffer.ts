@@ -41,10 +41,9 @@ import { OrmErrorCode } from "../../../errors/OrmErrorCode";
 import { LazyRelationInjector } from "./LazyRelationInjector";
 import { ambientSessionFor } from "../../../decorators/Transactional";
 import { renderCriteria } from "../../entity-manager/CompositeKey";
-import { runInternalQuery } from "../../entity-manager/internal-query";
 import { rowClassOf } from "../../rowClass";
 import { onOwnTable } from "../../entity-manager/own-table";
-import { savepointRollbackFailure } from "../../../dialects/rollbackFailure";
+import { rollbackToSavepoint } from "../../../dialects/rollbackFailure";
 import type { EntityManager } from "../../EntityManager";
 
 /**
@@ -1072,6 +1071,7 @@ export class WriteBuffer {
     for (const relation of stale) await instance[relation];
     entry.snapshot = this.strategy.snapshot(instance, entry.columnNames);
     entry.collectionSnapshots = this.baselinesOf(instance, entry.entity);
+    this.readAgainAfterRollback(instance);
 
     // Cascade refresh to tracked related entities
     if (this.options.cascade.refresh) {
@@ -1551,7 +1551,8 @@ export class WriteBuffer {
     // flush too. WITHOUT an ambient transaction, this flush opens and
     // commits its own transaction: the SAVEPOINT spans nothing beyond it,
     // and no parent rollback can ever reclaim the committed work.
-    if (this.parent && !ambientSessionFor(em.getConnectionName(), em)) {
+    const joined = ambientSessionFor(em.getConnectionName(), em) !== undefined;
+    if (this.parent && !joined) {
       WriteBuffer.logger.warn(
         "Nested buffer flush() called outside an enclosing transaction: " +
         "this flush commits immediately and independently, so its SAVEPOINT " +
@@ -1570,7 +1571,7 @@ export class WriteBuffer {
         endTurn ??= await this.takeTurn();
         if (!this.hasQueuedWork() && !this.hasPendingWork(true)) return;
         run = this.startRun();
-        await this.inSavepointOfParent(txEm, () => this.writePending(txEm, run!));
+        await this.inSavepoint(joined, () => this.writePending(txEm, run!));
       });
       if (!run) return null;
       this.settleRun(run);
@@ -1585,19 +1586,24 @@ export class WriteBuffer {
     }
   }
 
-  /** Runs `write` in a SAVEPOINT of its own for a nested buffer, and as it is otherwise. */
-  private async inSavepointOfParent(txEm: EntityManager, write: () => Promise<void>): Promise<void> {
-    if (!this.parent) return write();
-    const spName = `sp_nested_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  /**
+   * Runs `write` so that a failure takes back all of it and nothing else.
+   *
+   * A transaction the flush opened itself does that by rolling back. One that
+   * the caller opened goes on when the caller catches the error, and would
+   * keep the rows written before the failure, so the flush takes a SAVEPOINT
+   * in it. A nested buffer always takes one.
+   */
+  private async inSavepoint(joined: boolean, write: () => Promise<void>): Promise<void> {
+    const { em } = this.ctx;
+    const session = ambientSessionFor(em.getConnectionName(), em);
+    if (!session || !(joined || this.parent)) return write();
+    const spName = `sp_${this.parent ? "nested" : "flush"}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    await session.savepoint(spName);
     try {
-      await runInternalQuery(() => txEm.query(`SAVEPOINT ${spName}`));
       await write();
     } catch (error) {
-      try {
-        await runInternalQuery(() => txEm.query(`ROLLBACK TO SAVEPOINT ${spName}`));
-      } catch (rollbackError) {
-        throw savepointRollbackFailure(error, rollbackError);
-      }
+      await rollbackToSavepoint(session, spName, error);
       throw error;
     }
   }
@@ -1686,7 +1692,7 @@ export class WriteBuffer {
       if (!loaded) {
         throw new EntityNotFoundError(
           entry.entity.name,
-          `getReference(${renderCriteria(where)}) wrote to a row that does not exist; the flush was rolled back.`,
+          `The buffer holds a change to ${renderCriteria(where)}, a row that does not exist; the flush was rolled back.`,
         );
       }
       this.hydrateReference(entry.entity, entry.instance, loaded);
@@ -2035,18 +2041,37 @@ export class WriteBuffer {
 
   /**
    * Undoes a flush that went through, after the transaction or the savepoint
-   * it ran in was rolled back. What was loaded since is no longer tracked: it
-   * may hold values that the rollback took back.
+   * it ran in was rolled back. What was loaded since stays tracked, and is
+   * read again before it is used ({@link readAgainAfterRollback}).
    */
   private rewindRun(run: FlushRun, inserted: ReadonlySet<any>): void {
+    // remove() after the flush is work of its own, and its DELETE is still
+    // queued. A row the flush inserted is gone, so nothing is left to delete.
+    const removedSince = [...this.idMap.removedInstances()].filter(
+      (instance) => !run.removed.has(instance) && !inserted.has(instance),
+    );
+    for (const instance of inserted) {
+      const { pkColumns } = this.idMap.getColumnInfo(instance.constructor);
+      if (this.idMap.stateMap.get(instance) === EntityState.REMOVED) {
+        this.cancelQueuedDelete(instance.constructor, instance, pkColumns);
+      }
+    }
+    this.untrackInserted(run, inserted);
     this.restorePreFlushColumnState(run.columns);
-    for (const instance of this.trackedEntries.keys()) this.idMap.stateMap.delete(instance);
-    this.trackedEntries.clear();
-    this.idMap.identityMap.clear();
     this.restorePreFlushTracking(run.tracking);
-    for (const instance of inserted) this.idMap.stateMap.delete(instance);
+    for (const instance of inserted) {
+      if (!this.trackedEntries.has(instance)) this.idMap.stateMap.delete(instance);
+    }
     // The rows are back: a relation that holds one is written again.
     for (const instance of run.removed) this.idMap.stateMap.delete(instance);
+    for (const instance of removedSince) {
+      const entry = this.trackedEntries.get(instance);
+      if (entry) {
+        this.removedEntries.set(instance, entry);
+        this.untrack(instance);
+      }
+      this.idMap.stateMap.set(instance, EntityState.REMOVED);
+    }
   }
 
   /** Stops tracking the instances of `inserted` that `run` began to track. */
@@ -2125,7 +2150,8 @@ export class WriteBuffer {
   /**
    * Puts back what {@link capturePreFlushTracking} kept after a failed
    * flush: the baselines, and the entries a DELETE of that flush took out of
-   * tracking, whose rows the rollback brought back.
+   * tracking, whose rows the rollback brought back. An instance tracked since
+   * gives way when it stands for the row of one that is back.
    */
   private restorePreFlushTracking(kept: PreFlushTracked[]): void {
     const keptInstances = new Set(kept.map((k) => k.instance));
@@ -2144,8 +2170,10 @@ export class WriteBuffer {
       if (k.state === undefined) this.idMap.stateMap.delete(k.instance);
       else this.idMap.stateMap.set(k.instance, k.state);
     }
+    const mapped = new Set(this.idMap.identityMap.values());
     for (const [instance, entry] of trackedDuringFlush) {
-      this.trackedEntries.set(instance, entry);
+      if (mapped.has(instance)) this.trackedEntries.set(instance, entry);
+      else this.idMap.stateMap.delete(instance);
     }
   }
 
@@ -2320,6 +2348,7 @@ export class WriteBuffer {
     this.track(instance);
     // Read in full, as a reference is, before it answers a findOne().
     if (this.idMap.isPartial(entityClass, instance)) this.referenceStubs.add(instance);
+    this.readAgainAfterRollback(instance);
     this.lazyInjector.injectLazyRelations(instance, entityClass);
     return instance;
   }
@@ -2437,8 +2466,18 @@ export class WriteBuffer {
     stub: any,
     loaded: any,
   ): void {
-    const { columnNames } = this.idMap.getColumnInfo(entityClass);
+    const { columnNames, pkColumns } = this.idMap.getColumnInfo(entityClass);
     const entry = this.trackedEntries.get(stub);
+    const version = this.idMap.getVersionColumn(entityClass);
+    if (
+      entry && version && loaded[version] > entry.snapshot[version] &&
+      this.strategy.diff(stub, entry.snapshot, columnNames, pkColumns)
+    ) {
+      // Somebody else changed the row after it was read. The pending change
+      // was made against the old version, and its UPDATE has to say so.
+      this.referenceStubs.delete(stub);
+      return;
+    }
     // A relation read with a `select` of its own gives some of the columns,
     // and leaves the rest to the next read.
     const read = columnNames.filter((col) => loaded[col] !== undefined);
@@ -2456,6 +2495,23 @@ export class WriteBuffer {
     } else {
       this.track(stub);
     }
+    this.readAgainAfterRollback(stub);
+  }
+
+  /**
+   * `instance` was just read. If that read ran in a transaction which is
+   * rolled back later, it may have seen rows the rollback takes back. The
+   * instance is then as good as a reference: the next findOne() reads its row
+   * instead of answering from the cache, and so does a flush that writes it.
+   */
+  private readAgainAfterRollback(instance: any): void {
+    const { em } = this.ctx;
+    ambientSessionFor(em.getConnectionName(), em)?.onRollback(() => {
+      // A removed instance is tracked again when it is persisted.
+      if (this.trackedEntries.has(instance) || this.removedEntries.has(instance)) {
+        this.referenceStubs.add(instance);
+      }
+    });
   }
 
   /**

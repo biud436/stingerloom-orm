@@ -3,6 +3,7 @@ import "reflect-metadata";
 import { EntityManager } from "../../src/core/EntityManager";
 import { OrmErrorCode } from "../../src/errors/OrmErrorCode";
 import { OrmError } from "../../src/errors/OrmError";
+import { runInSession } from "../../src/decorators/Transactional";
 import { bufferPlugin } from "../../src/core/plugin/buffer/bufferPlugin";
 import { WriteBuffer } from "../../src/core/plugin/buffer/WriteBuffer";
 import {
@@ -4300,93 +4301,86 @@ describe("Buffer Plugin", () => {
       expect(nested).not.toBe(buf);
     });
 
-    it("nested flush should execute SAVEPOINT and operations", async () => {
+    /** Runs em.transaction() callbacks in a session that notes what it is asked for. */
+    const recordSession = (em: any, rollbackTo: () => Promise<unknown> = async () => undefined) => {
+      const calls: string[] = [];
+      const session = {
+        connectionName: em.getConnectionName(),
+        savepoint: jest.fn(async (name: string) => void calls.push(`SAVEPOINT ${name}`)),
+        rollbackTo: jest.fn(async (name: string) => {
+          calls.push(`ROLLBACK TO ${name}`);
+          await rollbackTo();
+        }),
+        onRollback: jest.fn(),
+        onTransactionEnd: jest.fn(),
+      };
+      jest.spyOn(em, "transaction").mockImplementation(async (cb: any) => {
+        calls.push("begin");
+        const result = await runInSession(session as any, () => cb(em));
+        calls.push("end");
+        return result;
+      });
+      return { calls, session };
+    };
+    const newUser = () => Object.assign(new User(), { name: "Alice", email: "a@b.c" });
+    const saveWithKey = async (_e: any, data: any) => ({ ...data, id: data.id ?? 1 });
+
+    it("nested flush runs in a SAVEPOINT of the transaction", async () => {
       const em = createExtendedEm(User);
-      jest.spyOn(em, "transaction").mockImplementation(async (cb) => cb(em as any));
-      jest.spyOn(em, "save").mockImplementation(async (_e: any, data: any) => ({
-        ...data, id: data.id ?? 1,
-      }));
-      const querySpy = jest.spyOn(em, "query").mockResolvedValue([]);
+      jest.spyOn(em, "save").mockImplementation(saveWithKey);
+      const { calls } = recordSession(em);
 
-      const buf = em.buffer();
-      const nested = buf.beginNested();
+      const nested = em.buffer().beginNested();
+      nested.persist(newUser());
 
-      const user = Object.assign(new User(), { name: "Alice", email: "a@b.c" });
-      nested.persist(user);
-
-      const result = await nested.flush();
-      expect(result.inserts).toBe(1);
-
-      // Should have executed SAVEPOINT
-      expect(querySpy).toHaveBeenCalledWith(
-        expect.stringContaining("SAVEPOINT"),
-      );
+      expect((await nested.flush()).inserts).toBe(1);
+      expect(calls).toEqual(["begin", expect.stringMatching(/^SAVEPOINT sp_nested_\w+$/), "end"]);
     });
 
     it("nested flush failure should ROLLBACK TO SAVEPOINT", async () => {
       const em = createExtendedEm(User);
-      jest.spyOn(em, "transaction").mockImplementation(async (cb) => cb(em as any));
       jest.spyOn(em, "save").mockRejectedValue(new Error("DB error"));
-      const querySpy = jest.spyOn(em, "query").mockResolvedValue([]);
+      const { session } = recordSession(em);
 
-      const buf = em.buffer();
-      const nested = buf.beginNested();
-
-      const user = Object.assign(new User(), { name: "Alice", email: "a@b.c" });
-      nested.persist(user);
+      const nested = em.buffer().beginNested();
+      nested.persist(newUser());
 
       await expect(nested.flush()).rejects.toThrow("DB error");
-
-      // Should have executed ROLLBACK TO SAVEPOINT
-      expect(querySpy).toHaveBeenCalledWith(
-        expect.stringContaining("ROLLBACK TO SAVEPOINT"),
-      );
+      expect(session.rollbackTo).toHaveBeenCalledWith(session.savepoint.mock.calls[0][0]);
     });
 
     it("nested flush fails with the deadlock when the savepoint went with it", async () => {
       const em = createExtendedEm(User);
       const deadlock = Object.assign(new Error("Deadlock found"), { errno: 1213 });
-      jest.spyOn(em, "transaction").mockImplementation(async (cb) => cb(em as any));
       jest.spyOn(em, "save").mockRejectedValue(deadlock);
-      jest.spyOn(em, "query").mockImplementation(async (statement: any) => {
-        if (String(statement).startsWith("ROLLBACK TO")) throw new Error("SAVEPOINT does not exist");
-        return [];
+      recordSession(em, async () => {
+        throw new Error("SAVEPOINT does not exist");
       });
 
       const nested = em.buffer().beginNested();
-      nested.persist(Object.assign(new User(), { name: "Alice", email: "a@b.c" }));
+      nested.persist(newUser());
 
       await expect(nested.flush()).rejects.toBe(deadlock);
     });
 
-    it("nested flush SAVEPOINT should run inside em.transaction (same connection)", async () => {
+    it("a flush takes a SAVEPOINT only in a transaction the caller opened", async () => {
       const em = createExtendedEm(User);
-      const callOrder: string[] = [];
-
-      jest.spyOn(em, "transaction").mockImplementation(async (cb) => {
-        callOrder.push("transaction:start");
-        const result = await cb(em as any);
-        callOrder.push("transaction:end");
-        return result;
-      });
-      jest.spyOn(em, "save").mockImplementation(async (_e: any, data: any) => ({
-        ...data, id: data.id ?? 1,
-      }));
-      jest.spyOn(em, "query").mockImplementation(async (sqlQuery: any) => {
-        if (typeof sqlQuery === "string" && sqlQuery.startsWith("SAVEPOINT")) {
-          callOrder.push("savepoint");
-        }
-        return [];
-      });
-
+      jest.spyOn(em, "save").mockImplementation(saveWithKey);
+      const { calls, session } = recordSession(em);
       const buf = em.buffer();
-      const nested = buf.beginNested();
-      nested.persist(Object.assign(new User(), { name: "A", email: "a@b.c" }));
 
-      await nested.flush();
+      buf.persist(newUser());
+      await buf.flush();
+      expect(calls).toEqual(["begin", "end"]);
 
-      // SAVEPOINT must be inside the transaction
-      expect(callOrder).toEqual(["transaction:start", "savepoint", "transaction:end"]);
+      calls.length = 0;
+      await runInSession(session as any, async () => {
+        await buf.flush();
+        buf.save(User, { name: "b" });
+        await buf.flush();
+      });
+      // The first of the two had nothing to write.
+      expect(calls).toEqual(["begin", expect.stringMatching(/^SAVEPOINT sp_flush_\w+$/), "end"]);
     });
   });
 
