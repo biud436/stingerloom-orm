@@ -15,9 +15,9 @@ export function isIdentifier(name: string): boolean {
   return IDENTIFIER.test(name);
 }
 
-/** Words of a database name: runs of letters and digits. */
+/** Words of a database name: runs of the letters and digits an identifier can hold (not `²`). */
 function words(name: string): string[] {
-  return name.split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 0);
+  return name.split(/[^\p{L}\p{Nd}\p{Nl}]+/u).filter((w) => w.length > 0);
 }
 
 /**
@@ -67,10 +67,21 @@ const RESERVED_CLASS_NAMES = new Set([
 
 /**
  * Property names that do not work as entity fields: a class field cannot be
- * called `constructor`, and `__proto__` in the code-first object literal sets
- * the prototype instead of declaring a field.
+ * called `constructor`, `__proto__` in the code-first object literal sets the
+ * prototype instead of declaring a field, and a field in place of a method
+ * every object has (`toString`) is refused by the type checker on a decorated
+ * property and breaks the code that calls the method.
  */
-const RESERVED_PROPERTY_NAMES = new Set(["constructor", "__proto__"]);
+const RESERVED_PROPERTY_NAMES = new Set([
+  "constructor",
+  "__proto__",
+  "hasOwnProperty",
+  "isPrototypeOf",
+  "propertyIsEnumerable",
+  "toLocaleString",
+  "toString",
+  "valueOf",
+]);
 
 /**
  * `user_profiles` → `UserProfile`. Strips a simple plural (`ies` → `y`,
@@ -97,7 +108,7 @@ function pascalCase(name: string): string {
     .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
     .join("");
   if (joined === "") return "Table";
-  return /^\p{N}/u.test(joined) ? `Table${joined}` : joined;
+  return /^\p{Nd}/u.test(joined) ? `Table${joined}` : joined;
 }
 
 /**
@@ -138,7 +149,7 @@ export function columnNameToPropertyName(columnName: string): string {
       )
       .join("");
   }
-  return /^\p{N}/u.test(name) ? `_${name}` : name;
+  return /^\p{Nd}/u.test(name) ? `_${name}` : name;
 }
 
 /**
@@ -161,6 +172,7 @@ export function fkToPropertyName(columnName: string): string {
  */
 export class PropertyNamer {
   private readonly used = new Set<string>();
+  private readonly joinColumns = new Set<string>();
 
   /** Whether `name` is already taken. */
   has(name: string): boolean {
@@ -168,17 +180,34 @@ export class PropertyNamer {
   }
 
   /**
+   * Keeps the name of a join column that no property declares. The entity
+   * carries its value under that name, and an index refers to it by that name.
+   */
+  reserveJoinColumn(column: string): void {
+    this.joinColumns.add(column);
+  }
+
+  /** {@link claim} for a relation, which may be named like its own join column. */
+  claimRelation(columns: readonly string[], ...preferred: string[]): string {
+    const own = columns.filter((column) => this.joinColumns.delete(column));
+    const name = this.claim(...preferred);
+    for (const column of own) this.joinColumns.add(column);
+    return name;
+  }
+
+  /**
    * Claims the first free name among `preferred` (in order), falling back to
    * the first one with a numeric suffix. Empty and reserved names are skipped.
    */
   claim(...preferred: string[]): string {
+    const isTaken = (name: string) => this.used.has(name) || this.joinColumns.has(name);
     const usable = preferred
       .map((name) => (RESERVED_PROPERTY_NAMES.has(name) ? `${name}_` : name))
       .filter((name) => name !== "" && isIdentifier(name));
     const base = usable[0] ?? "column";
-    let name = usable.find((candidate) => !this.used.has(candidate));
+    let name = usable.find((candidate) => !isTaken(candidate));
     for (let n = 2; name === undefined; n++) {
-      if (!this.used.has(`${base}${n}`)) name = `${base}${n}`;
+      if (!isTaken(`${base}${n}`)) name = `${base}${n}`;
     }
     this.used.add(name);
     return name;

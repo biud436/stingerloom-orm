@@ -83,7 +83,7 @@ describe("readSqliteTableSql", () => {
     "reads nothing from %j",
     (statement) => {
       expect(readSqliteTableSql(statement)).toEqual({
-        checks: [], collations: new Map(), deferredKeys: [], withoutRowid: false,
+        checks: [], collations: new Map(), deferredKeys: [], withoutRowid: false, autoincrement: false,
       });
     },
   );

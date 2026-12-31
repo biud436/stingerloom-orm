@@ -2482,6 +2482,7 @@ export class SchemaRegistrar {
       resolver: this.resolver,
       namingStrategy: this.namingStrategy,
       tableNameOf: (entity) => this.ctx.getNameStrategy(entity),
+      dialect: this.dialect(),
     });
   }
 

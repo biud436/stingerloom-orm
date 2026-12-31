@@ -18,6 +18,7 @@ import {
 } from "./EntityCodeBuilder";
 import type { EntityModel } from "./EntityModel";
 import { lowerTable } from "./lowering/lowerTable";
+import { IndexNaming } from "./lowering/IndexNaming";
 import { classNameToFileName, SchemaNaming } from "./lowering/Naming";
 import { TypeOracle } from "./lowering/TypeSelection";
 import type { SchemaIR, TableIR } from "./SchemaIR";
@@ -137,12 +138,14 @@ export class IntrospectionGenerator {
     const oracle = new TypeOracle(this.types, { schema: this.schema, capabilities });
     const tables = new Map(schema.tables.map((table) => [table.name, table]));
     const naming = new SchemaNaming([...tables.keys()]);
+    const indexNaming = new IndexNaming(schema.tables, this.dialect);
 
     return schema.tables.map((table) => {
       const model = lowerTable(table, {
         types: this.types,
         oracle,
         naming,
+        indexNaming,
         generatedTables: new Set(tables.keys()),
         tables,
       });

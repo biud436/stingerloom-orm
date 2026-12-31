@@ -16,6 +16,7 @@ import {
   TextSize,
 } from "../SchemaIR";
 import {
+  addKeyOption,
   CatalogQueryFn,
   CatalogReader,
   CatalogServerInfo,
@@ -74,7 +75,8 @@ function parseMySqlType(nativeType: string): CanonicalType {
   switch (name) {
     case "tinyint":
       // TINYINT(1) is MySQL's boolean — BOOLEAN is an alias that creates it.
-      return args[0] === 1
+      // An unsigned one holds numbers up to 255.
+      return args[0] === 1 && !unsigned
         ? { kind: "boolean" }
         : { kind: "integer", bytes: 1, unsigned };
     case "bool":
@@ -415,21 +417,27 @@ export class MySqlCatalogReader implements CatalogReader {
   async listTables(): Promise<string[]> {
     const rows = normalizeRows(
       await this.query(
-        "SELECT TABLE_NAME AS table_name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME",
+        "SELECT TABLE_NAME AS table_name FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED') ORDER BY TABLE_NAME",
       ),
     );
     return rows.map((row) => String(field(row, "table_name")));
   }
 
   async readTable(name: string): Promise<TableIR> {
-    return {
+    const { collation, versioned } = await this.readTableOptions(name);
+    const columns = await this.readColumns(name, collation);
+    // MariaDB adds the end of a row's period to the key of its history.
+    const period = new Set(columns.filter((c) => /^row (start|end)$/i.test(c.generatedExpression ?? "")).map((c) => c.name));
+    const table: TableIR = {
       name,
-      columns: await this.readColumns(name),
-      primaryKey: await this.readPrimaryKey(name),
+      columns,
+      primaryKey: (await this.readPrimaryKey(name)).filter((column) => !period.has(column)),
       foreignKeys: await this.readForeignKeys(name),
       indexes: await this.readIndexes(name),
       constraints: await this.readChecks(name),
     };
+    if (versioned) table.versioned = true;
+    return table;
   }
 
   private async readChecks(table: string): Promise<ConstraintIR[]> {
@@ -463,17 +471,23 @@ export class MySqlCatalogReader implements CatalogReader {
     return checks;
   }
 
-  /** The collation a column of the table gets when its definition names none. */
-  private async readTableCollation(table: string): Promise<string | null> {
+  /**
+   * The collation a column of the table gets when its definition names none,
+   * and whether MariaDB keeps the table's old rows.
+   */
+  private async readTableOptions(table: string): Promise<{ collation: string | null; versioned: boolean }> {
     const rows = normalizeRows(
       await this.query(
-        sql`SELECT TABLE_COLLATION AS table_collation FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${table}`,
+        sql`SELECT TABLE_COLLATION AS table_collation, TABLE_TYPE AS table_type FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ${table}`,
       ),
     );
-    return text(field(rows[0], "table_collation"));
+    return {
+      collation: text(field(rows[0], "table_collation")),
+      versioned: text(field(rows[0], "table_type")) === "SYSTEM VERSIONED",
+    };
   }
 
-  private async readColumns(table: string): Promise<ColumnIR[]> {
+  private async readColumns(table: string, tableCollation: string | null): Promise<ColumnIR[]> {
     const { flavor } = await this.server();
     // SELECT * rather than a column list: GENERATION_EXPRESSION and
     // DATETIME_PRECISION do not exist on every supported server version.
@@ -483,7 +497,6 @@ export class MySqlCatalogReader implements CatalogReader {
       ),
     );
     const jsonColumns = flavor === "mariadb" ? await readMariaDbJsonColumns(this.query, table) : new Set<string>();
-    const tableCollation = await this.readTableCollation(table);
 
     return rows.map((row): ColumnIR => {
       const name = String(field(row, "COLUMN_NAME"));
@@ -596,7 +609,7 @@ export class MySqlCatalogReader implements CatalogReader {
       } else {
         index.columns.push(column);
         if (subPart !== null) index.unsupported.push(`prefix length ${subPart} on ${column}`);
-        if (collation === "D") index.unsupported.push(`descending key ${column}`);
+        if (collation === "D") addKeyOption(index, `DESC on ${column}`);
       }
     }
     return [...byName.values()];

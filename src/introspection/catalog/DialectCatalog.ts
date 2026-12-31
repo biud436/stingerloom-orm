@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import type { CommonCapabilities } from "../../dialects/DialectCapabilities";
-import type { CanonicalType, TableIR } from "../SchemaIR";
+import type { CanonicalType, IndexIR, TableIR } from "../SchemaIR";
 import type { IntrospectionDialect } from "../TypeMapper";
 
 /**
@@ -111,6 +111,16 @@ export function num(value: unknown): number | null {
   if (value === null || value === undefined || value === "") return null;
   const n = Number(value);
   return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * Records how an index orders or compares a key column (`DESC on created_at`).
+ * A unique index holds each value once in any order, so it is declared without
+ * the option rather than given up.
+ */
+export function addKeyOption(index: IndexIR, option: string): void {
+  if (index.unique) (index.undeclared ??= []).push(option);
+  else index.unsupported.push(option);
 }
 
 /** A catalog boolean in any of the spellings drivers return. */

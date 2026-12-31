@@ -205,7 +205,7 @@ export class User {
 Things to notice:
 
 - **`name:` options preserve the DB column name** (`access_key`, `is_valid`) so the generated entity round-trips under the default identity NamingStrategy. Without this, applying the entity would create an `accessKey` column instead of `access_key`.
-- **TINYINT(1) is recognized as `boolean`**; other TINYINT widths are small integers.
+- **TINYINT(1) is recognized as `boolean`**; other TINYINT widths, and `TINYINT(1) UNSIGNED`, are small integers.
 - **`INT UNSIGNED` is flagged.** The ORM has no unsigned integer type, so the entity would create a signed `INT` — the note says exactly that, with both spellings.
 - **`created_at` / `updated_at` are emitted as timestamp decorators**, and the database default and `ON UPDATE` those decorators take over from are named in notes rather than dropped silently.
 - **The FK column `profile_id` is not a `@Column`** — it's expressed via `@ManyToOne` + `@RelationColumn`, which carries the FK column's own name, type and nullability, and the constraint's `ON DELETE SET NULL`.
@@ -304,6 +304,7 @@ The mechanisms this rests on:
 | Expressions are stored without their outer parentheses | Catalogs disagree on keeping them; the ORM adds exactly one pair back |
 | A primary key is never emitted as nullable | SQLite reports `notnull = 0` for an `INTEGER PRIMARY KEY` rowid alias |
 | Class names avoid globals and imported names (`errors` → `ErrorEntity`), and two tables never share a class or file | `design:type` metadata refers to `Error`, `Date`, …; `user` and `users` would overwrite each other |
+| Property names avoid the methods every object has (`to_string` → `toString_`) and the names of join columns that only a relation declares | The entity carries the value of such a join column under the column's name |
 
 This guarantees that you can introspect a legacy database, commit the entities, and have CI/CD reapply them to a staging database with identical results.
 
@@ -318,16 +319,19 @@ Some things genuinely cannot survive the trip. Except for column order, the name
 | A composite foreign key that does not reference the target's whole primary key | Its columns stay plain columns; the note names the constraint to recreate in a migration |
 | A foreign key to a table that is not generated (excluded, or in another schema) | Kept as a plain column instead of a relation that would import a class that does not exist |
 | A foreign key to a column that is not unique (MariaDB, and MySQL before 8.4, allow one) | Declared and flagged: the relation loads only one of the rows that share a value |
-| A partial, expression, full-text, prefix-length, descending, `INCLUDE` or non-btree index | Not declared — recreating it without that part would build a different index (a broader unique one, even). The note gives its definition |
+| A partial, expression, full-text, prefix-length, `INCLUDE` or non-btree index, or one with a collation of its own | Not declared — recreating it without that part would build a different index (a broader unique one, even). The note gives its definition |
+| An index with `DESC`, `NULLS FIRST` / `NULLS LAST` or an operator class | Not declared, with a note that gives its definition. A unique one is declared without the option and flagged, because it keeps values unique in any order |
 | A `CHECK` or `EXCLUDE` constraint | Not declared. The note gives its definition, to recreate it in a migration |
-| `COLLATE` on a column when it differs from the default, `NULLS NOT DISTINCT` on a unique constraint, `DEFERRABLE` on a unique constraint or foreign key, `MATCH FULL` on a composite foreign key | The rest is declared, and the note names the clause left out |
+| `COLLATE` on a column when it differs from the default, `NULLS NOT DISTINCT` on a unique constraint, `DEFERRABLE` on a unique constraint or foreign key, `MATCH FULL` or the column list of `ON DELETE SET NULL (…)` on a composite foreign key | The rest is declared, and the note names the clause left out |
+| A default out of the range of the integer type the entity creates (`INT UNSIGNED DEFAULT 4294967295`) | The column is declared without the default and flagged |
 | A generated (computed) column | Emitted as a plain column and flagged |
 | A default or `ON UPDATE` that a timestamp decorator replaces | Flagged; the ORM fills the column in instead |
 | An identity column that is not a single integer primary key | Flagged |
 | A table without a primary key | Flagged |
 | A SQLite virtual table (FTS5, R*Tree) | Declared as an ordinary table and flagged. The tables it keeps its data in, such as `search_content` for a table `search`, are not generated |
+| A MariaDB table `WITH SYSTEM VERSIONING` | Declared as an ordinary table, which keeps no history, and flagged |
 | Column order | A relation's join column is created after the table's other columns. The columns of a composite primary key are declared in the order of the key |
-| Constraint and index names of foreign keys and single-column property indexes | Regenerated by the ORM's naming strategy |
+| Constraint and index names of foreign keys and single-column property indexes | Regenerated by the ORM's naming strategy. A property index keeps its name when another index has the generated one |
 | `@OneToMany`, `@OneToOne` | Not derivable from one-sided FK introspection — see [Known Limitations](#known-limitations) |
 | Table and column comments, triggers, views, table options (engine, character set, collation, partitioning, `STRICT`, `WITHOUT ROWID`), `DEFERRABLE` and `INCLUDE` on a primary key, and `ON CONFLICT` clauses of SQLite | Not read, so there is no note |
 
@@ -412,7 +416,7 @@ The reader asks the server for its version, so MariaDB's quoted defaults, its `J
 | `JSON`, `UUID` | `json` / `uuid` | `TEXT` / `VARCHAR(36)` | flagged |
 | no declared type, unknown names | by SQLite's affinity rules; `text` when none fits | | flagged |
 
-A single-column `INTEGER PRIMARY KEY` (not `INT PRIMARY KEY`, and not in a `WITHOUT ROWID` table) is SQLite's rowid alias and is emitted as `@PrimaryGeneratedColumn`. A database this ORM created reads back exactly, so the loop is stable from the second generation on.
+A single-column `INTEGER PRIMARY KEY` (not `INT PRIMARY KEY`, and not in a `WITHOUT ROWID` table) is SQLite's rowid alias and is emitted as `@PrimaryGeneratedColumn`. One that is also a foreign key holds the key of another row, so it is a `@PrimaryColumn` unless it is declared `AUTOINCREMENT`. A database this ORM created reads back exactly, so the loop is stable from the second generation on.
 
 ---
 
@@ -512,11 +516,11 @@ The generator reads every non-PK index — `INFORMATION_SCHEMA.STATISTICS` (MySQ
 
 | Index Kind | Emitted As |
 |------------|------------|
-| Single-column non-unique on a plain column | Property-level `@Index()` |
+| Single-column non-unique on a plain column | Property-level `@Index()`. Class-level `@Index([col], name)` when another index has the name the ORM would give it |
 | Single-column UNIQUE | Class-level `@UniqueIndex([col], name)` |
 | Multi-column non-unique, or any index on a relation's join column | Class-level `@Index([col1, col2], name)` |
 | Multi-column UNIQUE | Class-level `@UniqueIndex([col1, col2], name)` |
-| Partial, expression, full-text, prefix, descending, `INCLUDE`, non-btree | Not declared; a note gives its definition |
+| Partial, expression, full-text, prefix, `INCLUDE`, non-btree, non-unique with `DESC`, `NULLS FIRST` / `NULLS LAST` or an operator class | Not declared; a note gives its definition |
 
 An index on the columns of the primary key in the same order is dropped (already handled by `@PrimaryColumn` / `@PrimaryGeneratedColumn`). One that has them in another order is declared. On MySQL, a non-unique index that exactly covers a foreign key's columns is dropped too — InnoDB creates one for every foreign key by itself. PostgreSQL and SQLite do not, so there such an index is the schema's own and is kept.
 

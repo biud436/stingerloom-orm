@@ -117,6 +117,7 @@ describe("MySQL / MariaDB types", () => {
     ["int(10) unsigned", { kind: "integer", bytes: 4, unsigned: true }],
     ["int", int4],
     ["tinyint(1)", { kind: "boolean" }],
+    ["tinyint(1) unsigned", { kind: "integer", bytes: 1, unsigned: true }],
     ["tinyint", { kind: "integer", bytes: 1, unsigned: false }],
     ["tinyint(4)", { kind: "integer", bytes: 1, unsigned: false }],
     ["decimal(10,2)", { kind: "decimal", precision: 10, scale: 2 }],
@@ -257,12 +258,15 @@ describe("PostgresCatalogReader", () => {
     [
       "pg_am",
       () => [
-        { index_name: "idx_title", is_unique: false, method: "btree", predicate: null, definition: "CREATE INDEX idx_title ON public.posts USING btree (title)", column_name: "title", quoted_name: "title", part_definition: "title" },
-        { index_name: "idx_live", is_unique: false, method: "btree", predicate: "(status = 'live'::post_status)", definition: "…", column_name: "title", quoted_name: "title", part_definition: "title" },
-        { index_name: "idx_lower", is_unique: true, method: "btree", predicate: null, definition: "…", column_name: null, quoted_name: null, part_definition: "lower((title)::text)" },
-        { index_name: "idx_tags", is_unique: false, method: "gin", predicate: null, definition: "…", column_name: "tags", quoted_name: "tags", part_definition: "tags" },
-        { index_name: "idx_desc", is_unique: false, method: "btree", predicate: null, definition: "…", column_name: "title", quoted_name: "title", part_definition: "title DESC" },
-        { index_name: "idx_cover", is_unique: false, method: "btree", predicate: null, definition: "CREATE INDEX idx_cover ON public.posts USING btree (org_id) INCLUDE (title)", column_name: "org_id", quoted_name: "org_id", part_definition: "org_id" },
+        { index_name: "idx_title", is_unique: false, method: "btree", predicate: null, definition: "CREATE INDEX idx_title ON public.posts USING btree (title)", column_name: "title", part_definition: "title" },
+        { index_name: "idx_live", is_unique: false, method: "btree", predicate: "(status = 'live'::post_status)", definition: "…", column_name: "title", part_definition: "title" },
+        { index_name: "idx_lower", is_unique: true, method: "btree", predicate: null, definition: "…", column_name: null, part_definition: "lower((title)::text)" },
+        { index_name: "idx_tags", is_unique: false, method: "gin", predicate: null, definition: "…", column_name: "tags", part_definition: "tags" },
+        { index_name: "idx_desc", is_unique: false, method: "btree", predicate: null, definition: "…", column_name: "title", part_definition: "title", is_descending: true, nulls_first: true },
+        { index_name: "uq_desc", is_unique: true, method: "btree", predicate: null, definition: "…", column_name: "title", part_definition: "title", is_descending: true, nulls_first: false },
+        { index_name: "idx_like", is_unique: false, method: "btree", predicate: null, definition: "…", column_name: "title", part_definition: "title", operator_class: "text_pattern_ops" },
+        { index_name: "uq_c", is_unique: true, method: "btree", predicate: null, definition: "…", column_name: "title", part_definition: "title", key_collation: '"C"', nulls_first: true },
+        { index_name: "idx_cover", is_unique: false, method: "btree", predicate: null, definition: "CREATE INDEX idx_cover ON public.posts USING btree (org_id) INCLUDE (title)", column_name: "org_id", part_definition: "org_id" },
       ],
     ],
   ]);
@@ -307,7 +311,11 @@ describe("PostgresCatalogReader", () => {
     expect(idx("idx_live").unsupported).toEqual(["partial index WHERE (status = 'live'::post_status)"]);
     expect(idx("idx_lower").unsupported).toEqual(["expression lower((title)::text)"]);
     expect(idx("idx_tags").unsupported).toEqual(["USING gin"]);
-    expect(idx("idx_desc").unsupported).toEqual(["key part title DESC"]);
+    expect(idx("idx_desc").unsupported).toEqual(["DESC on title"]);
+    expect(idx("idx_like").unsupported).toEqual(["text_pattern_ops on title"]);
+    expect(idx("uq_c").unsupported).toEqual(['COLLATE "C" NULLS FIRST on title']);
+    // Values are unique in any order, so this one is declared without its own.
+    expect(idx("uq_desc")).toMatchObject({ unsupported: [], undeclared: ["DESC NULLS LAST on title"] });
     expect(idx("idx_cover").unsupported).toEqual(["INCLUDE (title)"]);
   });
 
@@ -322,7 +330,7 @@ describe("PostgresCatalogReader", () => {
         { constraint_name: "fk_b", column_name: "code", referenced_schema: "app", referenced_table: "b", referenced_column: "id", update_action: "a", delete_action: "a", match_full: false, is_deferrable: true, is_deferred: true },
       ]],
       ["pg_am", () => [
-        { index_name: "uq", is_unique: true, is_deferrable: true, nulls_not_distinct: "true", method: "btree", predicate: null, definition: "…", column_name: "code", quoted_name: "code", part_definition: "code" },
+        { index_name: "uq", is_unique: true, is_deferrable: true, nulls_not_distinct: "true", method: "btree", predicate: null, definition: "…", column_name: "code", part_definition: "code" },
       ]],
       ["contype IN ('c', 'x')", () => [{ constraint_name: "code_set", definition: "CHECK (code <> ''::text)" }]],
     ]);
@@ -474,10 +482,10 @@ describe("MySqlCatalogReader", () => {
     expect(columns.map((c) => c.collation)).toEqual([undefined, undefined, "utf8mb4_bin", undefined]);
   });
 
-  it("lists base tables only", async () => {
+  it("lists tables, versioned ones too, and no views", async () => {
     const { fn, seen } = reader("8.0.36");
     await new MySqlCatalogReader(fn).listTables();
-    expect(seen[0]).toContain("TABLE_TYPE = 'BASE TABLE'");
+    expect(seen[0]).toContain("TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')");
   });
 
   it("resolves the server's capabilities from its version", async () => {
