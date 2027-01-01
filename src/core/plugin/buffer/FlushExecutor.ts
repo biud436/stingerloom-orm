@@ -74,6 +74,7 @@ export class FlushExecutor {
   resetPendingForeignKeys(): void {
     this.pendingForeignKeys = [];
     this.awaitingKey = new Set();
+    this.undecidedDeletes.clear();
   }
 
   /** The instances whose relations hold a row without its key yet. */
@@ -573,7 +574,7 @@ export class FlushExecutor {
     trackedEntries: Map<EntityInstance, TrackedEntry>,
   ): Promise<Array<{ tracked: TrackedEntry; relations: string[] }>> {
     if (!this.idMap.isPureEqualityWhere(entry.where) || !this.idMap.isPlainSetData(entry.set)) {
-      this.detachAllTrackedOfEntity(entry.entity, trackedEntries);
+      this.releaseAllOfEntity(entry.entity, trackedEntries);
       return [];
     }
     const synced = new Map<TrackedEntry, string[]>();
@@ -583,7 +584,7 @@ export class FlushExecutor {
         tracked,
         this.idMap.asHeldBy(entry.entity, tracked.entity, entry.where),
       );
-      if (matches === undefined) this.idMap.detachTracked(tracked.instance, trackedEntries);
+      if (matches === undefined) this.idMap.release(tracked, trackedEntries);
       if (!matches) continue;
       const set = this.idMap.asHeldBy(entry.entity, tracked.entity, entry.set);
       Object.assign(tracked.instance, set);
@@ -634,10 +635,7 @@ export class FlushExecutor {
   /**
    * After a bulk DELETE, evict tracked instances whose rows were removed.
    *
-   * A plain equality WHERE evicts exactly the matching tracked instances; an
-   * operator/combinator WHERE conservatively detaches every tracked instance of
-   * this entity (the DB decided which rows were deleted, and keeping any stale
-   * identity-map entry risks a later phantom cache hit).
+   * See {@link evictTrackedMatching}.
    */
   evictTrackedAfterBulkDelete(
     entry: BulkDeleteEntry,
@@ -649,11 +647,9 @@ export class FlushExecutor {
   /**
    * Evict the Identity-Map entries a DELETE of `entity` WHERE `where` removed.
    *
-   * A plain equality WHERE evicts the matching tracked instances, and those
-   * only the database can tell about; an operator/combinator WHERE
-   * conservatively detaches every tracked instance of
-   * this entity (the DB decided which rows were deleted, and keeping a stale
-   * identity-map entry risks a later phantom cache hit of a deleted row).
+   * A plain equality WHERE evicts the matching tracked instances. Which ones
+   * an operator/combinator WHERE matched, or a value the database may compare
+   * in its own way, only the database can tell: {@link evictGoneRows} asks it.
    *
    * Shared by the bulk-DELETE path and the regular queued-DELETE path
    * (`buf.delete(entity, criteria)` and cascade deletes) so both keep the
@@ -669,31 +665,37 @@ export class FlushExecutor {
     ownRow = false,
   ): void {
     if (!this.idMap.isPureEqualityWhere(where)) {
-      this.detachAllTrackedOfEntity(entity, trackedEntries);
+      this.undecidedDeletes.add(entity);
       return;
     }
-    const toEvict: EntityInstance[] = [];
+    const toEvict: TrackedEntry[] = [];
     for (const tracked of trackedEntries.values()) {
       if (!this.idMap.coveredBy(entity, tracked, ownRow) || !this.idMap.inCurrentTenant(tracked)) continue;
       const held = this.idMap.asHeldBy(entity, tracked.entity, where);
-      if (this.idMap.matchesWhere(tracked, held) !== false) toEvict.push(tracked.instance);
+      const matches = this.idMap.matchesWhere(tracked, held);
+      if (matches) toEvict.push(tracked);
+      else if (matches === undefined) this.undecidedDeletes.add(entity);
     }
-    for (const instance of toEvict) {
-      this.idMap.detachTracked(instance, trackedEntries);
-    }
+    for (const tracked of toEvict) this.idMap.release(tracked, trackedEntries, true);
   }
+
+  /** The classes of which a DELETE of the running flush may have removed rows that nothing in memory shows. */
+  private readonly undecidedDeletes = new Set<ClazzType<any>>();
 
   /**
    * Evicts the tracked instances of `classes` whose rows are gone. `delete()`
    * cascades to rows the flush never names, so the table is asked which of
-   * the tracked ones are left.
+   * the tracked ones are left. So it is for a DELETE that
+   * {@link evictTrackedMatching} could not decide.
    */
   async evictGoneRows(
     txEm: EntityManager,
     classes: Iterable<ClazzType<any>>,
     trackedEntries: Map<EntityInstance, TrackedEntry>,
   ): Promise<void> {
-    const lookUps = [...classes].flatMap((entity) =>
+    const asked = new Set([...classes, ...this.undecidedDeletes]);
+    this.undecidedDeletes.clear();
+    const lookUps = [...asked].flatMap((entity) =>
       byTenant([...trackedEntries.values()].filter((entry) => this.idMap.coveredBy(entity, entry)), new Map())
         .map((tenant) => ({ ...tenant, entity })));
     for (const lookUp of lookUps) {
@@ -723,27 +725,25 @@ export class FlushExecutor {
               this.idMap.keySpaceOf(entity, row) === keySpace &&
               pkColumns.every((pk) => sameKeyValue(row[pk], entry.instance[pk])),
           );
-          if (!exists) this.idMap.detachTracked(entry.instance, trackedEntries);
+          if (!exists) this.idMap.release(entry, trackedEntries, true);
         }
       }
     }
   }
 
   /**
-   * Detach every tracked instance of a given entity class — used to
-   * conservatively invalidate the identity map after a bulk op whose WHERE
-   * clause cannot be matched precisely in memory.
+   * Stops tracking every instance of a given entity class — used to
+   * conservatively invalidate the identity map after a bulk UPDATE whose
+   * WHERE clause cannot be matched precisely in memory.
    */
-  private detachAllTrackedOfEntity(
+  private releaseAllOfEntity(
     entity: ClazzType<any>,
     trackedEntries: Map<EntityInstance, TrackedEntry>,
   ): void {
-    const toDetach: EntityInstance[] = [];
-    for (const tracked of trackedEntries.values()) {
-      if (this.idMap.coveredBy(entity, tracked) && this.idMap.inCurrentTenant(tracked)) toDetach.push(tracked.instance);
-    }
-    for (const instance of toDetach) {
-      this.idMap.detachTracked(instance, trackedEntries);
+    for (const tracked of [...trackedEntries.values()]) {
+      if (this.idMap.coveredBy(entity, tracked) && this.idMap.inCurrentTenant(tracked)) {
+        this.idMap.release(tracked, trackedEntries);
+      }
     }
   }
 

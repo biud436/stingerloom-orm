@@ -599,7 +599,7 @@ post.title = "New title";
 await buf.flush(); // the comment belongs to otherPost, although post.comments still holds it
 ```
 
-The flush does not take the child out of the loaded collection it leaves. That collection no longer gives the child its key, and with `orphanRemoval`, taking the child out of it does not delete the row. A child whose relation is `null` has no parent, so taking it out does delete it.
+The flush does not take the child out of the loaded collection it leaves. That collection no longer gives the child its key, so set the relation to move the child back. And with `orphanRemoval`, taking the child out of it does not delete the row. A child whose relation is `null` has no parent, so taking it out does delete it.
 
 On a relation with `cascade: ["insert"]`, you can also `persist()` a child yourself and add it to a parent's collection. The flush inserts it once, with the parent's key in its join column, whichever of the two you queued first. This holds for a loaded parent and for one you `persist()` in the same flush.
 
