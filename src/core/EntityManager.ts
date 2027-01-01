@@ -21,8 +21,9 @@ import { resolveWhereClause } from "./WhereResolver";
 import { ISelectOption } from "../dialects/ISelectOption";
 import { IDataSource } from "../dialects/IDataSource";
 import { Sql, isSqlFragment } from "../utils/sqlTag";
+import { dateColumnValue } from "../utils/CalendarDay";
 import { isRowShape, type RowQuery, type RowShape } from "../schema/defineRow";
-import { attachWhereValueTransform } from "./WhereValueTransform";
+import { attachWhereValueTransform, lazyDayKeys } from "./WhereValueTransform";
 import { BaseRepository } from "./BaseRepository";
 import { BaseEntityManager } from "./BaseEntityManager";
 import { QueryResult } from "../types/QueryResult";
@@ -2490,8 +2491,8 @@ export class EntityManager implements BaseEntityManager {
   }
 
   private transformWriteValue(col: ColumnMetadata, rawValue: any): any {
-    if (col.transformer?.to) return col.transformer.to(rawValue);
     const type = col.options?.type;
+    if (col.transformer?.to) return dateColumnValue(type, col.transformer.to(rawValue));
     if (type) {
       const regTo = ColumnTypeRegistry.getInstance().getTransformer(type)?.to;
       if (regTo) return regTo(rawValue);
@@ -2501,6 +2502,7 @@ export class EntityManager implements BaseEntityManager {
       if (type === "array" && !this.isPostgres()) {
         return typeof rawValue === "string" ? rawValue : defaultJsonColumnWrite(rawValue);
       }
+      return dateColumnValue(type, rawValue);
     }
     return rawValue;
   }
@@ -2546,7 +2548,15 @@ export class EntityManager implements BaseEntityManager {
     }
 
     const map = buildSharedPropertyToColumnMap(metadata, this.resolver);
-    attachWhereValueTransform(map, metadata.columns, lockDialectOf(this._ctx));
+    const { target } = metadata;
+    // More names than columns: join columns that no @Column declares.
+    const undeclared = target && cacheable && map.size > metadata.columns.length;
+    attachWhereValueTransform(
+      map,
+      metadata.columns,
+      lockDialectOf(this._ctx),
+      undeclared ? lazyDayKeys(() => this.resolver.dayKeys(target)) : undefined,
+    );
     if (byMetadata) byMetadata.set(metadata, map);
     return map;
   }
@@ -2587,7 +2597,13 @@ export class EntityManager implements BaseEntityManager {
       }
       columns.push(...subMetadata.columns);
     }
-    attachWhereValueTransform(map, columns, lockDialectOf(this._ctx));
+    attachWhereValueTransform(
+      map,
+      columns,
+      lockDialectOf(this._ctx),
+      lazyDayKeys(() => new Set(this.inheritanceResolver.getConcreteEntities(entity).concat(entity)
+        .flatMap((member) => [...this.resolver.dayKeys(member)]))),
+    );
     byMetadata.set(metadata, map);
     return map;
   }

@@ -5,6 +5,8 @@ import {
   attachWhereValueTransform,
   attachedWhereValueTransform,
   aggregateFromStored,
+  comparesByDay,
+  lazyDayKeys,
 } from "../WhereValueTransform";
 import { lockDialectOf } from "../LockClause";
 import type { EntityManager } from "../EntityManager";
@@ -16,6 +18,7 @@ import type { JsonPathCondition } from "../expressions/JsonPathExpression";
 import type { ConditionLike, ColumnResolver } from "../expressions/ConditionLike";
 import { resolveConditionInput } from "../expressions/conditionInput";
 import { withColumnNames } from "../expressions/bareColumnRef";
+import { withDayColumns } from "../expressions/columnOperand";
 import type {
   AggregateExpression,
   AggregateCondition,
@@ -356,9 +359,12 @@ export abstract class SelectQueryBuilderCore<T> {
     this.alias = alias;
     this.em = em;
     builderInternals.set(this, {
-      columnResolver: withColumnNames(
-        (ref) => this.resolveColumn(ref),
-        (ref) => this.namesColumn(ref),
+      columnResolver: withDayColumns(
+        withColumnNames(
+          (ref) => this.resolveColumn(ref),
+          (ref) => this.namesColumn(ref),
+        ),
+        (ref) => this.comparesByDay(ref),
       ),
       toStoredOperand: (ref, value) => this.toStoredOperand(ref, value),
       toStoredOperands: (ref, values) => this.toStoredOperands(ref, values),
@@ -504,7 +510,16 @@ export abstract class SelectQueryBuilderCore<T> {
       emInternals(this.em).resolver,
     );
     const ctx = emInternals(this.em)._ctx;
-    attachWhereValueTransform(map, metadata.columns, ctx && lockDialectOf(ctx));
+    const { resolver } = emInternals(this.em);
+    const { target } = metadata;
+    // More names than columns: join columns that no @Column declares.
+    const undeclared = target && resolver && map.size > metadata.columns.length;
+    attachWhereValueTransform(
+      map,
+      metadata.columns,
+      ctx && lockDialectOf(ctx),
+      undeclared ? lazyDayKeys(() => resolver.dayKeys(target)) : undefined,
+    );
     return map;
   }
 
@@ -679,6 +694,13 @@ export abstract class SelectQueryBuilderCore<T> {
    * through the column's `transformer.to`, so it is compared in the stored
    * representation. `null` and raw `sql` operands are left as written.
    */
+  private comparesByDay(ref: string): boolean {
+    const dot = ref.indexOf(".");
+    return dot > 0
+      ? comparesByDay(this.aliasRegistry.get(ref.substring(0, dot))?.propertyToColumnMap, ref.substring(dot + 1))
+      : comparesByDay(this.propertyToColumnMap, ref);
+  }
+
   private toStoredOperand(ref: string, value: any): any {
     if (
       value === null ||

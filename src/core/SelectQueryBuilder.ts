@@ -17,6 +17,7 @@ import {
   type ColumnResolver,
 } from "./expressions/ConditionLike";
 import { resolveConditionInput } from "./expressions/conditionInput";
+import { columnOperand } from "./expressions/columnOperand";
 import { OrderExpression, isOrderExpression } from "./expressions/OrderExpression";
 import { resolveColumnOrExpression } from "./expressions/bareColumnRef";
 import {
@@ -800,7 +801,8 @@ export class SelectQueryBuilder<
   whereNotIn(column: ColumnOf<T>, values: any[]): this;
   whereNotIn(column: string, values: any[]): this;
   whereNotIn(column: string, values: any[]): this {
-    this.whereClauses.push(Conditions.notIn(this.resolveColumn(column), values));
+    const operands = columnOperand(internalState(this).columnResolver, column, values);
+    this.whereClauses.push(Conditions.notIn(this.resolveColumn(column), operands));
     return this;
   }
 
@@ -830,7 +832,8 @@ export class SelectQueryBuilder<
   whereBetween(column: ColumnOf<T>, min: any, max: any): this;
   whereBetween(column: string, min: any, max: any): this;
   whereBetween(column: string, min: any, max: any): this {
-    this.whereClauses.push(Conditions.between(this.resolveColumn(column), min, max));
+    const [low, high] = columnOperand(internalState(this).columnResolver, column, [min, max]);
+    this.whereClauses.push(Conditions.between(this.resolveColumn(column), low, high));
     return this;
   }
 

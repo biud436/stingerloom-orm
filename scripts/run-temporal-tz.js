@@ -17,7 +17,7 @@ const { spawnSync } = require("node:child_process");
 const TIMEZONES = ["UTC", "Asia/Seoul", "America/New_York", "Asia/Kolkata"];
 
 const PATTERN =
-  "(integration/sqlite/(temporal|soft-delete|cursor-pagination|getcursor)|unit/(temporal|timestamptz|create-update-timestamp))";
+  "(integration/sqlite/(temporal|date-column|soft-delete|cursor-pagination|getcursor)|unit/(temporal|calendar-day|timestamptz|create-update-timestamp))";
 
 const extraArgs = process.argv.slice(2);
 const failures = [];

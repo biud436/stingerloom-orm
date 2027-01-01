@@ -316,6 +316,16 @@ SQLite has one connection. Overlapping transactions on it used to interleave, so
 
 A transaction that awaits work running outside it, such as a promise another request created, holds the connection that work waits for, so both wait until the timeout. Do that work inside the callback or after the transaction ([Transactions on SQLite](./transactions.md#transactions-on-sqlite)).
 
+### A `date` column on SQLite stores the day
+
+In 3.x a `date` column on SQLite stored the instant of the `Date`, so midnight in Seoul became `2026-12-31T15:00:00.000Z`. It now stores the local day, `2027-01-01`, as MySQL and PostgreSQL do, and conditions compare by that day ([`date` columns on SQLite](./timezone.md#date-columns-on-sqlite)). The `from` of a `transformer` on such a column gets this text, and `new Date("2027-01-01")` reads it as midnight UTC.
+
+Rows that 3.x wrote are still read as the same date, but conditions no longer find them, and neither does `save()` when the date is part of the primary key. Convert each `date` column once, foreign keys to a date included. Run the statement in the time zone the application runs in:
+
+```sql
+UPDATE events SET day = date(day, 'localtime') WHERE day LIKE '%Z';
+```
+
 ### `em.pipe()` skips soft-deleted rows
 
 The raw pipeline read every row, soft-deleted ones included, and rejected `withDeleted`. It now hides rows whose `@DeletedAt` column is set, as `find()` does, in every batch and in `count()`. A pipeline that has to read every row, such as a full export or a purge job, passes the new option:

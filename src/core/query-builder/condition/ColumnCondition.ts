@@ -2,6 +2,7 @@
 import sql, { Sql, raw } from "../../../utils/sqlTag";
 import { Conditions } from "../../Conditions";
 import type { ConditionLike } from "../../expressions/ConditionLike";
+import { columnOperand } from "../../expressions/columnOperand";
 import { LogicalCondition } from "../../expressions/LogicalCondition";
 import type { DialectExpression } from "../../../dialects/DialectExpression";
 
@@ -101,7 +102,8 @@ export class ColumnCondition implements ConditionLike {
     if (this.dialectRenderer) {
       return this.dialectRenderer(qualified, dialect);
     }
-    const value = this.resolveValue(this.value, resolveColumn, dialect);
+    const operand = columnOperand(resolveColumn, this.ref, this.value);
+    const value = this.resolveValue(operand, resolveColumn, dialect);
     switch (this.operator) {
       case "=":
         if (value === null) return Conditions.isNull(qualified);
@@ -131,7 +133,7 @@ export class ColumnCondition implements ConditionLike {
         }
         return Conditions.in(
           qualified,
-          (this.value as unknown[]).map((v) =>
+          (operand as unknown[]).map((v) =>
             this.resolveValue(v, resolveColumn, dialect),
           ),
         );
@@ -142,7 +144,7 @@ export class ColumnCondition implements ConditionLike {
         }
         return Conditions.notIn(
           qualified,
-          (this.value as unknown[]).map((v) =>
+          (operand as unknown[]).map((v) =>
             this.resolveValue(v, resolveColumn, dialect),
           ),
         );

@@ -1,12 +1,13 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { InvalidQueryError } from "../../errors/InvalidQueryError";
+import { CalendarDay } from "../../utils/CalendarDay";
 
 /**
  * Sanitizes bind values for better-sqlite3, which accepts only
  * number | string | bigint | Buffer | null as a positional parameter:
  *
  * - boolean `true`/`false` → `1`/`0`
- * - Date objects → ISO 8601 string
+ * - Date objects → ISO 8601 string, the value of a `date` column → `YYYY-MM-DD`
  * - undefined → null
  * - an array → rejected with `InvalidQueryError`
  *
@@ -26,6 +27,7 @@ export function sanitizeSqliteBindValues(values?: any[]): any[] | undefined {
   if (!values) return values;
   return values.map((v, i) => {
     if (typeof v === "boolean") return v ? 1 : 0;
+    if (v instanceof CalendarDay) return v.toDayString();
     if (v instanceof Date) return v.toISOString();
     if (v === undefined) return null;
     if (Array.isArray(v)) {

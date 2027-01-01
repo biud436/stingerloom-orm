@@ -6,7 +6,7 @@ Every temporal value the ORM writes is bound to the statement as a JavaScript `D
 
 **The ORM never formats a date into a string before binding it.** `save`, `saveMany`, `insertMany`, `insertManyAndReturn`, `upsert`, `batchUpsert`, `update`, `updateMany`, `@CreateTimestamp`, `@UpdateTimestamp` and the query builder all bind the `Date` itself.
 
-That matters because a hand-rolled format loses information. Before 2.0.0 the batch paths and the automatic timestamp columns formatted dates as `YYYY-MM-DD HH:MM:SS` in the process's local timezone: no offset, no milliseconds. The single-row paths bound the `Date`, so one column could hold two encodings, and a row written by `insertMany` came back with its milliseconds zeroed. Binding the `Date` everywhere removes that split.
+That matters because a hand-rolled format loses information. Before 2.0.0 the batch paths and the automatic timestamp columns formatted dates as `YYYY-MM-DD HH:MM:SS` in the process's local timezone: no offset, no milliseconds. The single-row paths bound the `Date`, so one column could hold two encodings, and a row written by `insertMany` came back with its milliseconds zeroed. Binding the `Date` everywhere removes that split. The one exception is a [`date` column on SQLite](#date-columns-on-sqlite).
 
 ## What each driver stores
 
@@ -15,6 +15,17 @@ That matters because a hand-rolled format loses information. Before 2.0.0 the ba
 | SQLite | ISO-8601 UTC text with milliseconds (`2026-03-01T12:34:56.789Z`) | better-sqlite3 accepts only numbers, strings, bigints, buffers and null, so the connector serializes with `toISOString()` |
 | MySQL / MariaDB | `YYYY-MM-DD HH:MM:SS[.fff]` in the connection timezone | mysql2 converts with the connection's [`timezone` option](#the-timezone-option); without it, in the Node process timezone |
 | PostgreSQL | An ISO-8601 string carrying the offset | `timestamptz` stores the instant; `timestamp` stores the wall time it resolves to |
+
+### `date` columns on SQLite
+
+SQLite has no date type, so a `date` column is a text column there. The ORM stores the local day of the `Date` in it as `YYYY-MM-DD`, the day that a `DATE` column on MySQL or PostgreSQL takes from the same value. Conditions compare by that day too, in a `where` object and in the query builder:
+
+```typescript
+await em.save(Event, { day: new Date(2027, 0, 1, 15, 30) }); // stores "2027-01-01"
+await em.find(Event, { where: { day: new Date(2027, 0, 1) } }); // finds it
+```
+
+Text is stored and compared as you wrote it. Inside a raw `sql` fragment or a function such as `coalesce()`, the ORM does not know which column a `Date` is for and binds the instant, so write the day as text there: ``sql`day = ${"2027-01-01"}` ``.
 
 ## What you read back
 
@@ -58,7 +69,7 @@ await em.register({
 | --- | --- | --- |
 | PostgreSQL | Runs `SET TIME ZONE` on every new connection | `"Z"` or `"UTC"`, an offset such as `"+09:00"`, an IANA zone name such as `"Asia/Seoul"` |
 | MySQL / MariaDB | Runs `SET time_zone` on every new connection, and mysql2 converts `Date` values with the same offset | `"Z"` or `"UTC"`, an offset such as `"+09:00"` |
-| SQLite | Nothing: dates are stored as UTC text. The ORM logs one warning | |
+| SQLite | Nothing: points in time are stored as UTC text. The ORM logs one warning | |
 
 Without the option the session keeps the server's default zone, and mysql2 converts in the Node process's zone.
 
