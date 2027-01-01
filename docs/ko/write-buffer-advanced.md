@@ -154,34 +154,35 @@ Transaction B: balance -= 30, flush → UPDATE SET balance = 70
 
 트랜잭션 B는 A가 바꾼 값을 알지 못했습니다. 그래서 최종 잔액은 20이어야 하는데 70이 됐습니다. 이것이 **갱신 손실**(lost update) 문제입니다.
 
-비관적 잠금(pessimistic locking)은 읽는 시점에 행을 잠가서 이 문제를 막습니다. 다른 트랜잭션은 잠금이 풀릴 때까지 기다려야 합니다.
+비관적 잠금(pessimistic locking)은 읽는 시점에 행을 잠가서 이 문제를 막습니다. 다른 트랜잭션은 잠금이 풀릴 때까지 기다려야 합니다. 잠금은 그 잠금을 건 트랜잭션이 끝날 때까지 유지됩니다. 그래서 조회와 `flush()`를 하나의 `em.transaction()` 안에서 실행해야 합니다.
 
 ```typescript
 import { LockMode } from "@stingerloom/orm";
 
-const buf = em.buffer();
+await em.transaction(async () => {
+  const buf = em.buffer();
+  const user = await buf.findOne(User, {
+    where: { id: 1 },
+    lock: LockMode.PESSIMISTIC_WRITE,
+  });
 
-const user = await buf.findOne(User, {
-  where: { id: 1 },
-  lock: LockMode.PESSIMISTIC_WRITE,
+  user.balance -= 50;
+  await buf.flush();
 });
 ```
 
 ```sql
+BEGIN
 SELECT * FROM "user" WHERE "id" = $1 FOR UPDATE
 -- The row is now LOCKED — other transactions wait here
-```
-
-```typescript
-user.balance -= 100;
-await buf.flush();
-```
-
-```sql
 UPDATE "user" SET "balance" = $1 WHERE "id" = $2
 COMMIT
 -- Lock released — other transactions can proceed
 ```
+
+`em.transaction()`이 없으면 조회는 별도 트랜잭션에서 실행됩니다. 그래서 엔티티를 변경하기도 전에 잠금이 풀립니다. 이때는 위와 같은 갱신 손실이 생길 수 있습니다.
+
+버퍼가 이미 조회한 엔티티라면 `lock`을 지정해 다시 조회할 때 행의 현재 값으로 갱신됩니다. 아직 flush하지 않은 변경은 그대로 남습니다.
 
 | Mode | SQL | 동작 |
 |------|-----|------|
