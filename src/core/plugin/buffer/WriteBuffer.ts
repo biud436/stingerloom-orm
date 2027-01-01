@@ -250,10 +250,12 @@ export class WriteBuffer {
     if (!entry) return;
     const rel = this.cascade.savedCounterparts(entry.entity).find((r) => r.property === propertyKey);
     if (!rel) return;
+    const loaded = counterpartSnapshot(rel, value);
     entry.collectionSnapshots = [
       ...(entry.collectionSnapshots ?? []).filter((s) => s.propertyKey !== propertyKey),
-      counterpartSnapshot(rel, value),
+      loaded,
     ];
+    this.noteLoaded(instance, [loaded]);
   }
 
   /** The baselines of the collections and cascading inverse `@OneToOne` relations of `instance`. */
@@ -301,6 +303,52 @@ export class WriteBuffer {
     if (existing.some((s) => s.propertyKey === propertyKey)) return;
     existing.push(match);
     entry.collectionSnapshots = existing;
+    this.noteLoaded(instance, [match]);
+  }
+
+  /**
+   * What was loaded in each open transaction after the first flush in it.
+   * Undoing that flush puts the baselines back that it found, and the rows
+   * it inserted are gone.
+   */
+  private readonly loadedSinceFlush =
+    new WeakMap<TransactionSessionManager, Array<{ instance: any; loaded: CollectionSnapshot }>>();
+
+  /** Notes the relations just loaded on `instance`, see {@link loadedSinceFlush}. */
+  private noteLoaded(instance: any, relations: readonly CollectionSnapshot[]): void {
+    const { em } = this.ctx;
+    const session = ambientSessionFor(em.getConnectionName(), em);
+    const notes = session && this.loadedSinceFlush.get(session);
+    for (const loaded of notes ? relations : []) notes!.push({ instance, loaded });
+  }
+
+  /**
+   * Brings the relations loaded after an undone flush in line with it: each
+   * keeps the baseline of its load, and holds none of the `inserted` rows. A
+   * cascade would insert those again, although their work is not queued.
+   */
+  private settleLoadedSince(session: TransactionSessionManager, inserted: ReadonlySet<any>): void {
+    for (const { instance, loaded } of this.loadedSinceFlush.get(session) ?? []) {
+      const entry = this.trackedEntries.get(instance);
+      const property = loaded.propertyKey;
+      const own = Object.getOwnPropertyDescriptor(instance, property);
+      if (!entry || own?.value === undefined) continue;
+      const baselines = entry.collectionSnapshots ?? [];
+      const others = baselines.filter((snapshot) => snapshot.propertyKey !== property);
+      const gone = [...loaded.originalItems].filter((row) => inserted.has(row));
+      if (gone.includes(own.value)) {
+        entry.collectionSnapshots = others;
+        this.lazyInjector.unload(instance, entry.entity, [property]);
+        continue;
+      }
+      const baseline = baselines.find((snapshot) => snapshot.propertyKey === property) ?? loaded;
+      const originalItems = new Set([...baseline.originalItems].filter((row) => !gone.includes(row)));
+      entry.collectionSnapshots = [...others, { ...baseline, originalItems }];
+      for (const row of Array.isArray(own.value) ? gone : []) {
+        const index = own.value.indexOf(row);
+        if (index !== -1) own.value.splice(index, 1);
+      }
+    }
   }
 
   // ── Entity State ─────────────────────────────────────────────
@@ -2085,8 +2133,10 @@ export class WriteBuffer {
     const ambientSession = ambientSessionFor(em.getConnectionName(), em);
     if (ambientSession) {
       const inserted = this.insertedBy(run);
+      if (!this.loadedSinceFlush.has(ambientSession)) this.loadedSinceFlush.set(ambientSession, []);
       ambientSession.onRollback(() => {
         this.rewindRun(run, inserted);
+        this.settleLoadedSince(ambientSession, inserted);
         if (this.options.logging) this.log("flush → rolled back (in-memory state restored)");
       });
     }
@@ -2609,6 +2659,7 @@ export class WriteBuffer {
     // Track AFTER the children were swapped for canonical instances, so the
     // collection baseline snapshots exactly what the instance now holds.
     this.track(instance);
+    this.noteLoaded(instance, this.trackedEntries.get(instance)?.collectionSnapshots ?? []);
     // Read in full, as a reference is, before it answers a findOne().
     if (this.idMap.isPartial(entityClass, instance)) this.referenceStubs.add(instance);
     this.readAgainAfterRollback(instance);

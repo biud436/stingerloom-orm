@@ -574,7 +574,7 @@ If the enclosing `em.transaction()` itself fails after a nested flush succeeded,
 
 Rolling back a transaction, or a savepoint such as that of an `em.transaction()` with `propagation: "NESTED"`, takes the buffers flushed inside it back to the state before that flush. New instances lose their generated key, and changed entities are dirty again. Work the flush took off the queues is not queued again, so call `persist()` or `delete()` again to retry it.
 
-An entity that the buffer read inside the transaction or savepoint stays tracked, but it may hold values that the rollback took back. The next `findOne()` or `find()` that returns it therefore reads the row again, and so does a flush before it writes a change to it.
+An entity that the buffer read inside the transaction or savepoint stays tracked, but it may hold values that the rollback took back. The next `findOne()` or `find()` that returns it therefore reads the row again, and so does a flush before it writes a change to it. A relation loaded there drops the rows that the flush had inserted, so the next flush does not insert them again.
 
 ### Running the transaction again
 
