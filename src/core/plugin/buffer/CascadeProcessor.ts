@@ -701,7 +701,10 @@ export class CascadeProcessor {
       );
 
       for (const child of children) {
-        if (this.leaveToOwnWrite(child, rel.mappedBy, instance)) continue;
+        // One pointed elsewhere since keeps that key, although the collection
+        // still holds it: only adding a child to a collection moves it there.
+        const keepsKey = this.idMap.placeOf(child, instance, rel.propertyKey, rel.mappedBy) !== "here";
+        if (keepsKey ? this.saving.has(child) : this.leaveToOwnWrite(child, rel.mappedBy, instance)) continue;
         // A TRACKED child is not skipped on `visited`: the dirty-tracked pass
         // may have written its columns already, but the key assigned below
         // moves it to this parent, which that pass did not know. The
@@ -713,7 +716,7 @@ export class CascadeProcessor {
 
         const ChildEntity = rowClassOf(RelatedEntity, child);
         const outcome = await this.saveCascadeChild(
-          txEm, ChildEntity, child, visited, result, childKeyOf(child)(child),
+          txEm, ChildEntity, child, visited, result, keepsKey ? undefined : childKeyOf(child)(child),
         );
         // Its own relations were cascaded on the first visit.
         if (seen) continue;

@@ -590,6 +590,17 @@ A child that orphan removal deletes, or a row that a removal cascades to, leaves
 
 A child that a cascade inserts is tracked once the flush commits, like an entity you `persist()`, so a later change to it is written at the next flush. A child you move out of a loaded parent into a parent you `persist()` moves with it, and orphan removal does not delete it.
 
+To move a child to another parent, set its own relation or add it to the collection of the other parent. One of the two is enough:
+
+```typescript
+const comment = post.comments[0];
+comment.post = otherPost;
+post.title = "New title";
+await buf.flush(); // the comment belongs to otherPost, although post.comments still holds it
+```
+
+The flush does not take the child out of the loaded collection it leaves. That collection no longer gives the child its key, and with `orphanRemoval`, taking the child out of it does not delete the row. A child whose relation is `null` has no parent, so taking it out does delete it.
+
 On a relation with `cascade: ["insert"]`, you can also `persist()` a child yourself and add it to a parent's collection. The flush inserts it once, with the parent's key in its join column, whichever of the two you queued first. This holds for a loaded parent and for one you `persist()` in the same flush.
 
 ```typescript

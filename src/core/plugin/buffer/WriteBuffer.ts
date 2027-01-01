@@ -1436,12 +1436,17 @@ export class WriteBuffer {
     for (const entry of trackedList) {
       for (const diff of this.collectionDiffsOf(entry)) {
         const colSnap = diff.snapshot;
-        pendingDiffs.push({ entry, colSnap, diff });
         if (colSnap.relationType === "oneToMany") {
+          // A child that belongs to another parent by now only leaves a
+          // collection that was out of date. Nothing is removed by that.
+          diff.removed = diff.removed.filter(
+            (child) => this.idMap.placeOf(child, entry.instance, colSnap.propertyKey, colSnap.mappedBy) !== "elsewhere",
+          );
           inTenantOf(entry, () => {
             for (const child of diff.added) addReparented(colSnap.relatedEntity, child);
           });
         }
+        pendingDiffs.push({ entry, colSnap, diff });
       }
     }
     // A child a persisted parent holds moves to that parent when the persist
