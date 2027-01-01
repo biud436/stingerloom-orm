@@ -81,6 +81,16 @@ console.log(a === b); // true — same JavaScript object
 
 This also works across `find()` and `findOne()`. If `find()` returns 10 users and one of them (id=1) was already loaded via `findOne()`, the existing tracked instance is reused — not replaced.
 
+A repeated read leaves the values and relations the instance already has, and adds the relations it did not have loaded. A collection that was loaded with `where`, `take` or `skip` holds only some of its rows, so a read of the whole collection completes it. One with an added or removed row that is not flushed yet stays as it is:
+
+```typescript
+const post = await buf.findOne(Post, { where: { id: 1 }, relations: { comments: { take: 1 } } });
+post.comments.length; // 1
+
+await buf.findOne(Post, { where: { id: 1 }, relations: ["comments"] });
+post.comments.length; // every comment of the post
+```
+
 Internally, the Identity Map uses a key like `"User:id=1"`. For composite primary keys, it becomes `"Order:userId=1,productId=5"`. Under multi-tenancy, where one primary key names a different row per tenant, the key also names the tenant (`"acme|User:id=1"`). That is the case with `tenant_column`, and with `search_path` / `schema_qualified` on PostgreSQL, so one buffer used under several tenants keeps their rows apart. A shared table (`@NonTenantEntity()` or `@Entity({ schema })`) keeps one key for every tenant. If you attempt to `track()` a different object with the same PK, the buffer throws an `OrmError` with the code `ORM_BUFFER_IDENTITY_CONFLICT` to prevent conflicting state:
 
 ```
