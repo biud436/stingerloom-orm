@@ -24,6 +24,9 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
   - To catch an error and keep the transaction, run the statement with `propagation: "NESTED"`.
   - A full lock table (`errno 1206`) ends the transaction like a deadlock. So does, on MariaDB with `innodb_snapshot_isolation`, a write to a row that changed since the snapshot (`errno 1020`).
 
+- **A write buffer refuses a tracked entity whose primary key was changed.** `flush()`, `remove()` and `refresh()` throw an `InvalidQueryError`. Until now the flush overwrote the row that had the new key, or inserted a row under it and left the old one, and counted an update either way. `remove()` deleted the row with the new key, and `refresh()` read that row into the entity. A change to the key alone was ignored. The same holds when a relation that is part of a composite key is changed.
+  - To change the key of a row, use `updateMany()`. To store a copy, clear a generated key and call `persist()`, or call `detach()` before you set a key of your own and `persist()`.
+
 ### Added
 
 - **`addSelect()`, `withCount()` and `addSelectSubquery()` add their column to the result type.** `SelectQueryBuilder` gains a third type parameter, the row type of `getRawMany()` (default `Record<string, unknown>`), which `getRawMany()` / `getRawOne()` use when given no type argument. `pipe()` returns what its function returns.
@@ -43,6 +46,7 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
 
 - **A write buffer writes nothing twice when `retryOnDeadlock` runs a transaction again.** A buffer created outside the callback kept what the failed attempt had queued and changed, so the next attempt inserted rows twice and added to a counter twice. Work queued before the transaction was lost when its flush had succeeded before the deadlock. Every attempt now starts from the state the first one found.
 - **A write buffer keeps tracking its entities after a transaction is rolled back.** After a flush in it, the buffer tracked nothing any more, so later changes to the entities were not written and nothing said so. The buffer now goes back to the state before that flush, as it does for a savepoint. To run such a transaction again yourself with the same buffer, call `clear()` first.
+- **`updateMany()` of a write buffer no longer gets undone by the next flush.** When it set a foreign key, a tracked entity whose relation was loaded kept the old related row, and the next flush that wrote the entity wrote the old key back. When it set a primary key, `findOne()` by the new key returned a second object, and by the old key the entity itself.
 - **The UPDATE of a write buffer sets only the columns that changed.** It set every column of the entity, so a change that another connection, `em.update()` or a nested buffer had made to the other columns since the entity was read was overwritten with the old values. What a `@BeforeUpdate` hook changes is still written.
 - **A write buffer sees every change of a column value.** A changed or replaced `Map`, `Set` or `URL`, a replaced object with `#private` fields, a mutable date object that holds functions, and a JSON value whose key was replaced by an `undefined` one counted as unchanged and were not saved. A `NaN` counted as changed in every flush.
 - **A write buffer updates `@ComputedColumn` and `@UpdateTimestamp` values from the row it wrote.** The computed value stayed as it was before the flush, and the timestamp could be a millisecond later than the one stored. `refresh()` left the computed value as well.

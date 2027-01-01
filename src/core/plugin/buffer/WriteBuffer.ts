@@ -78,6 +78,7 @@ interface PreFlushColumnState {
 interface PreFlushTracked {
   instance: any;
   entry: TrackedEntry;
+  key: string;
   state: string | undefined;
   snapshot: TrackedEntry["snapshot"];
   collectionSnapshots: TrackedEntry["collectionSnapshots"];
@@ -732,6 +733,9 @@ export class WriteBuffer {
     // Idempotent — same reference
     if (this.persistQueue.some(e => e.instance === instance)) return this;
 
+    // Its key was cleared: it is a new row, and no longer the one it was loaded from.
+    if (this.trackedEntries.has(instance)) this.untrack(instance);
+
     this.persistQueue.push({
       entity: entityClass, instance, columnNames, pkColumns, context: this.idMap.queuedContext(),
     });
@@ -777,6 +781,7 @@ export class WriteBuffer {
     // Untrack if tracked
     const entry = this.trackedEntries.get(instance);
     if (entry) {
+      this.idMap.assertKeepsKey(entry, instance);
       this.removedEntries.set(instance, entry);
       this.untrack(instance);
     }
@@ -1095,8 +1100,8 @@ export class WriteBuffer {
 
   private async refreshEntry(entry: TrackedEntry, seen: Set<any>): Promise<void> {
     const { instance } = entry;
-    const where: Record<string, any> = {};
-    for (const pk of entry.pkColumns) where[pk] = instance[pk];
+    this.idMap.assertKeepsKey(entry, instance);
+    const where = this.idMap.buildPkWhere(instance, entry.pkColumns);
     const fresh = await this.idMap.ownRow(this.ctx.em, entry.entity, { where: where as any });
     if (!fresh) {
       throw new EntityNotFoundError(
@@ -1539,6 +1544,10 @@ export class WriteBuffer {
     }
     while (this.flushing) await this.flushing;
 
+    for (const entry of this.trackedEntries.values()) {
+      if (!entry.readOnly && this.shouldDirtyCheck(entry)) this.idMap.assertKeepsKey(entry);
+    }
+
     // No-op if nothing to do. Fast-check queues first to skip expensive diff when possible.
     // A relation set to a row nothing writes is work too: the flush refuses it.
     if (!this.hasQueuedWork() && !this.hasPendingWork(true)) {
@@ -1907,7 +1916,10 @@ export class WriteBuffer {
       await inTenantOf(bu, async () => {
         await this.flushExec.executeBulkUpdate(txEm, bu);
         result.updates++;
-        await this.flushExec.syncTrackedAfterBulkUpdate(txEm, bu, this.trackedEntries);
+        const moved = await this.flushExec.syncTrackedAfterBulkUpdate(txEm, bu, this.trackedEntries);
+        for (const { tracked, relations } of moved) {
+          this.lazyInjector.unload(tracked.instance, tracked.entity, relations);
+        }
       });
     }
 
@@ -2317,6 +2329,7 @@ export class WriteBuffer {
     return [...this.trackedEntries].map(([instance, entry]) => ({
       instance,
       entry,
+      key: entry.key,
       state: this.idMap.stateMap.get(instance),
       snapshot: entry.snapshot,
       collectionSnapshots: entry.collectionSnapshots ? [...entry.collectionSnapshots] : undefined,
@@ -2337,6 +2350,10 @@ export class WriteBuffer {
       ([instance]) => !keptInstances.has(instance),
     );
     this.trackedEntries.clear();
+    for (const k of kept) {
+      if (k.entry.key !== k.key) this.idMap.forgetKey(k.entry);
+      k.entry.key = k.key;
+    }
     for (const k of kept) {
       k.entry.snapshot = k.snapshot;
       k.entry.collectionSnapshots = k.collectionSnapshots;
