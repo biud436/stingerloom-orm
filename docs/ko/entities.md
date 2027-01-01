@@ -254,8 +254,8 @@ PostgreSQL에서는 `json`과 `jsonb`의 차이가 중요합니다. `jsonb`는 �
 
 `type: "json" | "jsonb"` 컬럼에 명시적인 `transformer`가 없으면 Stingerloom이 양방향 기본 변환을 자동으로 설치합니다.
 
-- **쓰기**: 문자열이 아닌 값은 드라이버에 전달되기 전에 `JSON.stringify`로 직렬화됩니다. 문자열은 그대로 통과합니다. 그래서 직접 stringify하던 레거시 코드의 값이 이중으로 인코딩되지 않습니다. `null`과 `undefined`는 그대로 보존됩니다.
-- **읽기**: mysql2와 better-sqlite3처럼 드라이버가 문자열을 반환하면 `JSON.parse`로 복원합니다. PostgreSQL `jsonb`처럼 이미 객체로 반환되는 값은 그대로 통과합니다. 깨진 레거시 행은 경고를 한 번 남기고 원본 문자열을 반환합니다. 그래서 `find()`가 실패하지 않습니다.
+- **쓰기**: 값을 드라이버에 전달하기 전에 `JSON.stringify`로 직렬화합니다. `"hello"` 같은 일반 문자열도 직렬화합니다. 다만 이미 JSON 형식인 문자열은 그 JSON 그대로 저장합니다. 그래서 직접 stringify하던 레거시 코드의 값이 이중으로 인코딩되지 않습니다. 이 규칙에 따라 `"123"`은 숫자 `123`으로 저장됩니다. `null`과 `undefined`는 그대로 보존됩니다.
+- **읽기**: MariaDB와 SQLite처럼 드라이버가 JSON 텍스트를 반환하면 `JSON.parse`로 복원합니다. PostgreSQL과 MySQL처럼 드라이버가 이미 파싱한 값은 그대로 통과합니다. 깨진 레거시 행은 경고를 한 번 남기고 원본 문자열을 반환합니다. 그래서 `find()`가 실패하지 않습니다.
 
 이 기본 변환 덕분에 일반 JS 값을 그대로 대입하면 됩니다.
 
@@ -269,7 +269,7 @@ loaded.customFields.priority; // "high": 드라이버와 상관없이 이미 객
 
 명시적인 `transformer`는 해당 방향의 기본 변환을 덮어씁니다. `to`나 `from` 하나만 지정하면 지정하지 않은 방향에는 기본 변환이 그대로 적용됩니다.
 
-> 마이그레이션 메모: `JSON.stringify(value) as any`처럼 직접 직렬화하던 기존 코드는 그대로 동작합니다. 문자열은 그대로 통과하기 때문입니다. 준비가 되면 직접 stringify하는 코드를 제거해도 같은 값이 저장됩니다.
+> 마이그레이션 메모: `JSON.stringify(value) as any`처럼 직접 직렬화하던 기존 코드는 그대로 동작합니다. 이미 JSON 형식인 문자열은 그대로 저장하기 때문입니다. 준비가 되면 직접 stringify하는 코드를 제거해도 같은 값이 저장됩니다.
 
 ### 값 변환
 
@@ -346,7 +346,7 @@ ssn: string;
 | 커서 인코딩, `orderBy` | 저장된 값 |
 | `increment` / `decrement` | 저장된 값을 그대로 계산하는 raw 연산 |
 
-where 규칙은 `find`, `findOne`, `count`, `exists`, 집계, `findWithCursor`, `updateMany` / `delete` / `softDelete` / `restore`의 조건에 적용됩니다. 쿼리 빌더의 `where(column, value)`, `where(column, operator, value)`, `whereIn`, where 객체 형태에도 적용됩니다. 범위 연산자는 `to`가 값의 순서를 보존한다고 가정합니다. `sum` / `avg`는 `from`이 센트를 원 단위로 바꾸는 것 같은 선형 변환이라고 가정합니다. `min` / `max`는 순서만 보존되면 됩니다. `from`이 유한한 숫자를 반환하지 않는 집계는 저장된 값을 그대로 반환합니다. 내장 JSON 직렬화는 바인드 형식이므로 이 규칙과 관계가 없습니다.
+where 규칙은 `find`, `findOne`, `count`, `exists`, 집계, `findWithCursor`, `updateMany` / `delete` / `softDelete` / `restore`의 조건에 적용됩니다. 쿼리 빌더의 `where(column, value)`, `where(column, operator, value)`, `whereIn`, where 객체 형태에도 적용됩니다. 범위 연산자는 `to`가 값의 순서를 보존한다고 가정합니다. `sum` / `avg`는 `from`이 센트를 원 단위로 바꾸는 것 같은 선형 변환이라고 가정합니다. `min` / `max`는 순서만 보존되면 됩니다. `from`이 유한한 숫자를 반환하지 않는 집계는 저장된 값을 그대로 반환합니다. `json`과 `jsonb` 컬럼의 조건에 문자열을 주면 저장할 때와 같은 JSON으로 바꿔서 비교합니다. 그 밖의 값은 드라이버에 그대로 전달합니다.
 
 읽기 전용인 레거시 `transform` 옵션은 하위 호환을 위해 지금도 동작합니다. 같은 컬럼에 `transform`과 `transformer`를 모두 설정하면 읽기 방향에서는 `transformer.from`이 우선합니다. `transform` 옵션은 deprecated입니다. 새 코드에서는 항상 `transformer`를 쓰세요.
 

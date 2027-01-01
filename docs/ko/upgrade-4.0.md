@@ -374,6 +374,7 @@ em.pipe(User, { withDeleted: true });
 - `JOINED` 엔티티에서 `...AndSelect()` 조인을 쓰면 `getRawMany()`와 `getPartialMany()`는 엔티티의 컬럼 이름에 별칭을 붙입니다. 예를 들어 `id`가 아니라 `d_id`입니다. 다른 엔티티는 원래 이렇게 동작했습니다.
 - 서브클래스가 상속받은 컬럼을 다른 `name`으로 다시 선언하면 3.x는 두 컬럼에 모두 값을 썼습니다. 4.0은 한 컬럼에만 씁니다. 일반 부모 클래스를 상속한 엔티티는 서브클래스가 지정한 컬럼에 씁니다. `@Inheritance` 계층은 첫 선언의 컬럼에 씁니다. `synchronize: true`는 쓰지 않는 컬럼을 삭제합니다. 다른 모드에서는 그 컬럼을 직접 삭제하거나 NULL을 허용하도록 바꾸세요. 자세한 내용은 [상속받은 컬럼 다시 선언하기](./inheritance-mapping.md#상속받은-컬럼-다시-선언하기)에 있습니다.
 - 쓰기 버퍼는 `@ManyToMany`의 `mappedBy` 쪽에서 바꾼 내용도 저장합니다. 로드하지 않은 컬렉션에 할당한 배열도 저장합니다. 이때 배열의 행을 추가하기만 하고 기존 행은 제거하지 않습니다. `@OneToMany`에는 `cascade: ["insert"]`가 필요합니다. 자세한 내용은 [로드하지 않은 컬렉션에 할당](./write-buffer.md#로드하지-않은-컬렉션에-할당)에 있습니다.
+- `json`과 `jsonb` 컬럼은 `"hello"` 같은 일반 문자열을 JSON 문자열로 저장합니다. 3.x에서는 PostgreSQL과 MySQL, MariaDB가 이 값을 거부했습니다. SQLite는 따옴표가 없는 텍스트로 저장했습니다. SQLite에 이렇게 저장된 행은 지금도 읽을 수 있습니다. 하지만 이 컬럼의 조건으로는 찾지 못합니다. `UPDATE docs SET body = json_quote(body) WHERE NOT json_valid(body)`를 한 번 실행해서 변환하세요. 자세한 내용은 [자동 stringify / parse](./entities.md#자동-stringify-parse)에 있습니다.
 - `explain()`은 자체 SQL 문 대신 `find()`가 실행하는 SQL 문의 계획을 보여 줍니다. 조인과 상속도 반영합니다.
 - `batchUpsert()`에서 행마다 지정한 컬럼이 다르면 `upsert()`와 같은 방식으로 씁니다. 그래서 행에서 생략한 컬럼을 더 이상 NULL로 덮어쓰지 않습니다.
 - 여러 행을 삽입하는 INSERT에서 어떤 행만 생략한 컬럼에는 NULL 대신 컬럼의 기본값이 들어갑니다.

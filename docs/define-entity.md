@@ -228,7 +228,7 @@ settings: t.json<{ theme: string }>().nullable(),
 
 In PostgreSQL, `jsonb` is stored in a decomposed binary format — slower to write, far faster to query, and the only form you can index for `WHERE settings->>'theme' = 'dark'`. Prefer `jsonb` whenever you query inside the document.
 
-Stingerloom installs a default round-trip on `json`/`jsonb` columns: on write, a non-string value is `JSON.stringify`d before it reaches the driver; on read, a string returned by the driver is `JSON.parse`d. So you assign plain JS values directly:
+Stingerloom installs a default round-trip on `json`/`jsonb` columns: on write, a value is `JSON.stringify`d before it reaches the driver, unless it is a string that is JSON text already; on read, a string returned by the driver is `JSON.parse`d. So you assign plain JS values directly:
 
 ```typescript
 await em.save(Issue, { customFields: { priority: "high", labels: ["bug"] } });

@@ -24,6 +24,8 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
   - To catch an error and keep the transaction, run the statement with `propagation: "NESTED"`.
   - A full lock table (`errno 1206`) ends the transaction like a deadlock. So does, on MariaDB with `innodb_snapshot_isolation`, a write to a row that changed since the snapshot (`errno 1020`).
 
+- **A plain string is stored in a `json` / `jsonb` column as a JSON string.** `save({ data: "hello" })` failed on PostgreSQL and MySQL / MariaDB, and stored text that is no JSON on SQLite. Saving an entity again after a read failed the same way when its column held a JSON string. A string that is JSON text already is still stored as that JSON. Conditions compare a string as it is stored, and a read of a JSON string no longer logs a parse warning.
+  - Rows that SQLite stored as bare text are still read, but conditions no longer find them. Convert them with `UPDATE docs SET body = json_quote(body) WHERE NOT json_valid(body)`.
 - **A write buffer refuses a tracked entity whose primary key was changed.** `flush()`, `remove()` and `refresh()` throw an `InvalidQueryError`. Until now the flush overwrote the row that had the new key, or inserted a row under it and left the old one, and counted an update either way. `remove()` deleted the row with the new key, and `refresh()` read that row into the entity. A change to the key alone was ignored. The same holds when a relation that is part of a composite key is changed.
   - To change the key of a row, use `updateMany()`. To store a copy, clear a generated key and call `persist()`, or call `detach()` before you set a key of your own and `persist()`.
 

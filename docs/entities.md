@@ -251,8 +251,8 @@ The difference between `json` and `jsonb` matters in PostgreSQL: `jsonb` is stor
 
 Stingerloom installs a default round-trip on `type: "json" | "jsonb"` columns when no explicit `transformer` is provided:
 
-- **Write**: a non-string value is `JSON.stringify`ed before reaching the driver. Strings pass through unchanged so legacy code that already serializes manually does not double-encode. `null` and `undefined` are preserved.
-- **Read**: a string returned by the driver (mysql2, better-sqlite3) is `JSON.parse`d. Already-parsed values (PostgreSQL `jsonb`) pass through. A malformed legacy row logs a single warning and yields the raw string instead of throwing.
+- **Write**: a value is `JSON.stringify`ed before reaching the driver, a plain string such as `"hello"` included. A string that is JSON text already is stored as that JSON, so code that serializes by hand does not store it encoded twice. This also makes `"123"` the number `123`. `null` and `undefined` are preserved.
+- **Read**: JSON text returned by the driver (MariaDB, SQLite) is `JSON.parse`d. Values the driver parsed already (PostgreSQL, MySQL) pass through. A malformed legacy row logs a single warning and yields the raw string instead of throwing.
 
 This means you can assign plain JS values directly:
 
@@ -266,7 +266,7 @@ loaded.customFields.priority; // "high" — already an object, dialect-agnostic
 
 Supplying any explicit `transformer` overrides the default for that side; partial transformers (only `to` or only `from`) compose with the default for the missing direction.
 
-> **Migration note** — if you previously did `JSON.stringify(value) as any` before assigning to a JSON column, it still works (strings pass through). Drop the manual stringify when you're ready; both paths produce the same persisted value.
+> **Migration note** — if you previously did `JSON.stringify(value) as any` before assigning to a JSON column, it still works (JSON text is stored as it is). Drop the manual stringify when you're ready; both paths produce the same persisted value.
 
 ### Value Transform
 
@@ -343,7 +343,7 @@ The database stores the encrypted ciphertext. Your application code works with t
 | Cursor encoding, `orderBy` | Stored value |
 | `increment` / `decrement` | Raw arithmetic on the stored value |
 
-The where rules cover `find`, `findOne`, `count`, `exists`, the aggregates, `findWithCursor`, the criteria of `updateMany` / `delete` / `softDelete` / `restore`, and the query builder's `where(column, value)`, `where(column, operator, value)`, `whereIn` and where-object forms. Range operators assume `to` preserves ordering, and `sum` / `avg` assume `from` is a linear scale such as cents to units. `min` / `max` only need ordering. An aggregate whose `from` does not return a finite number is returned as stored. The built-in JSON serialization is a bind format and does not take part.
+The where rules cover `find`, `findOne`, `count`, `exists`, the aggregates, `findWithCursor`, the criteria of `updateMany` / `delete` / `softDelete` / `restore`, and the query builder's `where(column, value)`, `where(column, operator, value)`, `whereIn` and where-object forms. Range operators assume `to` preserves ordering, and `sum` / `avg` assume `from` is a linear scale such as cents to units. `min` / `max` only need ordering. An aggregate whose `from` does not return a finite number is returned as stored. On a `json` / `jsonb` column, a string operand is compared as the JSON a write stores for it, and other operands go to the driver as they are.
 
 **Backward compatibility with `transform`:** The legacy read-only `transform` option still works. If you set both `transform` and `transformer` on the same column, `transformer.from` takes precedence for the read direction. The `transform` option is deprecated -- use `transformer` for all new code.
 
