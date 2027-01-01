@@ -622,6 +622,7 @@ export class CascadeProcessor {
       await this.flushHooks?.emitFlushEvent("preUpdate", ChildEntity, child, eventDiff);
       const data = this.idMap.extractChangedData(ChildEntity, child, entry.columnNames, entry.snapshot);
       if (fk) fk.assign(data);
+      this.idMap.assertKeepsKey(entry, child);
       const saved = await txEm.save(ChildEntity, data);
       this.idMap.copySaved(child, saved, entry.columnNames);
       this.flushHooks?.ensureVersionIncrement(ChildEntity, child, entry.snapshot);

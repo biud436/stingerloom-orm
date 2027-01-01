@@ -147,6 +147,21 @@ The diff compares by value: a `Date` by its timestamp, and nested objects, array
 
 JavaScript does not show the `#private` fields of an object to the buffer. Assign a new object to change one: a change made inside the object is not detected.
 
+#### The primary key stays as it was loaded
+
+The buffer writes an entity to the row it was loaded from. When its primary key no longer names that row, `flush()`, `remove()` and `refresh()` throw an `InvalidQueryError` and write nothing:
+
+```typescript
+const tag = await buf.findOne(Tag, { where: { code: "a" } });
+tag.code = "b";
+await buf.flush(); // InvalidQueryError: The primary key of a tracked "Tag" was changed ...
+```
+
+This includes a composite key that a relation is part of: an order line whose key holds the order cannot move to another order. To do something else with the key:
+
+- **Give the row another key**: `buf.updateMany(Tag, { where: { code: "a" }, set: { code: "b" } })`.
+- **Store a copy as a new row**: clear a generated key, and call `persist()`. When you choose the key yourself, call `detach()` first, then set the new key and call `persist()`.
+
 ### Entity States — The Lifecycle
 
 Every entity instance tracked by the buffer has a lifecycle state:

@@ -30,6 +30,7 @@ import {
   sameKeyValue,
   sharedColumnConflict,
   sharedPrimaryKeyConflict,
+  renderCriteria,
 } from "../../entity-manager/CompositeKey";
 import { InvalidQueryError } from "../../../errors/InvalidQueryError";
 import { carriedKey, columnsOf, isOtherProperty, keyConversion, storedKeyValue } from "../../relationKeys";
@@ -249,6 +250,20 @@ export class IdentityMapManager {
   /** Takes the key of a tracked entry out of the Identity Map, unless another instance has it by now. */
   forgetKey({ key, instance }: TrackedEntry): void {
     if (this.identityMap.get(key) === instance) this.identityMap.delete(key);
+  }
+
+  /**
+   * Tracks `entry` under the key its instance has now. An instance tracked
+   * under that key already stands for a row that is gone, and is detached.
+   */
+  rekey(entry: TrackedEntry, trackedEntries: Map<EntityInstance, TrackedEntry>): void {
+    const key = this.buildIdentityKey(entry.entity, entry.instance, entry.pkColumns);
+    if (key === entry.key) return;
+    const gone = this.identityMap.get(key);
+    if (gone) this.detachTracked(gone, trackedEntries);
+    this.forgetKey(entry);
+    entry.key = key;
+    this.identityMap.set(key, entry.instance);
   }
 
   /** Forgets the rows of a flush that failed before it tracked them. */
@@ -1070,6 +1085,39 @@ export class IdentityMapManager {
     if (pkColumns.length === 0 || pkColumns.some((pk) => row[pk] === undefined || row[pk] === null)) return undefined;
     const schema = this.tenantKeying(entityClass) === "schema" ? this.schemaTenantPrefix() : "";
     return schema + this.rowKey(entityClass, row, pkColumns);
+  }
+
+  /**
+   * Refuses a tracked entity whose primary key `row` no longer holds. Writing
+   * it would change the row that has the new key, or insert one, and leave
+   * the row the entity was loaded from as it is.
+   */
+  assertKeepsKey(entry: TrackedEntry, row: EntityInstance = this.keyView(entry)): void {
+    const { entity, snapshot, pkColumns } = entry;
+    const keeps = pkColumns.every((pk) => {
+      const [now, tracked] = [row[pk], snapshot[pk]];
+      if (now === tracked) return true;
+      if (now === undefined || now === null) return false;
+      return sameKeyValue(now, tracked) || this.keyText(entity, pk, now) === this.keyText(entity, pk, tracked);
+    });
+    if (keeps) return;
+    const keyOf = (held: ColumnValueMap): string =>
+      renderCriteria(Object.fromEntries(pkColumns.map((pk) => [pk, held[pk] ?? null])));
+    throw new InvalidQueryError(
+      `The primary key of a tracked "${entity.name}" was changed from ${keyOf(snapshot)} to ${keyOf(row)}. ` +
+      `The buffer writes an entity to the row it was loaded from.`,
+      `Set the key back. To give the row another key, call updateMany() ` +
+      `with the old key in "where" and the new one in "set". To store a copy of it, ` +
+      (this.hasDatabaseGeneratedPk(entity)
+        ? `clear the key and persist() the entity.`
+        : `detach() the entity before you persist() it under the new key.`),
+    );
+  }
+
+  /** The instance of `entry`, with the parts of its key that a relation decides. */
+  private keyView({ entity, instance, pkColumns }: TrackedEntry): EntityInstance {
+    const relational = this.foreignKeyFields(entity).some((field) => pkColumns.includes(field.property));
+    return relational ? this.foreignKeyView(instance, entity) : instance;
   }
 
   private rowKey(entityClass: ClazzType<any>, row: EntityInstance, pkColumns: readonly string[]): string {

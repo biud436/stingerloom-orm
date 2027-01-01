@@ -146,6 +146,21 @@ UPDATE "user" SET "email" = $1 WHERE "id" = $2
 
 버퍼는 객체의 `#private` 필드를 읽지 못합니다. JavaScript가 이 필드를 클래스 밖에 공개하지 않기 때문입니다. 그래서 객체 안에서 `#private` 필드만 변경하면 버퍼가 감지하지 못합니다. 이 값을 변경할 때는 새 객체를 대입합니다.
 
+#### 기본 키 변경
+
+버퍼는 조회할 때 읽은 행에만 엔티티의 값을 저장합니다. 추적 중인 엔티티의 기본 키가 그 행의 키와 달라지면 `flush()`, `remove()`, `refresh()`는 `InvalidQueryError`를 던집니다. 이때 데이터베이스에는 아무것도 쓰지 않습니다.
+
+```typescript
+const tag = await buf.findOne(Tag, { where: { code: "a" } });
+tag.code = "b";
+await buf.flush(); // InvalidQueryError: The primary key of a tracked "Tag" was changed ...
+```
+
+관계가 복합 기본 키의 일부일 때도 같습니다. 예를 들어 주문 번호가 키에 들어가는 주문 항목은 다른 주문으로 옮길 수 없습니다. 키를 바꾸려는 목적에 따라 다음 방법을 사용하세요.
+
+- **행의 키를 바꿀 때**: `buf.updateMany(Tag, { where: { code: "a" }, set: { code: "b" } })`를 호출합니다.
+- **새 행으로 복사할 때**: 데이터베이스가 생성하는 키라면 키를 비우고 `persist()`를 호출합니다. 직접 정하는 키라면 먼저 `detach()`를 호출합니다. 그다음 새 키를 지정하고 `persist()`를 호출합니다.
+
 ### 엔티티 상태: 생명주기
 
 버퍼가 추적하는 모든 엔티티 인스턴스에는 생명주기 상태가 있습니다.

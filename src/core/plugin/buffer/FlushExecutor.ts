@@ -156,7 +156,9 @@ export class FlushExecutor {
       const { entity, instance } = row;
       const { columnNames } = this.idMap.getColumnInfo(entity);
       // The row went out earlier in this flush, or is tracked: only its key is new.
-      const stored = this.idMap.getTrackedEntry(instance)?.snapshot ?? this.idMap.writtenValues(instance) ?? {};
+      const entry = this.idMap.getTrackedEntry(instance);
+      if (entry) this.idMap.assertKeepsKey(entry, instance);
+      const stored = entry?.snapshot ?? this.idMap.writtenValues(instance) ?? {};
       const data = this.idMap.extractChangedData(entity, instance, columnNames, stored);
       await inTenantOf(row, async () => {
         this.idMap.copySaved(instance, await txEm.save(entity, data), columnNames);
@@ -429,6 +431,7 @@ export class FlushExecutor {
       return own;
     }
     this.syncForeignKeys(entry.entity, entry.instance);
+    this.idMap.assertKeepsKey(entry, entry.instance);
     return diff();
   }
 
@@ -560,15 +563,18 @@ export class FlushExecutor {
    *
    * Only the columns the UPDATE wrote are re-baselined. Another one may hold
    * a change the flush did not write, of an entity not marked dirty.
+   *
+   * An entity whose primary key the SET changes is tracked under the new one.
+   * Returns the relations that still name the row a foreign key held before.
    */
   async syncTrackedAfterBulkUpdate(
     txEm: EntityManager,
     entry: BulkUpdateEntry,
     trackedEntries: Map<EntityInstance, TrackedEntry>,
-  ): Promise<void> {
+  ): Promise<Array<{ tracked: TrackedEntry; relations: string[] }>> {
     if (!this.idMap.isPureEqualityWhere(entry.where) || !this.idMap.isPlainSetData(entry.set)) {
       this.detachAllTrackedOfEntity(entry.entity, trackedEntries);
-      return;
+      return [];
     }
     const synced = new Map<TrackedEntry, string[]>();
     for (const tracked of [...trackedEntries.values()]) {
@@ -588,7 +594,13 @@ export class FlushExecutor {
       const written = new Set([...set, ...managed]);
       const columns = tracked.columnNames.filter((col) => written.has(col));
       tracked.snapshot = { ...tracked.snapshot, ...this.strategy.snapshot(tracked.instance, columns) };
+      if (tracked.pkColumns.some((pk) => written.has(pk))) this.idMap.rekey(tracked, trackedEntries);
     }
+    return [...synced].map(([tracked, set]) => {
+      const stale = this.idMap.staleRelations(tracked.instance, tracked.entity);
+      const named = this.idMap.foreignKeyFields(tracked.entity).filter((field) => set.includes(field.property));
+      return { tracked, relations: [...new Set(named.map((field) => field.relation))].filter((r) => stale.has(r)) };
+    });
   }
 
   /**
