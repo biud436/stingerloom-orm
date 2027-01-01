@@ -19,7 +19,7 @@ import { declaredComputedColumns } from "../../generators/entityColumns";
 import { isTpcPolymorphicRoot } from "../../TpcUnionSource";
 import { rowClassOf } from "../../rowClass";
 import { writeOnlyChanges } from "../../entity-manager/unchanged-columns";
-import { markUnloaded } from "../../LazyLoader";
+import { isNotFound, markUnloaded } from "../../LazyLoader";
 import {
   RelationMetadataResolver,
   isCompositeJoin,
@@ -655,8 +655,9 @@ export class IdentityMapManager {
    * The foreign-key values `instance`'s loaded relations state, by FK
    * property, with the precedence `save()` applies: a relation set to
    * `null` clears the key, a related instance contributes its referenced
-   * key, a bare value is the key itself. An unloaded relation (a lazy proxy)
-   * or one never set says nothing, leaving the FK property as it is.
+   * key, a bare value is the key itself. An unloaded relation (a lazy proxy),
+   * one never set and one whose row a read did not find (see `isNotFound`)
+   * say nothing, leaving the FK property as it is.
    *
    * A related instance without its key yet is returned as pending: a row
    * this flush inserts later, whose key is only known then.
@@ -674,8 +675,8 @@ export class IdentityMapManager {
       if (field.relation === exceptRelation) continue;
       const own = Object.getOwnPropertyDescriptor(instance, field.relation);
       if (!own || !("value" in own) || own.value === undefined) continue;
+      if (isNotFound(instance, field.relation)) continue;
       if (own.value === null) {
-        if (this.isHidden(instance, field)) continue;
         // A column the primary key or another relation's key also holds
         // keeps its value, as save() leaves it. So does the tenant column.
         if (!field.shared && !this.keepsTenant(entityClass, field, instance)) values.set(field.property, null);
@@ -781,36 +782,6 @@ export class IdentityMapManager {
     }
   }
 
-  /** By instance, the foreign keys whose row its read left out (see {@link noteHiddenTargets}). */
-  private readonly hiddenTargets = new WeakMap<EntityInstance, Map<string, unknown>>();
-
-  /**
-   * Notes the relations that a read gave `instance` as `null` although its
-   * foreign key is set: the row they name is soft-deleted, belongs to another
-   * tenant or does not exist. Nobody cleared such a relation, so it does not
-   * clear the key while the key stays what the read found.
-   */
-  noteHiddenTargets(instance: EntityInstance, entityClass: ClazzType<any>): void {
-    for (const field of this.foreignKeyFields(entityClass)) {
-      const own = Object.getOwnPropertyDescriptor(instance, field.relation);
-      // A row holds a key that no property is declared for under its column.
-      const key = instance[field.property];
-      const read = key ?? instance[field.column];
-      if (!own || own.value !== null || read === null || read === undefined) continue;
-      let hidden = this.hiddenTargets.get(instance);
-      if (!hidden) this.hiddenTargets.set(instance, (hidden = new Map()));
-      hidden.set(field.property, key);
-    }
-  }
-
-  private isHidden(instance: EntityInstance, field: ForeignKeyField): boolean {
-    const hidden = this.hiddenTargets.get(instance);
-    if (!hidden?.has(field.property)) return false;
-    const key = instance[field.property];
-    const read = hidden.get(field.property);
-    return key === read || holdsSameKey(key, read);
-  }
-
   /** The relations {@link pointRelationAt} set during the running flush. */
   private pointedRelations: Array<{ child: EntityInstance; relation: string; target: EntityInstance }> = [];
 
@@ -864,7 +835,7 @@ export class IdentityMapManager {
       else if (!("value" in own) || own.value === undefined) continue;
       // Clearing a relation leaves a column that the row keeps for something else.
       else if (own.value === null) {
-        if (field.shared || this.keepsTenant(entityClass, field, instance) || this.isHidden(instance, field)) continue;
+        if (field.shared || this.keepsTenant(entityClass, field, instance) || isNotFound(instance, field.relation)) continue;
         named = null;
       } else named = this.loadedKeyOf(instance, field);
       if (!holdsSameKey(instance[field.property], named)) stale.add(field.relation);

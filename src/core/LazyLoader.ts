@@ -137,14 +137,44 @@ export function markUnloaded(entity: object, property: string): void {
   if (getter) unloadedGetters.add(getter);
 }
 
+/** By entity, the to-one relations that a read found no row for, see {@link setNotFound}. */
+const notFound = new WeakMap<object, Set<string>>();
+
+/**
+ * Sets the relation `property` of `entity` to the `null` a read gives it when
+ * it finds no row: the key is NULL, or its row is soft-deleted, belongs to
+ * another tenant or does not exist.
+ */
+export function setNotFound(entity: object, property: string): void {
+  (entity as Record<string, unknown>)[property] = null;
+  const relations = notFound.get(entity);
+  if (relations) relations.add(property);
+  else notFound.set(entity, new Set([property]));
+}
+
+/**
+ * Whether `property` of `entity` is the `null` of {@link setNotFound}. Nobody
+ * cleared such a relation, so it does not clear the foreign key. Once the
+ * relation holds a row, a later `null` counts as set by the application.
+ */
+export function isNotFound(entity: object, property: string): boolean {
+  const relations = notFound.get(entity);
+  if (!relations?.has(property)) return false;
+  if ((entity as Record<string, unknown>)[property] === null) return true;
+  relations.delete(property);
+  return false;
+}
+
 /**
  * What `item` states for the relation `property`. A lazy relation that is not
  * loaded states nothing: reading it would run its query, and a write would
- * take the promise it returns for a related row.
+ * take the promise it returns for a related row. Neither does one that a read
+ * found no row for, so the row's key property says what its foreign key is.
  */
 export function statedRelation(item: object, property: string): unknown {
   const getter = Object.getOwnPropertyDescriptor(item, property)?.get;
-  return getter && unloadedGetters.has(getter) ? undefined : (item as Record<string, unknown>)[property];
+  if (getter && unloadedGetters.has(getter)) return undefined;
+  return isNotFound(item, property) ? undefined : (item as Record<string, unknown>)[property];
 }
 
 /**
@@ -190,6 +220,7 @@ export function injectLazyProxy<T extends object, R extends object>(
               writable: true,
               value: result,
             });
+            if (result === null) setNotFound(entity, propertyName);
             return result;
           },
           (err) => {

@@ -434,7 +434,7 @@ Cycles in the dependency graph are detected and handled gracefully with a fallba
 
 ### Foreign keys come from the relation
 
-A row's `@ManyToOne` / owning `@OneToOne` key is written from whatever the instance states, with the precedence `save()` uses: the relation set to a related instance contributes that instance's key, a bare value is the key itself, `null` clears it, and the FK property (`authorId`, or the `@Column` on the join column) is used when the relation is not set. A relation that was never loaded (still a lazy proxy) leaves the stored key alone.
+A row's `@ManyToOne` / owning `@OneToOne` key is written from whatever the instance states, with the precedence `save()` uses: the relation set to a related instance contributes that instance's key, a bare value is the key itself, `null` clears it, and the FK property (`authorId`, or the `@Column` on the join column) is used when the relation is not set. A relation that a read gave as `null`, for example because its row is soft-deleted, counts as not set. A relation that was never loaded (still a lazy proxy) leaves the stored key alone.
 
 ```typescript
 const post = await buf.findOne(Post, { where: { id: 1 } });

@@ -306,7 +306,7 @@ A join column declared under its own name is read under that name. With `@Column
 
 ### A to-one relation a read did not load is left off
 
-A read with `relations` set every other `@ManyToOne` / owning `@OneToOne` of the entities it joined to `null`, which claimed there was no related row. Saving the entity as read then cleared its foreign key: `find(Comment, { relations: ["post"] })`, an edit and a `save()` wrote `author_id = NULL`. Such a relation is now left off the entity (`undefined`), as reads without `relations` already did. A relation the read loaded and found no row for is still `null`.
+A read with `relations` set every other `@ManyToOne` / owning `@OneToOne` of the entities it joined to `null`, which claimed there was no related row. Saving the entity as read then cleared its foreign key: `find(Comment, { relations: ["post"] })`, an edit and a `save()` wrote `author_id = NULL`. Such a relation is now left off the entity (`undefined`), as reads without `relations` already did. A relation the read loaded and found no row for is still `null`, and saving the entity keeps its foreign key as well.
 
 Code that tested an unloaded relation with `=== null` needs `== null`, or should load the relation.
 

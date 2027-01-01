@@ -325,7 +325,7 @@ async remove(id: number) { /* ... */ }
 
 ### 엔티티에서 빠지는 로드하지 않은 단일 값 관계
 
-`relations`를 지정한 조회는 조인한 엔티티의 나머지 `@ManyToOne`과 소유 측 `@OneToOne`을 `null`로 채웠습니다. 이 `null`은 관련 행이 없다는 뜻이었습니다. 그래서 조회한 엔티티를 그대로 저장하면 외래 키가 NULL로 바뀌었습니다. 예를 들어 `find(Comment, { relations: ["post"] })`로 조회하고 고친 뒤 `save()`하면 `author_id`가 NULL이 됐습니다. 이제 로드하지 않은 관계는 엔티티에 넣지 않으므로 `undefined`입니다. `relations` 없는 조회는 원래 이렇게 동작했습니다. 로드했지만 관련 행이 없는 관계는 예전처럼 `null`입니다.
+`relations`를 지정한 조회는 조인한 엔티티의 나머지 `@ManyToOne`과 소유 측 `@OneToOne`을 `null`로 채웠습니다. 이 `null`은 관련 행이 없다는 뜻이었습니다. 그래서 조회한 엔티티를 그대로 저장하면 외래 키가 NULL로 바뀌었습니다. 예를 들어 `find(Comment, { relations: ["post"] })`로 조회하고 고친 뒤 `save()`하면 `author_id`가 NULL이 됐습니다. 이제 로드하지 않은 관계는 엔티티에 넣지 않으므로 `undefined`입니다. `relations` 없는 조회는 원래 이렇게 동작했습니다. 로드했지만 관련 행이 없는 관계는 예전처럼 `null`입니다. 이런 관계가 있는 엔티티를 저장해도 외래 키는 유지됩니다.
 
 로드하지 않은 관계를 `=== null`로 검사하던 코드는 `== null`로 바꾸거나 그 관계를 로드해야 합니다.
 
