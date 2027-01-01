@@ -54,6 +54,7 @@ import {
   type ColumnOf,
 } from "./SelectQueryBuilderCore";
 import { joinedSourceContext, readColumns } from "./SelectQueryBuilderRelationJoins";
+import { setNotFound } from "../LazyLoader";
 import {
   SelectQueryBuilderRendering,
   joinTarget,
@@ -425,9 +426,7 @@ export abstract class SelectQueryBuilderExecution<
           aliasKeys.set(sel.alias, childKey);
         } else {
           if (isAllNull(subRow)) {
-            if (parentInst[sel.property] === undefined) {
-              parentInst[sel.property] = null;
-            }
+            if (parentInst[sel.property] === undefined) setNotFound(parentInst, sel.property);
             continue;
           }
           const childKey = `${parentKey}/${sel.alias}`;

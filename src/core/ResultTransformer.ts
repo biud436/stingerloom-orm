@@ -22,6 +22,7 @@ import { ClazzType } from "../utils";
 import { ColumnMetadata } from "../scanner/ColumnScanner";
 import { resolveOneToOneJoinColumns } from "./RelationMetadataResolver";
 import { columnMetadataRead } from "./ColumnReadTransform";
+import { setNotFound } from "./LazyLoader";
 import { declaredKeyProperty, isOtherProperty, relationKeyProperty } from "./relationKeys";
 
 export type ForeignObject<T = any> = { [key: string]: T };
@@ -709,7 +710,20 @@ export class ResultTransformer implements BaseResultTransformer {
     // baseEntity is always a per-row local object here (transformNested and
     // the recursive calls both build it fresh), and deserializeEntity only
     // reads it — no defensive copy needed.
-    return deserializeEntity(entityClass, baseEntity);
+    return this.markNotFound(entityClass, deserializeEntity(entityClass, baseEntity));
+  }
+
+  /** Marks the to-one relations of `instance` whose JOIN matched no row (see `setNotFound`). */
+  private markNotFound<T>(entityClass: MyClassConstructor<T>, instance: T): T {
+    const { manyToOne = [], oneToOne = [] } = getCachedRelationInfo(entityClass);
+    const row = instance as Record<string, unknown>;
+    for (const { columnName } of manyToOne) {
+      if (row[columnName] === null) setNotFound(row, columnName);
+    }
+    for (const { propertyKey, joinColumn } of oneToOne) {
+      if (joinColumn && row[propertyKey] === null) setNotFound(row, propertyKey);
+    }
+    return instance;
   }
 
   /**
@@ -749,7 +763,10 @@ export class ResultTransformer implements BaseResultTransformer {
     // (boolean/json/custom).
     return this.applyColumnTransforms(
       entityClass,
-      deserializeEntity(entityClass, remapRowToPropertyKeys(entityClass, row)),
+      this.markNotFound(
+        entityClass,
+        deserializeEntity(entityClass, remapRowToPropertyKeys(entityClass, row)),
+      ),
     );
   }
 

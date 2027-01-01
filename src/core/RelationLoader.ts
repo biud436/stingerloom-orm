@@ -55,6 +55,7 @@ import {
   joinedSubclassColumns,
 } from "./JoinedChildSource";
 import { polymorphicRowClassifier } from "./PolymorphicRows";
+import { setNotFound } from "./LazyLoader";
 
 /** Alias of the per-parent row number a paged collection read ranks by. */
 const ROW_NUMBER_ALIAS = "__stg_rn";
@@ -734,7 +735,7 @@ export class RelationLoader {
         if (id !== undefined && !fkValues.has(id)) fkValues.set(id, values);
       }
       if (fkValues.size === 0) {
-        for (const parent of parents) parent[propertyKey] = null;
+        for (const parent of parents) setNotFound(parent, propertyKey);
         continue;
       }
 
@@ -803,7 +804,9 @@ export class RelationLoader {
       // 4. Assign — a missing, soft-deleted or foreign-tenant target is null.
       for (const parent of parents) {
         const fk = relationKeyOf(fkOf(parent), relatedKeys);
-        parent[propertyKey] = fk === undefined ? null : (relatedByPk.get(fk) ?? null);
+        const related = fk === undefined ? undefined : relatedByPk.get(fk);
+        if (related) parent[propertyKey] = related;
+        else setNotFound(parent, propertyKey);
       }
     }
   }

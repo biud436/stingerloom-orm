@@ -258,6 +258,8 @@ author?: User | null;
 
 When a row holds both, every write that takes a row stores the key of the related row: `save()`, `upsert()`, `insertMany()` and the others. A post that was read with its `author` keeps that author when you change only `post.authorId`. To change it through `authorId`, read the post without the relation, or set `post.author = undefined`. To clear the key, set both `post.author` and `post.authorId` to `null`.
 
+A read gives a relation as `null` when it finds no related row, for example because the author is soft-deleted. That `null` counts as not given: saving the post keeps its author, or stores the `post.authorId` you changed. This holds for the object the read returned. In a copy such as `{ ...post }`, `save()` takes the `null` as given and clears the key, so leave the relation out of it.
+
 ### Legacy: the joinColumn Option
 
 Before `@RelationColumn` existed, the FK column name was passed as a decorator option:

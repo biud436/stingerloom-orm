@@ -45,6 +45,7 @@ import { ambientSessionFor } from "../../../decorators/Transactional";
 import { MetadataContext } from "../../../metadata/MetadataContext";
 import { renderCriteria } from "../../entity-manager/CompositeKey";
 import { parseRelationsOption, type RelationTree } from "../../RelationTree";
+import { isNotFound } from "../../LazyLoader";
 import { rowClassOf } from "../../rowClass";
 import { onOwnTable } from "../../entity-manager/own-table";
 import { rollbackToSavepoint } from "../../../dialects/rollbackFailure";
@@ -1096,7 +1097,7 @@ export class WriteBuffer {
     const byKey = new Set<string>();
     for (const field of this.idMap.foreignKeyFields(entityClass)) {
       const own = Object.getOwnPropertyDescriptor(instance, field.relation);
-      const held = own && "value" in own ? own.value : undefined;
+      const held = own && "value" in own && !isNotFound(instance, field.relation) ? own.value : undefined;
       const related = readLoadedRelationValue(instance, field.relation);
       if (related !== undefined) {
         existing[field.relation] = this.mapThroughExisting(field.getTarget() as ClazzType<any>, related);
@@ -2655,7 +2656,6 @@ export class WriteBuffer {
     this.idMap.identityMap.set(key, instance);
     this.idMap.stateMap.set(instance, EntityState.MANAGED);
     this.resolveLoadedRelations(entityClass, instance, instance, resolved);
-    this.idMap.noteHiddenTargets(instance, entityClass);
     // Track AFTER the children were swapped for canonical instances, so the
     // collection baseline snapshots exactly what the instance now holds.
     this.track(instance);
