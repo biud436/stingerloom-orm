@@ -139,6 +139,12 @@ export class LazyRelationInjector {
     }
   }
 
+  /** As {@link unload}, for an instance that may have got its accessors elsewhere. Those stay. */
+  reload(instance: EntityInstance, relations: readonly string[]): void {
+    if (!this.injected.has(instance)) return;
+    this.unload(instance, instance.constructor as ClazzType<any>, relations);
+  }
+
   /**
    * @ManyToOne lazy: access `instance.author` -> loads Author by FK value.
    */

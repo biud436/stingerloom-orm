@@ -38,6 +38,7 @@ describe("WriteBuffer flush optimization", () => {
       delete: jest.fn(),
       query: jest.fn(),
       find: jest.fn(),
+      getConnectionName: () => "default",
       withTransaction: jest.fn().mockImplementation((fn: any) => fn(mockEm)),
     };
 

@@ -416,14 +416,15 @@ describe("[Integration] SQLite: write buffer, state after a flush", () => {
       expect(await messages()).toEqual([]);
     });
 
-    it("of the transaction drops what is tracked", async () => {
+    it("of the transaction keeps what was tracked before it", async () => {
       const { id } = await em.save(Author, make(Author, { name: "a" }));
       const buf = em.buffer();
       const log = make(Log, { message: "new" });
+      let author: any;
 
       await expect(
         em.transaction(async () => {
-          await buf.findOne(Author, { where: { id } });
+          author = await buf.findOne(Author, { where: { id } });
           buf.persist(log);
           await buf.flush();
           throw new Error("undo");
@@ -431,8 +432,12 @@ describe("[Integration] SQLite: write buffer, state after a flush", () => {
       ).rejects.toThrow("undo");
 
       expect(log.id).toBeUndefined();
-      expect(buf.tracked()).toEqual([]);
+      expect(buf.tracked()).toEqual([author]);
       expect(await messages()).toEqual([]);
+
+      author.name = "b";
+      expect(await buf.flush()).toEqual({ inserts: 0, updates: 1, deletes: 0 });
+      expect(await authorName(id)).toBe("b");
     });
   });
 

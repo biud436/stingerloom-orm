@@ -9,6 +9,7 @@ import {
   TransactionPropagation,
   validateTransactionOptions,
 } from "../../decorators/Transactional";
+import { allowRetry, prepareRetry } from "../../dialects/transactionRetry";
 import { MetadataContext } from "../../metadata/MetadataContext";
 import { OrmErrorCode } from "../../errors/OrmErrorCode";
 import {
@@ -324,9 +325,12 @@ export class TransactionRunner {
 
     let lastError: unknown;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      let attempted: TransactionSessionManager | undefined;
       try {
         return await this.ctx.executeInTransaction(
           async (session) => {
+            attempted = session;
+            if (attempt < maxRetries) allowRetry(session);
             return runInSession(session, () => callback(manager), redirected);
           },
           undefined,
@@ -339,6 +343,7 @@ export class TransactionRunner {
           this.ctx.getLogger().warn(
             `Deadlock detected (attempt ${attempt + 1}/${maxRetries + 1}), retrying in ${retryDelayMs}ms...`,
           );
+          if (attempted) prepareRetry(attempted);
           await new Promise((resolve) => setTimeout(resolve, retryDelayMs));
           continue;
         }

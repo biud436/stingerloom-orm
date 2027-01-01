@@ -233,18 +233,25 @@ export function defineBufferRollbackSuite(label: string, connection: () => Parti
       });
     });
 
-    describe("a savepoint rolled back after a flush in it", () => {
+    // The buffer does not depend on which of the two takes its flush back.
+    describe.each([
+      ["a savepoint", inSavepoint],
+      ["a whole transaction", undefined],
+    ])("%s rolled back after a flush in it", (_, options) => {
+      /** Runs `work` around the rollback: in the transaction of the savepoint, or in none. */
+      const around = (work: () => Promise<void>): Promise<void> => (options ? em.transaction(work) : work());
+
       it("keeps track of what was read after the flush", async () => {
         const { id } = await em.save(E.Note, note("a"));
         const buf = em.buffer();
-        await em.transaction(async () => {
+        await around(async () => {
           let loaded: any;
           await rolledBack(async () => {
             buf.persist(user("undone"));
             await buf.flush();
             await em.update(E.Note, { id }, { stars: 7 });
             loaded = await buf.findOne(E.Note, byId(id));
-          }, inSavepoint);
+          }, options);
 
           expect(buf.tracked()).toEqual([loaded]);
           loaded.text = "b";
@@ -262,11 +269,11 @@ export function defineBufferRollbackSuite(label: string, connection: () => Parti
         const loaded: any = await buf.findOne(E.Note, byId(id));
         loaded.text = "b";
 
-        await em.transaction(async () => {
+        await around(async () => {
           await rolledBack(async () => {
             await buf.flush();
             buf.remove(loaded);
-          }, inSavepoint);
+          }, options);
 
           expect(buf.tracked()).toEqual([]);
           expect(buf.size().deletes).toBe(1);
@@ -280,15 +287,65 @@ export function defineBufferRollbackSuite(label: string, connection: () => Parti
         expect(await em.findOne(E.Note, byId(id))).toMatchObject({ text: "b", version: 2 });
       });
 
+      it("writes a change made after the rollback", async () => {
+        const { id } = await em.save(E.Note, note("a"));
+        const other = await em.save(E.Note, note("other"));
+        const buf = em.buffer();
+        const loaded: any = await buf.findOne(E.Note, byId(id));
+        const untouched: any = await buf.findOne(E.Note, byId(other.id));
+
+        await around(async () => {
+          await rolledBack(async () => {
+            loaded.text = "b";
+            await buf.flush();
+          }, options);
+
+          expect(buf.dirty()).toEqual([loaded]);
+          loaded.stars = 2;
+          untouched.stars = 3;
+          expect(await buf.flush()).toEqual({ inserts: 0, updates: 2, deletes: 0 });
+        });
+
+        expect(loaded.version).toBe(2);
+        expect(await em.findOne(E.Note, byId(id))).toMatchObject({ text: "b", stars: 2, version: 2 });
+        expect(await em.findOne(E.Note, byId(other.id))).toMatchObject({ text: "other", stars: 3, version: 2 });
+      });
+
+      it("takes back every flush of it, newest first", async () => {
+        const { id } = await em.save(E.Note, note("a"));
+        const buf = em.buffer();
+        const loaded: any = await buf.findOne(E.Note, byId(id));
+        const added = user("undone");
+
+        await around(async () => {
+          await rolledBack(async () => {
+            loaded.text = "b";
+            await buf.flush();
+            loaded.text = "c";
+            buf.persist(added);
+            await buf.flush();
+            expect(loaded.version).toBe(3);
+          }, options);
+
+          expect(loaded).toMatchObject({ text: "b", version: 1 });
+          expect(added.id).toBeUndefined();
+          expect(buf.tracked()).toEqual([loaded]);
+          await buf.flush();
+        });
+
+        expect(await em.findOne(E.Note, byId(id))).toMatchObject({ text: "b", version: 2 });
+        expect(await emails()).toEqual([]);
+      });
+
       it("drops the DELETE of a row that the flush had inserted", async () => {
         const buf = em.buffer();
         const added = user("undone");
-        await em.transaction(async () => {
+        await around(async () => {
           await rolledBack(async () => {
             buf.persist(added);
             await buf.flush();
             buf.remove(added);
-          }, inSavepoint);
+          }, options);
           expect(added.id).toBeUndefined();
           expect(buf.size().deletes).toBe(0);
 
@@ -304,14 +361,14 @@ export function defineBufferRollbackSuite(label: string, connection: () => Parti
         const buf = em.buffer();
         const old = await buf.findOne(E.Tag, { where: { code: "t" } });
 
-        await em.transaction(async () => {
+        await around(async () => {
           await rolledBack(async () => {
             buf.delete(E.Tag, { code: "t" });
             await buf.flush();
             await em.save(E.Tag, make(E.Tag, { code: "t", label: "undone" }));
             const other = await buf.findOne(E.Tag, { where: { code: "t" } });
             expect(other).not.toBe(old);
-          }, inSavepoint);
+          }, options);
 
           expect(buf.tracked()).toEqual([old]);
           expect(await buf.findOne(E.Tag, { where: { code: "t" } })).toBe(old);

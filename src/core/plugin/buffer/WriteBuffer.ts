@@ -38,6 +38,7 @@ import { EntityNotFoundError } from "../../../errors/EntityNotFoundError";
 import { InvalidQueryError } from "../../../errors/InvalidQueryError";
 import { OrmError } from "../../../errors/OrmError";
 import { OrmErrorCode } from "../../../errors/OrmErrorCode";
+import { InstanceState } from "./InstanceState";
 import { LazyRelationInjector } from "./LazyRelationInjector";
 import { byTenant, inTenantOf, type InTenant, type TenantContext } from "./TenantContext";
 import { ambientSessionFor } from "../../../decorators/Transactional";
@@ -46,6 +47,8 @@ import { renderCriteria } from "../../entity-manager/CompositeKey";
 import { rowClassOf } from "../../rowClass";
 import { onOwnTable } from "../../entity-manager/own-table";
 import { rollbackToSavepoint } from "../../../dialects/rollbackFailure";
+import { beforeRetry, mayRetry } from "../../../dialects/transactionRetry";
+import type { TransactionSessionManager } from "../../../dialects/TransactionSessionManager";
 import type { EntityManager } from "../../EntityManager";
 
 /**
@@ -167,6 +170,8 @@ export class WriteBuffer {
   private flushing: Promise<void> | null = null;
   /** The auto-flush that runs now, and the transaction it joined. */
   private autoFlushing: { session: unknown; done: Promise<unknown> } | null = null;
+  /** The open transactions that may run again and have used this buffer. */
+  private readonly attempts = new Set<TransactionSessionManager>();
   /** Parent buffer for nested UoW (savepoint) */
   private readonly parent?: WriteBuffer;
 
@@ -313,6 +318,7 @@ export class WriteBuffer {
    * throws an error to prevent conflicting updates.
    */
   track(instance: any): this {
+    this.enterAttempt();
     if (this.trackedEntries.has(instance)) {
       return this; // idempotent — same reference
     }
@@ -375,6 +381,7 @@ export class WriteBuffer {
     entity: ClazzType<T>,
     option: FindOption<T> = {},
   ): Promise<T | null> {
+    this.enterAttempt();
     // Before the cache is asked: the flush may delete or change the row.
     await this.autoFlushIfNeeded();
 
@@ -441,6 +448,7 @@ export class WriteBuffer {
     entity: ClazzType<T>,
     option: FindOption<T> = {},
   ): Promise<T[]> {
+    this.enterAttempt();
     await this.autoFlushIfNeeded();
     const results = await this.ctx.em.find(entity, option);
     // Non-canonical reads (partial select / soft-deleted / unscoped) map
@@ -487,6 +495,7 @@ export class WriteBuffer {
    * reports success.
    */
   getReference<T>(entityClass: ClazzType<T>, pk: any): T {
+    this.enterAttempt();
     this.idMap.validateEntity(entityClass);
     const { pkColumns } = this.idMap.getColumnInfo(entityClass);
 
@@ -552,6 +561,7 @@ export class WriteBuffer {
    * Under DEFERRED_IMPLICIT, entities are always dirty-checked automatically.
    */
   markDirty(instance: any): this {
+    this.enterAttempt();
     const entry = this.trackedEntries.get(instance);
     if (!entry) throw notTracked("markDirty", instance);
     entry.explicitDirty = true;
@@ -565,6 +575,7 @@ export class WriteBuffer {
    * Read-only entities are skipped during dirty checking on flush.
    */
   markReadOnly(instance: any): this {
+    this.enterAttempt();
     const entry = this.trackedEntries.get(instance);
     if (!entry) throw notTracked("markReadOnly", instance);
     entry.readOnly = true;
@@ -588,6 +599,7 @@ export class WriteBuffer {
     entity: ClazzType<T>,
     options: { where: Record<string, any>; set: Record<string, any> },
   ): this {
+    this.enterAttempt();
     this.idMap.validateEntity(entity);
     this.bulkUpdateQueue.push({
       entity, where: options.where, set: options.set, context: MetadataContext.capture(),
@@ -600,6 +612,7 @@ export class WriteBuffer {
    * Executes `DELETE FROM table WHERE ...` during flush.
    */
   deleteMany<T>(entity: ClazzType<T>, where: Record<string, any>): this {
+    this.enterAttempt();
     this.idMap.validateEntity(entity);
     this.bulkDeleteQueue.push({ entity, where, context: MetadataContext.capture() });
     return this;
@@ -611,6 +624,7 @@ export class WriteBuffer {
    * Register a per-entity flush event listener.
    */
   onFlushEvent(type: FlushEventType, listener: FlushEventListener): this {
+    this.enterAttempt();
     let listeners = this.flushListeners.get(type);
     if (!listeners) {
       listeners = [];
@@ -635,6 +649,7 @@ export class WriteBuffer {
    * Wrap an entity's collection property with a PersistentCollection proxy.
    */
   wrapCollection<T>(instance: any, propertyKey: string): T[] {
+    this.enterAttempt();
     const entry = this.trackedEntries.get(instance);
     if (!entry) throw notTracked("wrapCollection", instance);
     const arr = instance[propertyKey];
@@ -657,6 +672,7 @@ export class WriteBuffer {
    * Queue an INSERT operation.
    */
   save(entityClass: ClazzType<any>, data: Record<string, any>): this {
+    this.enterAttempt();
     this.idMap.validateEntity(entityClass);
     this.insertQueue.push({
       entity: rowClassOf(entityClass, data), data, context: this.idMap.queuedContext(),
@@ -668,6 +684,7 @@ export class WriteBuffer {
    * Queue a DELETE operation.
    */
   delete(entityClass: ClazzType<any>, criteria: Record<string, any>): this {
+    this.enterAttempt();
     this.idMap.validateEntity(entityClass);
     this.deleteQueue.push({ entity: entityClass, criteria, context: MetadataContext.capture() });
     return this;
@@ -677,6 +694,7 @@ export class WriteBuffer {
    * Register an entity instance for insertion.
    */
   persist(instance: any): this {
+    this.enterAttempt();
     const entityClass = instance.constructor as ClazzType<any>;
     this.idMap.validateEntity(entityClass);
     const { columnNames, pkColumns } = this.idMap.getColumnInfo(entityClass);
@@ -726,6 +744,7 @@ export class WriteBuffer {
    * Mark an entity instance for deletion.
    */
   remove(instance: any): this {
+    this.enterAttempt();
     const entityClass = instance.constructor as ClazzType<any>;
     this.idMap.validateEntity(entityClass);
     const { pkColumns } = this.idMap.getColumnInfo(entityClass);
@@ -825,6 +844,7 @@ export class WriteBuffer {
    * When cascade is enabled, propagates detach to related entities.
    */
   detach(instance: any, visited?: Set<any>): this {
+    this.enterAttempt();
     const seen = visited ?? new Set<any>();
     if (seen.has(instance)) return this;
     seen.add(instance);
@@ -903,6 +923,7 @@ export class WriteBuffer {
    * `clear()` for a full reset.
    */
   detachAll(): this {
+    this.enterAttempt();
     const detachedInstances: any[] = [];
 
     // Snapshot persist-queue instances, then clear the queue
@@ -935,6 +956,7 @@ export class WriteBuffer {
    * When cascade is enabled, propagates merge to related entities.
    */
   merge(instance: any, visited?: Set<any>): this {
+    this.enterAttempt();
     const seen = visited ?? new Set<any>();
     if (seen.has(instance)) return this;
     seen.add(instance);
@@ -1060,6 +1082,7 @@ export class WriteBuffer {
    * When cascade is enabled, propagates refresh to tracked related entities.
    */
   async refresh(instance: any, visited?: Set<any>): Promise<this> {
+    this.enterAttempt();
     const seen = visited ?? new Set<any>();
     if (seen.has(instance)) return this;
     seen.add(instance);
@@ -1140,6 +1163,7 @@ export class WriteBuffer {
    * Returns all tracked entity instances.
    */
   tracked(): any[] {
+    this.enterAttempt();
     return [...this.trackedEntries.values()].map((e) => e.instance);
   }
 
@@ -1147,6 +1171,7 @@ export class WriteBuffer {
    * Returns tracked entities that have changed since their snapshot.
    */
   dirty(): any[] {
+    this.enterAttempt();
     const result: any[] = [];
     for (const entry of this.trackedEntries.values()) {
       const diff = this.strategy.diff(
@@ -1166,6 +1191,7 @@ export class WriteBuffer {
    * Remove a specific entity from tracking and the Identity Map.
    */
   untrack(instance: any): this {
+    this.enterAttempt();
     const entry = this.trackedEntries.get(instance);
     if (entry) {
       this.idMap.forgetKey(entry);
@@ -1180,6 +1206,7 @@ export class WriteBuffer {
    * Clear all tracked entities, Identity Map, and queued operations.
    */
   clear(): this {
+    this.enterAttempt();
     this.trackedEntries.clear();
     this.removedEntries = new WeakMap();
     this.idMap.identityMap.clear();
@@ -1502,6 +1529,7 @@ export class WriteBuffer {
    * where `flush()` does nothing.
    */
   async flush(): Promise<BufferFlushResult> {
+    this.enterAttempt();
     if (this.isInsideFlush()) {
       WriteBuffer.logger.warn(
         "flush() was called by a listener, hook or subscriber of a flush of the same buffer and did nothing. " +
@@ -2022,23 +2050,20 @@ export class WriteBuffer {
     // longer exist — a later PK findOne would serve a phantom from the
     // first-level cache. So a rollback puts the state back that the flush
     // found: instances come back PK-less, ready to re-persist on retry, and
-    // changed ones are dirty again. Queues are NOT restored: a retry re-runs
-    // the caller's workflow, which re-queues its own work. When the whole
-    // transaction is gone, so are the reads of it, and the caches are dropped.
+    // changed ones are dirty again. Queues are NOT restored: a caller that
+    // runs its workflow again queues its own work again.
     const ambientSession = ambientSessionFor(em.getConnectionName(), em);
     if (ambientSession) {
       const inserted = this.insertedBy(run);
-      ambientSession.onRollback(() => this.rewindRun(run, inserted));
-      ambientSession.onTransactionEnd((committed) => {
-        if (committed) return;
-        this.trackedEntries.clear();
-        this.idMap.identityMap.clear();
-        if (this.options.logging) {
-          this.log(
-            "flush → ambient transaction rolled back (in-memory state restored)",
-          );
-        }
+      ambientSession.onRollback(() => {
+        this.rewindRun(run, inserted);
+        if (this.options.logging) this.log("flush → rolled back (in-memory state restored)");
       });
+    }
+    // What another transaction commits stays when this one runs again, and
+    // putting the buffer back would write it a second time.
+    for (const session of this.attempts) {
+      if (session !== ambientSession) this.attempts.delete(session);
     }
 
     this.idMap.settlePointedRelations();
@@ -2150,6 +2175,88 @@ export class WriteBuffer {
   // ── Private helpers ──────────────────────────────────────────
 
   /**
+   * Called first by every method that reads or changes what the buffer
+   * holds. In a transaction that `retryOnDeadlock` may run again, the first
+   * call keeps the state of the buffer, and a retry starts from it: what the
+   * failed attempt loaded, changed and queued would otherwise be there when
+   * the callback does it all again, and be written twice.
+   */
+  private enterAttempt(): void {
+    const { em } = this.ctx;
+    const session = ambientSessionFor(em.getConnectionName(), em);
+    if (!session || !mayRetry(session) || this.attempts.has(session)) return;
+    for (const ended of this.attempts) {
+      if (!ended.isTransactionActive) this.attempts.delete(ended);
+    }
+    this.attempts.add(session);
+    const restore = this.captureState();
+    beforeRetry(session, () => {
+      if (!this.attempts.delete(session)) return;
+      restore();
+      if (this.options.logging) this.log("transaction runs again (in-memory state restored)");
+    });
+  }
+
+  /** Keeps everything the buffer holds, and returns what puts it back. */
+  private captureState(): () => void {
+    const { identityMap, stateMap } = this.idMap;
+    const keep = <K, V>(map: Map<K, V>): (() => void) => {
+      const items = [...map];
+      return () => {
+        map.clear();
+        for (const [key, value] of items) map.set(key, value);
+      };
+    };
+    const maps = [keep(this.trackedEntries), keep(identityMap), keep(stateMap as Map<any, string>)];
+    const queues = [
+      this.insertQueue, this.deleteQueue, this.persistQueue, this.bulkUpdateQueue, this.bulkDeleteQueue,
+      ...this.flushListeners.values(),
+    ].map((queue: unknown[]) => ({ queue, items: [...queue] }));
+    const listened = new Set(this.flushListeners.keys());
+
+    const removed = [...this.idMap.removedInstances()].map(
+      (instance) => [instance, this.removedEntries.get(instance)] as const,
+    );
+    const entries = [...this.trackedEntries.values(), ...removed.flatMap(([, entry]) => entry ?? [])].map(
+      (entry) => ({
+        entry,
+        fields: {
+          ...entry,
+          readOnly: entry.readOnly,
+          explicitDirty: entry.explicitDirty,
+          collectionSnapshots: entry.collectionSnapshots && [...entry.collectionSnapshots],
+        },
+        stub: this.referenceStubs.has(entry.instance),
+      }),
+    );
+    const instances = [
+      ...this.reachableFrom([
+        ...this.persistQueue.map(({ instance }) => instance),
+        ...this.trackedEntries.keys(),
+        ...removed.map(([instance]) => instance),
+      ]),
+    ].map(([instance, columnNames]) => ({ instance, state: new InstanceState(instance, columnNames) }));
+
+    return () => {
+      const loaded = instances.map(({ instance, state }) => ({ instance, relations: state.restore() }));
+      for (const restore of maps) restore();
+      for (const { entry, fields, stub } of entries) {
+        Object.assign(entry, fields);
+        if (stub) this.referenceStubs.add(entry.instance);
+        else this.referenceStubs.delete(entry.instance);
+      }
+      for (const { queue, items } of queues) queue.splice(0, queue.length, ...items);
+      for (const type of [...this.flushListeners.keys()]) {
+        if (!listened.has(type)) this.flushListeners.delete(type);
+      }
+      this.removedEntries = new WeakMap(
+        removed.flatMap(([instance, entry]) => (entry ? [[instance, entry] as const] : [])),
+      );
+      for (const { instance, relations } of loaded) this.lazyInjector.reload(instance, relations);
+    };
+  }
+
+  /**
    * Snapshot the current column values of every instance a flush may mutate:
    * all persist-queue instances (PK write-back), all tracked instances
    * (write-back / @Version bump / timestamps on UPDATE), and every instance
@@ -2165,31 +2272,40 @@ export class WriteBuffer {
     persists: PersistEntry[],
   ): Map<any, PreFlushColumnState> {
     const state = new Map<any, PreFlushColumnState>();
-    const record = (instance: any): void => {
-      if (instance === null || typeof instance !== "object" || state.has(instance)) return;
-      const ctor = instance.constructor as ClazzType<any>;
-      if (typeof ctor !== "function" || (ctor as unknown) === Object) return;
-      const { columnNames } = this.idMap.getColumnInfo(ctor);
-      if (columnNames.length === 0) return;
+    const roots = [...persists.map((entry) => entry.instance), ...this.trackedEntries.keys()];
+    for (const [instance, columnNames] of this.reachableFrom(roots)) {
       const columns: Record<string, any> = {};
-      for (const col of [...columnNames, ...this.idMap.computedProperties(instance)]) columns[col] = instance[col];
+      for (const col of columnNames) columns[col] = instance[col];
       // A cascade writes the parent's key onto the child's relation and key
       // properties, replacing a lazy accessor with a plain value. Their
       // descriptors are kept, so a failed flush can put the accessor back;
       // reading a descriptor never fires a getter.
       const foreignKeys = new Map<string, PropertyDescriptor | undefined>();
-      for (const name of this.foreignKeyPropertyNames(ctor)) {
+      for (const name of this.foreignKeyPropertyNames(instance.constructor)) {
         foreignKeys.set(name, Object.getOwnPropertyDescriptor(instance, name));
       }
       state.set(instance, { columns, foreignKeys });
-      // Recurse into cascade-reachable children (loaded relations only).
-      this.cascade.forEachLoadedRelated(instance, ctor, record);
-    };
-    for (const entry of persists) record(entry.instance);
-    for (const entry of this.trackedEntries.values()) {
-      record(entry.instance);
     }
     return state;
+  }
+
+  /**
+   * `roots` and every entity they hold in a loaded relation, each with the
+   * names of its columns. Unloaded relations are not triggered.
+   */
+  private reachableFrom(roots: Iterable<any>): Map<any, string[]> {
+    const found = new Map<any, string[]>();
+    const visit = (instance: any): void => {
+      if (instance === null || typeof instance !== "object" || found.has(instance)) return;
+      const ctor = instance.constructor as ClazzType<any>;
+      if (typeof ctor !== "function" || (ctor as unknown) === Object) return;
+      const { columnNames } = this.idMap.getColumnInfo(ctor);
+      if (columnNames.length === 0) return;
+      found.set(instance, [...columnNames, ...this.idMap.computedProperties(instance)]);
+      this.cascade.forEachLoadedRelated(instance, ctor, visit);
+    };
+    for (const root of roots) visit(root);
+    return found;
   }
 
   /**
@@ -2347,6 +2463,7 @@ export class WriteBuffer {
   }
 
   private resolveIdentity(entityClass: ClazzType<any>, instance: any): any {
+    this.enterAttempt();
     return this.resolveIdentityGraph(entityClass, instance, new Map());
   }
 
