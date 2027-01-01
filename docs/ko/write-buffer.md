@@ -80,6 +80,16 @@ console.log(a === b); // true — same JavaScript object
 
 이 동작은 `find()`와 `findOne()` 사이에서도 같습니다. `find()`가 사용자 10명을 반환할 때 그중 id=1인 사용자를 이미 `findOne()`으로 조회했다면 기존에 추적 중인 인스턴스를 그대로 재사용합니다.
 
+다시 조회해도 인스턴스에 있는 값과 관계는 바뀌지 않습니다. 로드하지 않았던 관계만 추가됩니다. 다만 `where`, `take`, `skip`으로 로드한 컬렉션에는 행이 일부만 들어 있습니다. 그래서 이 컬렉션은 나중에 전체를 조회하면 모든 행으로 채웁니다. 추가하거나 제거한 행을 아직 flush하지 않은 컬렉션은 채우지 않습니다.
+
+```typescript
+const post = await buf.findOne(Post, { where: { id: 1 }, relations: { comments: { take: 1 } } });
+post.comments.length; // 1
+
+await buf.findOne(Post, { where: { id: 1 }, relations: ["comments"] });
+post.comments.length; // 글에 달린 댓글 전체의 개수
+```
+
 Identity Map은 내부에서 `"User:id=1"` 같은 키를 사용합니다. 복합 기본 키라면 `"Order:userId=1,productId=5"`가 됩니다. 멀티테넌시에서 같은 기본 키가 테넌트마다 다른 행을 가리키는 경우에는 키에 테넌트도 들어갑니다(`"acme|User:id=1"`). `tenant_column`과 PostgreSQL의 `search_path`, `schema_qualified`가 이런 경우입니다. 그래서 버퍼 하나를 여러 테넌트에서 써도 행이 섞이지 않습니다. 공유 테이블(`@NonTenantEntity()`, `@Entity({ schema })`)은 모든 테넌트에서 같은 키를 씁니다. 같은 기본 키를 가진 다른 객체를 `track()`하면 상태 충돌을 막으려고 `ORM_BUFFER_IDENTITY_CONFLICT` 코드의 `OrmError`를 던집니다.
 
 ```

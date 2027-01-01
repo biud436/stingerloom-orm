@@ -44,7 +44,7 @@ import { byTenant, inTenantOf, type InTenant, type TenantContext } from "./Tenan
 import { ambientSessionFor } from "../../../decorators/Transactional";
 import { MetadataContext } from "../../../metadata/MetadataContext";
 import { renderCriteria } from "../../entity-manager/CompositeKey";
-import { parseRelationsOption, type RelationTree } from "../../RelationTree";
+import { parseRelationsOption, type RelationTree, type RelationTreeNode } from "../../RelationTree";
 import { isNotFound } from "../../LazyLoader";
 import { rowClassOf } from "../../rowClass";
 import { onOwnTable } from "../../entity-manager/own-table";
@@ -60,6 +60,12 @@ import type { EntityManager } from "../../EntityManager";
  * exactly the columns the detached instance carries.
  */
 const MERGE_DIRTY_SENTINEL = Symbol("stingerloom.buffer.mergeDirty");
+
+/** Whether the options a read gives a collection leave some of its rows out. */
+function isReadInPart(node: RelationTreeNode | undefined): boolean {
+  const { where, take, skip } = node?.options ?? {};
+  return where !== undefined || take !== undefined || skip !== undefined;
+}
 
 /** The error a buffer method throws for an instance it does not track. */
 function notTracked(method: string, instance: any): OrmError {
@@ -291,6 +297,7 @@ export class WriteBuffer {
    * the diff detect those mutations.
    */
   private captureLoadedCollectionSnapshot(instance: any, propertyKey: string): void {
+    this.partialCollections.get(instance)?.delete(propertyKey);
     const entry = this.trackedEntries.get(instance);
     if (!entry) return;
     // The property now holds the loaded array, so snapshotCollections captures
@@ -482,7 +489,7 @@ export class WriteBuffer {
     if (!this.isCanonicalReadOption(option)) {
       return this.mapThroughExisting(entity, result) as T;
     }
-    const tracked = this.resolveIdentity(entity, result) as T;
+    const tracked = this.resolveIdentity(entity, result, parseRelationsOption(option.relations)) as T;
     if (this.options.logging) {
       const { pkColumns } = this.idMap.getColumnInfo(entity);
       const key = this.idMap.buildIdentityKey(entity, result, pkColumns);
@@ -512,10 +519,11 @@ export class WriteBuffer {
     // through the identity map without creating new entries — see findOne().
     const canonical = this.isCanonicalReadOption(option);
     if (option.lock) this.takeLockedRows(entity, results);
-    this.takeRelationCounts(results, Object.keys(option.withCount ?? {}), parseRelationsOption(option.relations));
+    const relations = parseRelationsOption(option.relations);
+    this.takeRelationCounts(results, Object.keys(option.withCount ?? {}), relations);
     return results.map((item) =>
       canonical
-        ? (this.resolveIdentity(entity, item) as T)
+        ? (this.resolveIdentity(entity, item, relations) as T)
         : (this.mapThroughExisting(entity, item) as T),
     );
   }
@@ -2596,9 +2604,9 @@ export class WriteBuffer {
     }
   }
 
-  private resolveIdentity(entityClass: ClazzType<any>, instance: any): any {
+  private resolveIdentity(entityClass: ClazzType<any>, instance: any, relations?: RelationTree): any {
     this.enterAttempt();
-    return this.resolveIdentityGraph(entityClass, instance, new Map());
+    return this.resolveIdentityGraph(entityClass, instance, new Map(), relations);
   }
 
   /**
@@ -2615,11 +2623,15 @@ export class WriteBuffer {
    * The `resolved` map carries fresh → canonical mappings across the walk so
    * cyclic graphs (child back-references) terminate and duplicate fresh
    * instances of one row collapse to a single canonical instance.
+   *
+   * `relations` is what the read asked for: it tells a collection that was
+   * read in part from a whole one.
    */
   private resolveIdentityGraph(
     entityClass: ClazzType<any>,
     instance: any,
     resolved: Map<any, any>,
+    relations?: RelationTree,
   ): any {
     const prior = resolved.get(instance);
     if (prior !== undefined) return prior;
@@ -2645,7 +2657,7 @@ export class WriteBuffer {
       if (existing !== instance && this.referenceStubs.has(existing)) {
         this.hydrateReference(entityClass, existing, instance);
       }
-      this.resolveLoadedRelations(entityClass, instance, existing, resolved);
+      this.resolveLoadedRelations(entityClass, instance, existing, resolved, relations);
       return existing;
     }
 
@@ -2655,7 +2667,7 @@ export class WriteBuffer {
     resolved.set(instance, instance);
     this.idMap.identityMap.set(key, instance);
     this.idMap.stateMap.set(instance, EntityState.MANAGED);
-    this.resolveLoadedRelations(entityClass, instance, instance, resolved);
+    this.resolveLoadedRelations(entityClass, instance, instance, resolved, relations);
     // Track AFTER the children were swapped for canonical instances, so the
     // collection baseline snapshots exactly what the instance now holds.
     this.track(instance);
@@ -2679,6 +2691,7 @@ export class WriteBuffer {
     fresh: any,
     canonical: any,
     resolved: Map<any, any>,
+    relations?: RelationTree,
   ): void {
     const ctor = fresh?.constructor;
     const cls = (typeof ctor === "function" && ctor !== Object
@@ -2687,19 +2700,19 @@ export class WriteBuffer {
 
     const m2oMeta: any[] = Reflect.getMetadata(MANY_TO_ONE_TOKEN, cls) ?? [];
     for (const rel of m2oMeta) {
-      this.resolveSingleRelation(fresh, canonical, rel.columnName, rel.getMappingEntity?.(), resolved);
+      this.resolveSingleRelation(fresh, canonical, rel.columnName, rel.getMappingEntity?.(), resolved, relations?.nodes.get(rel.columnName));
     }
     const o2oMeta: any[] = Reflect.getMetadata(ONE_TO_ONE_TOKEN, cls) ?? [];
     for (const rel of o2oMeta) {
-      this.resolveSingleRelation(fresh, canonical, rel.propertyKey, rel.getRelatedEntity?.(), resolved);
+      this.resolveSingleRelation(fresh, canonical, rel.propertyKey, rel.getRelatedEntity?.(), resolved, relations?.nodes.get(rel.propertyKey));
     }
     const o2mMeta: any[] = Reflect.getMetadata(ONE_TO_MANY_TOKEN, cls) ?? [];
     for (const rel of o2mMeta) {
-      this.resolveCollectionRelation(fresh, canonical, rel.propertyKey, rel.getRelatedEntity?.(), resolved);
+      this.resolveCollectionRelation(fresh, canonical, rel.propertyKey, rel.getRelatedEntity?.(), resolved, relations?.nodes.get(rel.propertyKey));
     }
     const m2mMeta: any[] = Reflect.getMetadata(MANY_TO_MANY_TOKEN, cls) ?? [];
     for (const rel of m2mMeta) {
-      this.resolveCollectionRelation(fresh, canonical, rel.propertyKey, rel.getRelatedEntity?.(), resolved);
+      this.resolveCollectionRelation(fresh, canonical, rel.propertyKey, rel.getRelatedEntity?.(), resolved, relations?.nodes.get(rel.propertyKey));
     }
   }
 
@@ -2709,16 +2722,17 @@ export class WriteBuffer {
     prop: string,
     RelatedEntity: ClazzType<any> | undefined,
     resolved: Map<any, any>,
+    node: RelationTreeNode | undefined,
   ): void {
     if (!RelatedEntity) return;
     if (!this.idMap.isRegistered(RelatedEntity)) return;
     const val = readLoadedRelationValue(fresh, prop);
     if (val === undefined || Array.isArray(val)) return;
-    const child = this.resolveIdentityGraph(RelatedEntity, val, resolved);
+    const child = this.resolveIdentityGraph(RelatedEntity, val, resolved, node?.children);
     if (canonical === fresh) {
       if (child !== val) fresh[prop] = child;
     } else {
-      this.attachFreshRelation(canonical, prop, child, false);
+      this.attachFreshRelation(canonical, prop, child);
     }
   }
 
@@ -2728,6 +2742,7 @@ export class WriteBuffer {
     prop: string,
     RelatedEntity: ClazzType<any> | undefined,
     resolved: Map<any, any>,
+    node: RelationTreeNode | undefined,
   ): void {
     if (!RelatedEntity) return;
     if (!this.idMap.isRegistered(RelatedEntity)) return;
@@ -2735,15 +2750,42 @@ export class WriteBuffer {
     if (!Array.isArray(arr)) return;
     const out = arr.map((item) =>
       item !== null && typeof item === "object"
-        ? this.resolveIdentityGraph(RelatedEntity, item, resolved)
+        ? this.resolveIdentityGraph(RelatedEntity, item, resolved, node?.children)
         : item,
     );
     if (canonical === fresh) {
       // Swap elements in place so the array identity the caller holds stays valid.
       for (let i = 0; i < out.length; i++) arr[i] = out[i];
-    } else {
-      this.attachFreshRelation(canonical, prop, out, true);
+    } else if (!this.attachFreshRelation(canonical, prop, out)) {
+      if (!isReadInPart(node)) this.completeCollection(canonical, prop, out);
+      return;
     }
+    if (!isReadInPart(node)) return;
+    const parts = this.partialCollections.get(canonical);
+    if (parts) parts.add(prop);
+    else this.partialCollections.set(canonical, new Set([prop]));
+  }
+
+  /** By instance, the collections that hold only some of their rows (see {@link isReadInPart}). */
+  private readonly partialCollections = new WeakMap<object, Set<string>>();
+
+  /**
+   * Gives a collection of `canonical` that was read in part the `rows` of a
+   * whole read. One with a row added or taken out that no flush has written
+   * stays as it is, as every loaded collection does.
+   */
+  private completeCollection(canonical: any, prop: string, rows: readonly any[]): void {
+    const parts = this.partialCollections.get(canonical);
+    const entry = this.trackedEntries.get(canonical);
+    const baseline = entry?.collectionSnapshots?.find((snapshot) => snapshot.propertyKey === prop);
+    if (!entry || !parts?.has(prop) || !baseline || diffCollection(canonical, baseline)) return;
+    const { explicitDirty } = entry;
+    // In place: the application may hold the array.
+    canonical[prop].splice(0, canonical[prop].length, ...rows);
+    // A wrapped collection takes the new rows for a change.
+    entry.explicitDirty = explicitDirty;
+    entry.collectionSnapshots = entry.collectionSnapshots!.filter((snapshot) => snapshot !== baseline);
+    this.captureLoadedCollectionSnapshot(canonical, prop);
   }
 
   /**
@@ -2752,18 +2794,15 @@ export class WriteBuffer {
    * loaded value on the canonical instance may carry user edits and always
    * wins. Assigning through an unmaterialized lazy proxy's setter materializes
    * it; a just-materialized collection then gets its change-tracking baseline.
+   * Returns whether the value was attached.
    */
-  private attachFreshRelation(
-    canonical: any,
-    prop: string,
-    value: any,
-    isCollection: boolean,
-  ): void {
+  private attachFreshRelation(canonical: any, prop: string, value: any): boolean {
     const desc = Object.getOwnPropertyDescriptor(canonical, prop);
-    if (desc && "value" in desc && desc.value !== undefined) return;
+    if (desc && "value" in desc && desc.value !== undefined) return false;
     canonical[prop] = value;
-    if (isCollection) this.captureLoadedCollectionSnapshot(canonical, prop);
+    if (Array.isArray(value)) this.captureLoadedCollectionSnapshot(canonical, prop);
     else this.captureLoadedCounterpart(canonical, prop, value);
+    return true;
   }
 
   /**
