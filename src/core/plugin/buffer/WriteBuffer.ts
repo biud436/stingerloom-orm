@@ -1417,7 +1417,7 @@ export class WriteBuffer {
    * eligibility-filtered) tracked entries, and collect the children ADDED to
    * any parent's O2M collection — by identity and by PK — so orphan removal
    * can spare reparented children (a child moved from parent A to B lands in
-   * A.removed AND B.added).
+   * A.removed AND B.added, or was pointed at B by its own relation).
    */
   private collectCollectionDiffs(
     trackedList: TrackedEntry[],
@@ -1440,6 +1440,10 @@ export class WriteBuffer {
         if (colSnap.relationType === "oneToMany") {
           inTenantOf(entry, () => {
             for (const child of diff.added) addReparented(colSnap.relatedEntity, child);
+            for (const child of diff.removed) {
+              const place = this.idMap.placeOf(child, entry.instance, colSnap.propertyKey, colSnap.mappedBy);
+              if (place === "elsewhere") addReparented(colSnap.relatedEntity, child);
+            }
           });
         }
       }

@@ -524,6 +524,37 @@ export class IdentityMapManager {
   }
 
   /**
+   * Where the own side of `child` puts it, a row that the `@OneToMany`
+   * `property` of `parent` held when the buffer last saw it: still with that
+   * parent, with another row, or with none. The key the parent had then
+   * counts as its own, as its children follow a change of it.
+   */
+  placeOf(
+    child: EntityInstance,
+    parent: EntityInstance,
+    property: string,
+    relation: string | undefined,
+  ): "here" | "elsewhere" | "nowhere" {
+    const entry = this.getTrackedEntry(parent);
+    const held = entry?.collectionSnapshots?.find((snapshot) => snapshot.propertyKey === property);
+    if (!entry || !relation || !held?.originalItems.has(child)) return "here";
+    const ChildEntity = child.constructor as ClazzType<any>;
+    const { view, pending } = this.foreignKeyState(child, ChildEntity);
+    const awaited = pending.find(({ field }) => field.relation === relation);
+    if (awaited) return awaited.target === parent ? "here" : "elsewhere";
+    let place: "here" | "elsewhere" | "nowhere" = "here";
+    for (const field of this.foreignKeyFields(ChildEntity)) {
+      if (field.relation !== relation) continue;
+      const key = view[field.property];
+      if (key === null) return "nowhere";
+      if (key === undefined || holdsSameKey(key, this.referencedKeyOf(parent, field))) continue;
+      const known = typeof entry.snapshot[this.referencedProperty(field) ?? ""] !== "symbol";
+      if (known && !holdsSameKey(key, this.referencedKeyOf(entry.snapshot, field))) place = "elsewhere";
+    }
+    return place;
+  }
+
+  /**
    * What turns a key that a row of `from` holds under `fromField` into the
    * form a row of `to` holds it in under `toField` (see `keyConversion` in
    * relationKeys). Undefined when both hold the same value.

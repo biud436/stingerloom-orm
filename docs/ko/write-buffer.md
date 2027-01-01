@@ -602,6 +602,17 @@ orphan removal로 삭제한 자식과 cascade로 삭제한 행은 버퍼에서�
 
 cascade로 삽입한 자식은 flush가 커밋되면 추적 대상이 됩니다. `persist()`한 엔티티와 같은 방식으로 추적합니다. 그래서 이후에 바꾼 값은 다음 flush에서 저장됩니다. 조회한 부모의 컬렉션에서 자식을 빼서 `persist()`한 새 부모의 컬렉션에 넣으면 자식은 새 부모에 속하게 됩니다. orphan removal은 이 자식을 삭제하지 않습니다.
 
+자식을 다른 부모로 옮길 때는 자식의 관계를 바꾸거나 다른 부모의 컬렉션에 자식을 추가합니다. 둘 중 하나만 해도 됩니다.
+
+```typescript
+const comment = post.comments[0];
+comment.post = otherPost;
+post.title = "New title";
+await buf.flush(); // post.comments에 남아 있어도 댓글은 otherPost에 속합니다.
+```
+
+flush는 이미 로드한 컬렉션에서 옮긴 자식을 빼지 않습니다. 하지만 그 컬렉션의 부모가 자식의 외래 키를 다시 바꾸지는 않습니다. `orphanRemoval`을 켠 상태에서 옮긴 자식을 이전 컬렉션에서 빼도 행은 삭제되지 않습니다. 반면 관계가 `null`인 자식은 부모가 없습니다. 그래서 컬렉션에서 빼면 행이 삭제됩니다.
+
 `cascade: ["insert"]`가 설정된 관계에서는 자식을 직접 `persist()`하고 부모의 컬렉션에 추가해도 됩니다. flush는 이 자식을 한 번만 삽입하고 조인 컬럼에 부모의 키를 저장합니다. 부모는 조회한 엔티티여도 되고 같은 flush에서 삽입할 새 엔티티여도 됩니다. 새 부모라면 부모와 자식 중 어느 쪽을 먼저 `persist()`해도 됩니다.
 
 ```typescript
