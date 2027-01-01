@@ -567,13 +567,32 @@ COMMIT;                                  -- products 1 and 3 saved, product 2 sk
 
 If the enclosing `em.transaction()` itself fails after a nested flush succeeded, its rollback reclaims the nested work too — the savepoint is genuinely part of the outer transaction.
 
-Rolling back a savepoint, such as that of an `em.transaction()` with `propagation: "NESTED"`, takes the buffers flushed inside it back to the state before that flush. New instances lose their generated key, and changed entities are dirty again. Work the flush took off the queues is not queued again, so call `persist()` or `delete()` again to retry it.
-
-An entity that the buffer read inside the savepoint stays tracked, but it may hold values that the rollback took back. The next `findOne()` or `find()` that returns it therefore reads the row again, and so does a flush before it writes a change to it. The same holds when a whole transaction is rolled back and the buffer only read in it.
-
-When a whole transaction is rolled back after a flush in it, the buffer no longer tracks any entity. Load the entities again before you change them.
-
 **Do not skip the `em.transaction()` wrapper.** Without it, every `flush()` opens and commits its own transaction. A nested buffer's SAVEPOINT then spans nothing beyond its own flush: the work commits immediately and independently, and rolling back the "parent" later cannot reclaim it. The buffer logs a warning when a nested `flush()` runs outside an enclosing transaction.
+
+### What a rollback does to the buffer
+
+Rolling back a transaction, or a savepoint such as that of an `em.transaction()` with `propagation: "NESTED"`, takes the buffers flushed inside it back to the state before that flush. New instances lose their generated key, and changed entities are dirty again. Work the flush took off the queues is not queued again, so call `persist()` or `delete()` again to retry it.
+
+An entity that the buffer read inside the transaction or savepoint stays tracked, but it may hold values that the rollback took back. The next `findOne()` or `find()` that returns it therefore reads the row again, and so does a flush before it writes a change to it.
+
+### Running the transaction again
+
+With [`retryOnDeadlock: true`](./transactions.md#deadlock-retry), a deadlock runs the callback again. A buffer you created outside the callback starts every attempt in the state it had when the callback first used it. Queued work, tracked entities, their values and their collections all go back, so the next attempt writes nothing twice:
+
+```typescript
+const buf = em.buffer();
+
+await em.transaction(async () => {
+  const post = await buf.findOne(Post, { where: { id: 1 } });
+  post.views += 1; // added once, however often the callback runs
+  buf.persist(toComment(input));
+  await buf.flush();
+}, { retryOnDeadlock: true });
+```
+
+Read the entities through the buffer inside the callback, as above. The buffer does not notice a change you make to an entity before the callback calls one of its methods, so the next attempt makes that change a second time.
+
+When you run the transaction again yourself, create the buffer inside the callback, or call `clear()` before the next attempt. The buffer still holds the changes of the attempt that failed.
 
 ### When to use nested buffers
 

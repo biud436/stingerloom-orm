@@ -69,6 +69,11 @@ function hasPrivateFields(value: object): boolean {
 /** What a copy was made of, for the copies that lack `#private` fields. */
 const copiedFrom = new WeakMap<object, object>();
 
+/** The value to hand out for a copy: the copy, or what it was made of when it lacks `#private` fields. */
+export function originalOf(copy: any): any {
+  return copy === null || typeof copy !== "object" ? copy : (copiedFrom.get(copy) ?? copy);
+}
+
 /**
  * A deep copy of a column value, for {@link deepEquals} to compare the value
  * with later. A class instance keeps its prototype, and functions are shared.
