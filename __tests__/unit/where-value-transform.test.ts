@@ -36,6 +36,16 @@ describe("where value transform", () => {
     expect(t("meta", "x")).toBe("x");
   });
 
+  it("compares a plain string with a json column as the JSON text save() stores", () => {
+    for (const server of ["postgres", "sqlite", "mariadb"] as const) {
+      const t = buildWhereValueTransform([columns[1]], server)!;
+      expect(t("meta", "x")).toBe('"x"');
+      expect(t("meta", '{"a":1}')).toBe('{"a":1}');
+      expect(t("meta", 5)).toBe(5);
+    }
+    expect(buildWhereValueTransform([columns[1]], "mysql")).toBeUndefined();
+  });
+
   it("reaches the resolver through the attached property map", () => {
     const map = new Map([["unitPrice", "unit_price"]]);
     attachWhereValueTransform(map, columns);

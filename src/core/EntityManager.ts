@@ -2458,7 +2458,7 @@ export class EntityManager implements BaseEntityManager {
    *
    * Precedence: explicit `column.transformer.to` → ColumnTypeRegistry → default
    * JSON round-trip for `type: "json" | "jsonb"`. The JSON default lets users
-   * assign plain JS values without the `JSON.stringify(...) as any` boilerplate;
+   * assign plain JS values, strings included, without calling `JSON.stringify`;
    * mysql2 rejects native objects on JSON columns, so the stringify step is
    * mandatory for that driver. PostgreSQL accepts both strings and objects on
    * jsonb, so the same path is safe there. `type: "array"` takes the same JSON
@@ -2499,7 +2499,7 @@ export class EntityManager implements BaseEntityManager {
         return defaultJsonColumnWrite(rawValue);
       }
       if (type === "array" && !this.isPostgres()) {
-        return defaultJsonColumnWrite(rawValue);
+        return typeof rawValue === "string" ? rawValue : defaultJsonColumnWrite(rawValue);
       }
     }
     return rawValue;
@@ -2546,7 +2546,7 @@ export class EntityManager implements BaseEntityManager {
     }
 
     const map = buildSharedPropertyToColumnMap(metadata, this.resolver);
-    attachWhereValueTransform(map, metadata.columns);
+    attachWhereValueTransform(map, metadata.columns, lockDialectOf(this._ctx));
     if (byMetadata) byMetadata.set(metadata, map);
     return map;
   }
@@ -2587,7 +2587,7 @@ export class EntityManager implements BaseEntityManager {
       }
       columns.push(...subMetadata.columns);
     }
-    attachWhereValueTransform(map, columns);
+    attachWhereValueTransform(map, columns, lockDialectOf(this._ctx));
     byMetadata.set(metadata, map);
     return map;
   }

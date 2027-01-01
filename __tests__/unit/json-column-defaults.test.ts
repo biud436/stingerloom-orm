@@ -60,9 +60,16 @@ describe("JsonColumnTransformer", () => {
       expect(defaultJsonColumnWrite(undefined)).toBeUndefined();
     });
 
-    it("passes strings through (already serialized)", () => {
+    it("passes JSON text through (already serialized)", () => {
       expect(defaultJsonColumnWrite('{"foo":"bar"}')).toBe('{"foo":"bar"}');
-      expect(defaultJsonColumnWrite("plain")).toBe("plain");
+      expect(defaultJsonColumnWrite('"quoted"')).toBe('"quoted"');
+      expect(defaultJsonColumnWrite("123")).toBe("123");
+    });
+
+    it("stringifies a string that is no JSON text", () => {
+      expect(defaultJsonColumnWrite("plain")).toBe('"plain"');
+      expect(defaultJsonColumnWrite("")).toBe('""');
+      expect(defaultJsonColumnWrite("{not json")).toBe('"{not json"');
     });
 
     it("stringifies objects", () => {
@@ -109,7 +116,7 @@ describe("JsonColumnTransformer", () => {
       const read = makeDefaultJsonColumnRead("Issue", "customFields");
       const warnSpy = jest.spyOn(console, "log").mockImplementation();
 
-      expect(read("not-json")).toBe("not-json");
+      expect(read("{not-json")).toBe("{not-json");
 
       const warnings = warnSpy.mock.calls.filter((c) =>
         String(c[0]).includes("Failed to JSON.parse"),
@@ -120,13 +127,24 @@ describe("JsonColumnTransformer", () => {
       warnSpy.mockRestore();
     });
 
+    it("returns a JSON string the driver parsed already without a warning", () => {
+      const read = makeDefaultJsonColumnRead("Issue", "customFields");
+      const warnSpy = jest.spyOn(console, "log").mockImplementation();
+
+      expect(read("hello")).toBe("hello");
+      expect(read("")).toBe("");
+      expect(warnSpy).not.toHaveBeenCalled();
+
+      warnSpy.mockRestore();
+    });
+
     it("warns at most once even when multiple rows are malformed", () => {
       const read = makeDefaultJsonColumnRead("Issue", "customFields");
       const warnSpy = jest.spyOn(console, "log").mockImplementation();
 
-      read("not-json-1");
-      read("not-json-2");
-      read("not-json-3");
+      read("{not-json-1");
+      read("[not-json-2");
+      read('"not-json-3');
 
       const warnings = warnSpy.mock.calls.filter((c) =>
         String(c[0]).includes("Failed to JSON.parse"),

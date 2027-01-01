@@ -1,5 +1,7 @@
 import type { ColumnMetadata } from "../scanner/ColumnScanner";
 import { ColumnTypeRegistry } from "./ColumnTypeRegistry";
+import { defaultJsonColumnWrite, isJsonColumnType } from "./JsonColumnTransformer";
+import type { LockDialect } from "./LockClause";
 
 /**
  * Converts a where operand from its domain value to its stored value.
@@ -7,25 +9,28 @@ import { ColumnTypeRegistry } from "./ColumnTypeRegistry";
  */
 export type WhereValueTransform = (field: string, value: unknown) => unknown;
 
-const cache = new WeakMap<object, WhereValueTransform | null>();
+const cache = new WeakMap<object, Map<LockDialect | undefined, WhereValueTransform | null>>();
 
 /**
  * The `transformer.to` step of an entity's columns, for where operands.
  *
  * A column written through `transformer.to` stores a different value than the
  * one the caller holds, so comparing against the raw operand asks the database
- * about a value it never stored. Only an explicit `@Column({ transformer })`
- * and a `ColumnTypeRegistry` custom type take part: the built-in JSON
- * serialization is a bind format, not a value mapping.
+ * about a value it never stored. An explicit `@Column({ transformer })` and a
+ * `ColumnTypeRegistry` custom type take part, and so does a plain string for a
+ * `json` column (see {@link jsonOperand}) when the `server` is given.
  *
  * Returns `undefined` when no column has a write transformer, so entities
  * without one pay nothing.
  */
 export function buildWhereValueTransform(
   columns: readonly ColumnMetadata[] | undefined,
+  server?: LockDialect,
 ): WhereValueTransform | undefined {
   if (!columns) return undefined;
-  const cached = cache.get(columns);
+  let byServer = cache.get(columns);
+  if (!byServer) cache.set(columns, (byServer = new Map()));
+  const cached = byServer.get(server);
   if (cached !== undefined) return cached ?? undefined;
 
   const byField = new Map<string, (v: unknown) => unknown>();
@@ -34,7 +39,8 @@ export function buildWhereValueTransform(
     const to =
       col.transformer?.to ??
       (type
-        ? ColumnTypeRegistry.getInstance().getTransformer(type)?.to
+        ? (ColumnTypeRegistry.getInstance().getTransformer(type)?.to ??
+          storedOperand(type, server))
         : undefined);
     if (!to) continue;
     const fn = to as (v: unknown) => unknown;
@@ -49,8 +55,23 @@ export function buildWhereValueTransform(
           const to = byField.get(field);
           return to ? to(value) : value;
         };
-  cache.set(columns, result);
+  byServer.set(server, result);
   return result ?? undefined;
+}
+
+/** How `server` compares a column whose built-in conversion changes the value. */
+function storedOperand(
+  type: string,
+  server: LockDialect | undefined,
+): ((value: unknown) => unknown) | undefined {
+  // MySQL compares a JSON column with a string as the JSON string it holds.
+  if (isJsonColumnType(type) && server && server !== "mysql") return jsonOperand;
+  return undefined;
+}
+
+/** A string operand in the JSON text `save()` stores for it. */
+function jsonOperand(value: unknown): unknown {
+  return typeof value === "string" ? defaultJsonColumnWrite(value) : value;
 }
 
 /**
@@ -83,8 +104,9 @@ const attached = new WeakMap<object, WhereValueTransform>();
 export function attachWhereValueTransform(
   propertyToColumn: Map<string, string>,
   columns: readonly ColumnMetadata[] | undefined,
+  server?: LockDialect,
 ): void {
-  const transform = buildWhereValueTransform(columns);
+  const transform = buildWhereValueTransform(columns, server);
   if (transform) attached.set(propertyToColumn, transform);
   if (columns) attachedColumns.set(propertyToColumn, columns);
 }

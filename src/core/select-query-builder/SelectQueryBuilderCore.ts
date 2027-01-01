@@ -6,6 +6,7 @@ import {
   attachedWhereValueTransform,
   aggregateFromStored,
 } from "../WhereValueTransform";
+import { lockDialectOf } from "../LockClause";
 import type { EntityManager } from "../EntityManager";
 import type { ClazzType } from "../../utils/types";
 import { OrmError } from "../../errors/OrmError";
@@ -502,7 +503,8 @@ export abstract class SelectQueryBuilderCore<T> {
       metadata,
       emInternals(this.em).resolver,
     );
-    attachWhereValueTransform(map, metadata.columns);
+    const ctx = emInternals(this.em)._ctx;
+    attachWhereValueTransform(map, metadata.columns, ctx && lockDialectOf(ctx));
     return map;
   }
 

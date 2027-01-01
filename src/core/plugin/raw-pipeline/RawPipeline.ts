@@ -10,7 +10,9 @@ import { ENTITY_TOKEN, type EntityMetadata } from "../../../decorators/Entity";
 import { COLUMN_TOKEN } from "../../../decorators/Column";
 import { resolveWhereClause, type WhereResolverOptions } from "../../WhereResolver";
 import type { ColumnMetadata } from "../../../scanner/ColumnScanner";
-import { attachWhereValueTransform } from "../../WhereValueTransform";
+import { emInternals } from "../../select-query-builder/SelectQueryBuilderCore";
+import { lockDialectOf } from "../../LockClause";
+import { buildWhereValueTransform } from "../../WhereValueTransform";
 import { buildPropertyToColumnMap } from "../../PropertyColumnMap";
 import { validateReadOptionShape } from "../../QueryOptionShape";
 import {
@@ -191,7 +193,6 @@ function withSubclassColumns(entity: ClazzType<any>, info: EntityInfo): EntityIn
       columns.push(col);
     }
   }
-  attachWhereValueTransform(propToCol, columns);
   return { ...info, columns, propToCol };
 }
 
@@ -225,7 +226,6 @@ function getEntityInfo(entity: ClazzType<any>): EntityInfo {
     pkColumns.length > 0 ? pkColumns : columns.filter((col) => col.options?.autoIncrement).slice(0, 1)
   ).map((col) => col.name);
 
-  attachWhereValueTransform(propToCol, columns);
   cached = { tableName, columns, propToCol, primaryKeys };
   entityInfoCache.set(entity, cached);
   return cached;
@@ -687,6 +687,10 @@ export class RawPipeline<T> {
         propertyToColumn: this.info.propToCol,
         dialect: this.dialect,
         dialectExpression: this.dialect && createDialectExpression(this.dialect),
+        transformValue: buildWhereValueTransform(
+          this.info.columns,
+          lockDialectOf(emInternals(this.ctx.em)._ctx ?? this.ctx),
+        ),
       };
       clauses.push(...resolveWhereClause(this.options.where as WhereClause<T>, opts));
     }
