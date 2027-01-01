@@ -516,13 +516,9 @@ export class CascadeProcessor {
     const { relation } = rel;
     const RelatedEntity = rowClassOf(rel.relatedEntity, related);
     const tracked = this.idMap.getTrackedEntry(related) !== undefined;
-    const kept =
-      tracked &&
-      this.idMap
-        .getTrackedEntry(instance)
-        ?.collectionSnapshots?.some(
-          (snap) => snap.propertyKey === rel.property && snap.originalItems.has(related),
-        );
+    const held = this.idMap.heldBefore(related, instance, rel.property);
+    if (held && this.idMap.isRowGone(related)) return;
+    const kept = held && this.idMap.lastEntryOf(related) !== undefined;
     if (kept ? this.saving.has(related) : this.leaveToOwnWrite(related, relation, instance)) return;
     const seen = visited.has(related);
     if (seen && !tracked) return;
@@ -576,6 +572,8 @@ export class CascadeProcessor {
    *   flush-event pair, @Version/@UpdateTimestamp instance sync, and a
    *   snapshot re-baseline so the dirty-tracked flush pass does not write the
    *   same instance again
+   * - released by the buffer      → as tracked: its values are old, so only
+   *   what changed since is written (see IdentityMapManager.release)
    * - untracked                    → saved as before (cascade merge
    *   semantics), counted as an INSERT or UPDATE mirroring em.save's own
    *   generated-PK decision
@@ -604,7 +602,7 @@ export class CascadeProcessor {
     // The child's own foreign keys, except the back-reference the cascade
     // assigns from the parent.
     this.flushHooks?.syncForeignKeys(ChildEntity, child, fk?.relation);
-    const entry = this.idMap.getTrackedEntry(child);
+    const entry = this.idMap.lastEntryOf(child);
     if (entry?.readOnly) return "skipped";
     const writes =
       !entry ||
@@ -701,6 +699,9 @@ export class CascadeProcessor {
       );
 
       for (const child of children) {
+        // A collection loaded before its row was deleted still shows it.
+        const kept = this.idMap.heldBefore(child, instance, rel.propertyKey);
+        if (kept && this.idMap.isRowGone(child)) continue;
         // One pointed elsewhere since keeps that key, although the collection
         // still holds it: only adding a child to a collection moves it there.
         const keepsKey = this.idMap.placeOf(child, instance, rel.propertyKey, rel.mappedBy) !== "here";

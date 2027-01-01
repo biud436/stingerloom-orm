@@ -72,6 +72,8 @@ function notTracked(method: string, instance: any): OrmError {
 interface PreFlushColumnState {
   columns: Record<string, any>;
   foreignKeys: Map<string, PropertyDescriptor | undefined>;
+  /** Puts back what a cascade goes by when it writes an instance the buffer released. */
+  restoreReleased: () => void;
 }
 
 /** A tracked entry as a flush found it, kept to undo that flush on failure. */
@@ -866,6 +868,7 @@ export class WriteBuffer {
     }
 
     this.idMap.stateMap.delete(instance);
+    this.idMap.forgetReleased(instance);
 
     // Cascade detach
     if (this.options.cascade.detach) {
@@ -943,6 +946,7 @@ export class WriteBuffer {
     }
     this.trackedEntries.clear();
     this.idMap.identityMap.clear();
+    this.idMap.forgetReleased();
 
     // Transition each to DETACHED
     for (const instance of detachedInstances) {
@@ -1204,6 +1208,7 @@ export class WriteBuffer {
     }
     this.trackedEntries.delete(instance);
     this.idMap.stateMap.delete(instance);
+    this.idMap.forgetReleased(instance);
     return this;
   }
 
@@ -1213,6 +1218,7 @@ export class WriteBuffer {
   clear(): this {
     this.enterAttempt();
     this.trackedEntries.clear();
+    this.idMap.forgetReleased();
     this.removedEntries = new WeakMap();
     this.idMap.identityMap.clear();
     this.insertQueue.length = 0;
@@ -2185,6 +2191,7 @@ export class WriteBuffer {
     for (const instance of inserted) {
       if (!before.has(instance) && this.trackedEntries.has(instance)) {
         this.idMap.detachTracked(instance, this.trackedEntries);
+        this.idMap.forgetReleased(instance);
       }
     }
   }
@@ -2301,7 +2308,7 @@ export class WriteBuffer {
       for (const name of this.foreignKeyPropertyNames(instance.constructor)) {
         foreignKeys.set(name, Object.getOwnPropertyDescriptor(instance, name));
       }
-      state.set(instance, { columns, foreignKeys });
+      state.set(instance, { columns, foreignKeys, restoreReleased: this.idMap.keepReleased(instance) });
     }
     return state;
   }
@@ -2385,7 +2392,8 @@ export class WriteBuffer {
   private restorePreFlushColumnState(
     state: Map<any, PreFlushColumnState>,
   ): void {
-    for (const [instance, { columns, foreignKeys }] of state) {
+    for (const [instance, { columns, foreignKeys, restoreReleased }] of state) {
+      restoreReleased();
       for (const col of Object.keys(columns)) {
         instance[col] = columns[col];
       }

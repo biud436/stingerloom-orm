@@ -253,14 +253,69 @@ export class IdentityMapManager {
   }
 
   /**
+   * What the buffer last knew of each instance it stopped tracking by
+   * itself, and whether its row is gone. A loaded collection may go on
+   * holding one. Its values are as old as that entry, so a cascade writes
+   * what was changed on it since, and nothing when the row is gone.
+   */
+  private released = new WeakMap<EntityInstance, { entry: TrackedEntry; gone: boolean }>();
+
+  /** Stops tracking an entry the application did not ask to let go of. */
+  release(entry: TrackedEntry, trackedEntries: Map<EntityInstance, TrackedEntry>, gone = false): void {
+    this.detachTracked(entry.instance, trackedEntries);
+    this.released.set(entry.instance, { entry, gone });
+  }
+
+  /** Keeps what {@link release} noted of `instance`, and returns what puts it back. */
+  keepReleased(instance: EntityInstance): () => void {
+    const last = this.released.get(instance);
+    const snapshot = last?.entry.snapshot;
+    return () => {
+      if (!last || !snapshot) return void this.released.delete(instance);
+      last.entry.snapshot = snapshot;
+      this.released.set(instance, last);
+    };
+  }
+
+  /** Forgets {@link release} for `instance`, or for every instance. */
+  forgetReleased(instance?: EntityInstance): void {
+    if (instance) this.released.delete(instance);
+    else this.released = new WeakMap();
+  }
+
+  /** The entry `instance` is tracked by, or was when the buffer released it. Undefined once its key was changed. */
+  lastEntryOf(instance: EntityInstance): TrackedEntry | undefined {
+    const entry = this.getTrackedEntry(instance);
+    const last = entry ? undefined : this.released.get(instance);
+    return last && !last.gone && this.hasKeyOf(last.entry) ? last.entry : entry;
+  }
+
+  /** Whether this buffer deleted the row of `instance`. Cleared or changed, its key stands for a new row. */
+  isRowGone(instance: EntityInstance): boolean {
+    const last = this.getTrackedEntry(instance) ? undefined : this.released.get(instance);
+    return last !== undefined && last.gone && this.hasKeyOf(last.entry);
+  }
+
+  private hasKeyOf({ instance, pkColumns, snapshot }: TrackedEntry): boolean {
+    return pkColumns.every((pk) => sameKeyValue(instance[pk], snapshot[pk]));
+  }
+
+  /** Whether collection or relation `property` of `parent` held `row` when the buffer last saw it. */
+  heldBefore(row: EntityInstance, parent: EntityInstance, property: string): boolean {
+    return !!this.getTrackedEntry(parent)?.collectionSnapshots?.some(
+      (snapshot) => snapshot.propertyKey === property && snapshot.originalItems.has(row),
+    );
+  }
+
+  /**
    * Tracks `entry` under the key its instance has now. An instance tracked
    * under that key already stands for a row that is gone, and is detached.
    */
   rekey(entry: TrackedEntry, trackedEntries: Map<EntityInstance, TrackedEntry>): void {
     const key = this.buildIdentityKey(entry.entity, entry.instance, entry.pkColumns);
     if (key === entry.key) return;
-    const gone = this.identityMap.get(key);
-    if (gone) this.detachTracked(gone, trackedEntries);
+    const gone = trackedEntries.get(this.identityMap.get(key));
+    if (gone) this.release(gone, trackedEntries, true);
     this.forgetKey(entry);
     entry.key = key;
     this.identityMap.set(key, entry.instance);
@@ -331,6 +386,8 @@ export class IdentityMapManager {
         // stateMap entry is deleted, not set to DETACHED — getState() falls back to
         // DETACHED for absent keys, and a strong Map entry would retain the instance
         // forever, defeating maxIdentityMapSize as a memory bound.
+        const entry = this.trackedEntries?.get(instance);
+        if (entry) this.released.set(instance, { entry, gone: false });
         this.trackedEntries?.delete(instance);
         this.stateMap.delete(instance);
       }
@@ -536,8 +593,7 @@ export class IdentityMapManager {
     relation: string | undefined,
   ): "here" | "elsewhere" | "nowhere" {
     const entry = this.getTrackedEntry(parent);
-    const held = entry?.collectionSnapshots?.find((snapshot) => snapshot.propertyKey === property);
-    if (!entry || !relation || !held?.originalItems.has(child)) return "here";
+    if (!entry || !relation || !this.heldBefore(child, parent, property)) return "here";
     const ChildEntity = child.constructor as ClazzType<any>;
     const { view, pending } = this.foreignKeyState(child, ChildEntity);
     const awaited = pending.find(({ field }) => field.relation === relation);
