@@ -44,6 +44,7 @@ import { byTenant, inTenantOf, type InTenant, type TenantContext } from "./Tenan
 import { ambientSessionFor } from "../../../decorators/Transactional";
 import { MetadataContext } from "../../../metadata/MetadataContext";
 import { renderCriteria } from "../../entity-manager/CompositeKey";
+import { parseRelationsOption, type RelationTree } from "../../RelationTree";
 import { rowClassOf } from "../../rowClass";
 import { onOwnTable } from "../../entity-manager/own-table";
 import { rollbackToSavepoint } from "../../../dialects/rollbackFailure";
@@ -378,7 +379,8 @@ export class WriteBuffer {
    *
    * Returns `null` if no matching row is found.
    *
-   * @param lock — Pessimistic lock mode. Lock is acquired during flush() transaction.
+   * With `lock`, the row stays locked until the surrounding transaction ends,
+   * and an entity tracked before takes the values just read.
    */
   async findOne<T>(
     entity: ClazzType<T>,
@@ -422,6 +424,8 @@ export class WriteBuffer {
       if (this.options.logging) this.log("findOne → null", { entity: entity.name });
       return null;
     }
+    if (option.lock) this.takeLockedRows(entity, [result]);
+    this.takeRelationCounts([result], Object.keys(option.withCount ?? {}), parseRelationsOption(option.relations));
     // Non-canonical reads (partial select / soft-deleted / unscoped) must not
     // create a NEW identity-map entry — a partial or trashed row would poison
     // later canonical PK lookups. Return the already-tracked canonical instance
@@ -445,7 +449,8 @@ export class WriteBuffer {
    * For each result, if an entity with the same PK is already in
    * the Identity Map, the existing tracked instance is used instead.
    *
-   * @param lock — Pessimistic lock mode. Lock is acquired during flush() transaction.
+   * With `lock`, the row stays locked until the surrounding transaction ends,
+   * and an entity tracked before takes the values just read.
    */
   async find<T>(
     entity: ClazzType<T>,
@@ -457,6 +462,8 @@ export class WriteBuffer {
     // Non-canonical reads (partial select / soft-deleted / unscoped) map
     // through the identity map without creating new entries — see findOne().
     const canonical = this.isCanonicalReadOption(option);
+    if (option.lock) this.takeLockedRows(entity, results);
+    this.takeRelationCounts(results, Object.keys(option.withCount ?? {}), parseRelationsOption(option.relations));
     return results.map((item) =>
       canonical
         ? (this.resolveIdentity(entity, item) as T)
@@ -2492,6 +2499,52 @@ export class WriteBuffer {
     return instance;
   }
 
+  /**
+   * Has the tracked entities of `rows` take the values of these rows, as a
+   * reference does. A locked row is read to be changed by what it holds now,
+   * and the entity may have been loaded before somebody else changed it.
+   */
+  private takeLockedRows(entityClass: ClazzType<any>, rows: readonly any[]): void {
+    for (const row of rows) {
+      const tracked = this.mapThroughExisting(entityClass, row);
+      if (tracked !== row) this.hydrateReference(entityClass, tracked, row);
+    }
+  }
+
+  /**
+   * Gives the tracked entities of `rows`, and of the rows in their relations,
+   * the relation counts that a read asked for. A tracked entity takes the
+   * place of the row just read, and only that one has the counts.
+   */
+  private takeRelationCounts(
+    rows: readonly any[],
+    properties: readonly string[],
+    relations: RelationTree | undefined,
+  ): void {
+    for (const row of properties.length > 0 ? rows : []) {
+      const tracked = this.trackedFor(row);
+      for (const property of tracked ? properties : []) tracked[property] = row[property];
+    }
+    for (const { name, options, children } of relations?.nodes.values() ?? []) {
+      const counted = (options?.withCount ?? []).map(({ property }) => property);
+      if (counted.length === 0 && !children) continue;
+      const related = rows.flatMap((row) => readLoadedRelationValue(row, name) ?? []);
+      this.takeRelationCounts(related, counted, children);
+    }
+  }
+
+  /** The instance that stands for the row of `row` in this buffer, if there is one. */
+  private trackedFor(row: any): any {
+    const entityClass = row.constructor as ClazzType<any>;
+    try {
+      const { pkColumns } = this.idMap.getColumnInfo(entityClass);
+      return this.idMap.identityMap.get(this.idMap.buildIdentityKey(entityClass, row, pkColumns));
+    } catch {
+      // A `select` left the key out.
+      return undefined;
+    }
+  }
+
   private resolveIdentity(entityClass: ClazzType<any>, instance: any): any {
     this.enterAttempt();
     return this.resolveIdentityGraph(entityClass, instance, new Map());
@@ -2669,13 +2722,15 @@ export class WriteBuffer {
    * baseline) are kept — they are pending user state — while the tracked
    * snapshot is re-baselined against the DB row, so exactly those writes stay
    * dirty and flush as an UPDATE. Relation properties keep their lazy proxies
-   * (only column values are copied).
+   * (only column values are copied). The read may have named a base class:
+   * the columns are those of the class `stub` is.
    */
   private hydrateReference(
-    entityClass: ClazzType<any>,
+    readAs: ClazzType<any>,
     stub: any,
     loaded: any,
   ): void {
+    const entityClass = rowClassOf(readAs, stub);
     const { columnNames, pkColumns } = this.idMap.getColumnInfo(entityClass);
     const entry = this.trackedEntries.get(stub);
     const version = this.idMap.getVersionColumn(entityClass);
@@ -2691,11 +2746,16 @@ export class WriteBuffer {
     // A relation read with a `select` of its own gives some of the columns,
     // and leaves the rest to the next read.
     const read = columnNames.filter((col) => loaded[col] !== undefined);
+    const changed = this.idMap.staleRelations(stub, entityClass);
     for (const col of read) {
       const userWrote =
         entry !== undefined && !deepEquals(stub[col], entry.snapshot[col]);
       if (!userWrote) stub[col] = loaded[col];
     }
+    // A loaded relation that the key just read no longer names would write
+    // its own key back. One the caller changed is a change to keep.
+    const stale = this.idMap.staleRelations(stub, entityClass);
+    this.lazyInjector.unload(stub, entityClass, [...stale].filter((relation) => !changed.has(relation)));
     for (const property of this.idMap.computedProperties(stub)) {
       if (loaded[property] !== undefined) stub[property] = loaded[property];
     }

@@ -154,34 +154,35 @@ Transaction B: balance -= 30, flush → UPDATE SET balance = 70
 
 Transaction B didn't know about A's change. The final balance is 70 instead of 20. This is the **lost update** problem.
 
-Pessimistic locking prevents this by locking the row at read time. Other transactions must wait until the lock is released:
+Pessimistic locking prevents this by locking the row at read time. Other transactions must wait until the lock is released. A lock lasts until the end of its transaction, so the read and the `flush()` have to run in one `em.transaction()`:
 
 ```typescript
 import { LockMode } from "@stingerloom/orm";
 
-const buf = em.buffer();
+await em.transaction(async () => {
+  const buf = em.buffer();
+  const user = await buf.findOne(User, {
+    where: { id: 1 },
+    lock: LockMode.PESSIMISTIC_WRITE,
+  });
 
-const user = await buf.findOne(User, {
-  where: { id: 1 },
-  lock: LockMode.PESSIMISTIC_WRITE,
+  user.balance -= 50;
+  await buf.flush();
 });
 ```
 
 ```sql
+BEGIN
 SELECT * FROM "user" WHERE "id" = $1 FOR UPDATE
 -- The row is now LOCKED — other transactions wait here
-```
-
-```typescript
-user.balance -= 100;
-await buf.flush();
-```
-
-```sql
 UPDATE "user" SET "balance" = $1 WHERE "id" = $2
 COMMIT
 -- Lock released — other transactions can proceed
 ```
+
+Without `em.transaction()`, the read runs in a transaction of its own. Its lock is released before you change the entity, and the update can be lost as above.
+
+If the buffer loaded the entity earlier, a read with `lock` updates it to what the row holds now. Changes you have not flushed yet stay.
 
 | Mode | SQL appended | Behavior |
 |------|-------------|----------|

@@ -156,4 +156,33 @@ describe("[Integration] SQLite: WriteBuffer STI identity-map keying", () => {
     const reloaded: any = await conn.em.findOne(Dog, { where: { id: dogId } as any });
     expect(reloaded.name).toBe("rex-updated");
   });
+
+  describe("a read that names the root class", () => {
+    it("fills in the columns of the subclass on a reference", async () => {
+      const buf: WriteBuffer = (conn.em as any).buffer();
+      const dog: any = buf.getReference(Dog, dogId);
+
+      await buf.find(Animal, {});
+
+      expect(dog.breed).toBe("husky");
+      expect(await buf.findOne(Dog, { where: { id: dogId } as any })).toBe(dog);
+    });
+
+    it("reads the columns of the subclass again after a rollback", async () => {
+      const buf: WriteBuffer = (conn.em as any).buffer();
+      let dog: any;
+      await expect(
+        conn.em.transaction(async () => {
+          await conn.em.update(Dog, { id: dogId } as any, { breed: "undone" } as any);
+          dog = await buf.findOne(Dog, { where: { id: dogId } as any });
+          expect(dog.breed).toBe("undone");
+          throw new Error("undo");
+        }),
+      ).rejects.toThrow("undo");
+
+      await buf.find(Animal, {});
+
+      expect(dog.breed).toBe("husky");
+    });
+  });
 });
