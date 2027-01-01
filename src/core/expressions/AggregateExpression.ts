@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import sql, { Sql, raw, join } from "../../utils/sqlTag";
 import type { ConditionLike, ColumnResolver } from "./ConditionLike";
+import { columnOperand } from "./columnOperand";
 import type { DialectExpression } from "../../dialects/DialectExpression";
 import { OrderExpression } from "./OrderExpression";
 import { ScalarExpression } from "./ScalarExpression";
@@ -402,10 +403,13 @@ export class AggregateCondition implements ConditionLike {
     // clause can relate two aggregates (`SUM(revenue) > SUM(cost)`) or
     // compare an aggregate against a grouped column. Plain primitives
     // stay bound as parameters.
+    const { ref, func, argRenderer } = this.aggregate;
+    // MIN and MAX give a value of the column, the others a number.
+    const ofColumn = !argRenderer && (func === "MIN" || func === "MAX");
     const rhs = (v: unknown): Sql =>
       isAggregateExpression(v)
         ? v.renderFunction(resolveColumn, dialect)
-        : renderExpressionArg(v, resolveColumn, dialect);
+        : renderExpressionArg(ofColumn ? columnOperand(resolveColumn, ref, v) : v, resolveColumn, dialect);
 
     if (op === "BETWEEN") {
       const [min, max] = this.value as [any, any];

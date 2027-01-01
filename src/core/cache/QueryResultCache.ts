@@ -11,6 +11,7 @@ import type { RelationCountSpec } from "../RelationCount";
 import { isRelationFilter } from "../WhereResolver";
 import { relationFilterTargetOf } from "../RelationWhereFilter";
 import type { ReferentialAction } from "../../types/ReferentialAction";
+import { CalendarDay } from "../../utils/CalendarDay";
 
 /**
  * Per-query cache request, accepted by `FindOption.cache` and
@@ -975,6 +976,8 @@ function bindKeyOf(value: unknown): unknown {
   if (typeof value === "bigint") return ["bigint", value.toString()];
   if (typeof value === "number" && !Number.isFinite(value)) return ["number", String(value)];
   if (value === undefined) return ["undefined"];
+  // On SQLite a statement binds the day of one and the instant of the other.
+  if (value instanceof CalendarDay) return ["day", String(value.getTime())];
   if (types.isDate(value)) return ["date", String(value.getTime())];
   if (Array.isArray(value)) return ["array", ...value.map(bindKeyOf)];
   return value;

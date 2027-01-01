@@ -6,6 +6,7 @@ import { TransactionSessionManager } from "../../dialects/TransactionSessionMana
 import { FindOption, LockMode, UpdateData, UpdateManyOptions, WhereClause } from "../../dialects/FindOption";
 import { resolveWhereClause } from "../WhereResolver";
 import sql, { Sql, join, raw, isSqlFragment, type RawValue } from "../../utils/sqlTag";
+import { dateColumnValue } from "../../utils/CalendarDay";
 import { DeleteResult } from "../../types/DeleteResult";
 import { Conditions } from "../Conditions";
 import { statedRelation } from "../LazyLoader";
@@ -1065,8 +1066,9 @@ export class WriteExecutor {
       if (idx >= 0) {
         // Read via the property key — createTsCol is the DB column name after
         // the naming strategy, so item[createTsCol] would miss a user value.
-        const existing = itemFields[this.ctx.propKey(insertableColumns[idx])];
-        values[idx] = bindParam(existing ?? now);
+        const column = insertableColumns[idx];
+        const existing = itemFields[this.ctx.propKey(column)];
+        values[idx] = bindParam(dateColumnValue(column.options?.type, existing ?? now));
       }
     }
     if (updateTsCol) {
@@ -1074,8 +1076,9 @@ export class WriteExecutor {
         (col: ColumnMetadata) => col.name === updateTsCol,
       );
       if (idx >= 0) {
-        const existing = itemFields[this.ctx.propKey(insertableColumns[idx])];
-        values[idx] = bindParam(existing ?? now);
+        const column = insertableColumns[idx];
+        const existing = itemFields[this.ctx.propKey(column)];
+        values[idx] = bindParam(dateColumnValue(column.options?.type, existing ?? now));
       }
     }
 
@@ -1605,6 +1608,12 @@ export class WriteExecutor {
     return op.relatedKey.get(col) ?? op.itemFields[this.ctx.propKey(col)];
   }
 
+  /** The present moment as the `@UpdateTimestamp` column `columnName` stores it. */
+  private updateStamp(entity: ClazzType<any>, columnName: string): unknown {
+    const column = this.resolver.resolveEntityMetadata(entity)?.columns.find((col) => col.name === columnName);
+    return dateColumnValue(column?.options?.type, new Date());
+  }
+
   private warnUnreportedKey(entity: ClazzType<any>, props: string[]): void {
     if (this.warnedUnreportedKeys.has(entity)) return;
     this.warnedUnreportedKeys.add(entity);
@@ -1666,7 +1675,7 @@ export class WriteExecutor {
       const existingIdx = updatableColumns.findIndex(
         (col: ColumnMetadata) => col.name === updateTsColName,
       );
-      const updateNow = { column: updateTsColName, value: new Date() };
+      const updateNow = { column: updateTsColName, value: this.updateStamp(entity, updateTsColName) };
       if (existingIdx >= 0) {
         assignments[existingIdx] = updateNow;
       } else {
@@ -3868,7 +3877,7 @@ export class WriteExecutor {
       () => this.ctx.getDialect(),
       site,
     );
-    return value;
+    return this.undeclaredKeyParam(metadata, columnName, value);
   }
 
   /**
@@ -5047,8 +5056,8 @@ export class WriteExecutor {
    * applies them (`transformer.to`, registered column types, the JSON
    * round-trip), and the bind guard behind them. A key with no column
    * metadata — a `@ManyToOne` FK shadow property such as `ownerId` — is bound
-   * as given once it is known to be a scalar. A raw `sql` fragment is spliced
-   * as written.
+   * as given once it is known to be a scalar, a `date` key as its day. A raw
+   * `sql` fragment is spliced as written.
    *
    * @internal Also backs `UpdateQueryBuilder.set()` through the callback
    *   `EntityManager.createUpdateBuilder()` injects.
@@ -5073,7 +5082,13 @@ export class WriteExecutor {
       () => this.ctx.getDialect(),
       site,
     );
-    return value;
+    return this.undeclaredKeyParam(metadata, dbCol, value);
+  }
+
+  /** `value` for a join column that no `@Column` declares, as a statement binds it. */
+  private undeclaredKeyParam(metadata: EntityScannerMetadata, columnName: string, value: unknown): unknown {
+    const isDay = value instanceof Date && metadata.target && this.resolver.dayKeys(metadata.target).has(columnName);
+    return isDay ? dateColumnValue("date", value) : value;
   }
 
   /**
@@ -5135,7 +5150,7 @@ export class WriteExecutor {
       if (!hasExplicit) {
         setEntries.push({
           column: updateTsColName,
-          clause: sql`${raw(this.ctx.wrap(updateTsColName))} = ${bindParam(new Date())}`,
+          clause: sql`${raw(this.ctx.wrap(updateTsColName))} = ${bindParam(this.updateStamp(entity, updateTsColName))}`,
         });
       }
     }
@@ -5494,7 +5509,7 @@ export class WriteExecutor {
         if (!hasExplicit) {
           mergedSetMap = [
             ...setEntries,
-            sql`${raw(wrappedTs)} = ${bindParam(new Date())}`,
+            sql`${raw(wrappedTs)} = ${bindParam(this.updateStamp(entity, updateTsColName))}`,
           ];
         }
       }

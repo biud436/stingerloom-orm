@@ -43,7 +43,7 @@ import {
   sharedPrimaryKeyConflict,
 } from "./entity-manager/CompositeKey";
 import { columnsOf, relationKeyProperty, storedKeyValue } from "./relationKeys";
-import { buildWhereValueTransform, type WhereValueTransform } from "./WhereValueTransform";
+import { buildWhereValueTransform, withDayKeys, type WhereValueTransform } from "./WhereValueTransform";
 
 /** The relation kinds {@link RelationMetadataResolver} caches lookups for. */
 type RelationKind = "ManyToOne" | "OneToMany" | "ManyToMany" | "OneToOne";
@@ -81,8 +81,8 @@ export interface ForeignKeyRelation {
    */
   sharedColumns?: ReadonlyMap<string, SharedJoinColumn>;
   /**
-   * What the entity's columns with a write transformer store for a value of
-   * the property that is named. Undefined when it has no such column.
+   * What the entity's columns with a write transformer, and its columns and
+   * keys of type `date`, store for a value of the property that is named.
    */
   toStored?: WhereValueTransform;
 }
@@ -849,7 +849,7 @@ export class RelationMetadataResolver {
   resolveForeignKeyRelations<T>(entity: ClazzType<T>): ForeignKeyRelation[] {
     const relations: ForeignKeyRelation[] = [];
     const columns = this.resolveEntityMetadata(entity)?.columns;
-    const toStored = buildWhereValueTransform(columns);
+    const toStored = withDayKeys(buildWhereValueTransform(columns), () => this.dayKeys(entity));
     for (const rel of this.resolveManyToOneMetadata(entity)) {
       if (!rel.joinColumn) continue;
       relations.push({
@@ -940,6 +940,41 @@ export class RelationMetadataResolver {
     }
 
     return map;
+  }
+
+  /**
+   * The names `entity` has for a join column that holds a `date` and that no
+   * `@Column` declares: the column name, and the key properties of the
+   * relation. Nothing else says that such a value is a day.
+   */
+  dayKeys(entity: ClazzType<any>): ReadonlySet<string> {
+    const names = new Set<string>();
+    const columns = columnsOf(entity);
+    const collect = (
+      rel: { joinColumn?: string; references?: string; joinColumns?: readonly JoinColumnRef[]; option?: { fkProperty?: string } },
+      property: string,
+      Related: ClazzType<any> | undefined,
+    ) => {
+      if (!rel.joinColumn || !Related) return;
+      const single = isCompositeJoin(rel) ? undefined : this.resolveReferencedColumn(rel.references, Related);
+      const pairs = single
+        ? [{ joinColumn: rel.joinColumn, referenced: single }]
+        : (this.resolveJoinColumnPairs(rel, Related) ?? []);
+      for (const { joinColumn, referenced } of pairs) {
+        if (referenced.options?.type !== "date" || columns.some((col) => col.name === joinColumn)) continue;
+        names.add(joinColumn);
+        if (!single) continue;
+        names.add(this.relationKeyProperty(entity, property, rel));
+        if (rel.option?.fkProperty) names.add(rel.option.fkProperty);
+      }
+    };
+    for (const rel of this.resolveManyToOneMetadata(entity)) {
+      collect(rel, rel.columnName, rel.getMappingEntity?.() as ClazzType<any>);
+    }
+    for (const rel of this.resolveOneToOneMetadata(entity)) {
+      collect(rel, rel.propertyKey, rel.getRelatedEntity?.() as ClazzType<any>);
+    }
+    return names;
   }
 
   /**

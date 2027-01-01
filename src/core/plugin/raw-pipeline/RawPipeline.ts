@@ -12,7 +12,7 @@ import { resolveWhereClause, type WhereResolverOptions } from "../../WhereResolv
 import type { ColumnMetadata } from "../../../scanner/ColumnScanner";
 import { emInternals } from "../../select-query-builder/SelectQueryBuilderCore";
 import { lockDialectOf } from "../../LockClause";
-import { buildWhereValueTransform } from "../../WhereValueTransform";
+import { buildWhereValueTransform, withDayKeys } from "../../WhereValueTransform";
 import { buildPropertyToColumnMap } from "../../PropertyColumnMap";
 import { validateReadOptionShape } from "../../QueryOptionShape";
 import {
@@ -687,9 +687,12 @@ export class RawPipeline<T> {
         propertyToColumn: this.info.propToCol,
         dialect: this.dialect,
         dialectExpression: this.dialect && createDialectExpression(this.dialect),
-        transformValue: buildWhereValueTransform(
-          this.info.columns,
-          lockDialectOf(emInternals(this.ctx.em)._ctx ?? this.ctx),
+        transformValue: withDayKeys(
+          buildWhereValueTransform(
+            this.info.columns,
+            lockDialectOf(emInternals(this.ctx.em)._ctx ?? this.ctx),
+          ),
+          () => relations.dayKeys(this.entity),
         ),
       };
       clauses.push(...resolveWhereClause(this.options.where as WhereClause<T>, opts));

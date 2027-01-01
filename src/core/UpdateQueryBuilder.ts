@@ -10,6 +10,8 @@ import {
   type ColumnResolver,
 } from "./expressions/ConditionLike";
 import { resolveConditionInput } from "./expressions/conditionInput";
+import { withDayColumns } from "./expressions/columnOperand";
+import { comparesByDay } from "./WhereValueTransform";
 import {
   OrderExpression,
   isOrderExpression,
@@ -268,12 +270,13 @@ export class UpdateQueryBuilder<T> {
     );
   }
 
-  private columnResolver: ColumnResolver = (ref: string) => {
-    const dot = ref.lastIndexOf(".");
-    const prop = dot >= 0 ? ref.substring(dot + 1) : ref;
-    const dbCol = this.propertyToColumnMap.get(prop) ?? prop;
-    return this.em.wrap(dbCol);
-  };
+  private columnResolver: ColumnResolver = withDayColumns(
+    (ref) => {
+      const prop = propertyOf(ref);
+      return this.em.wrap(this.propertyToColumnMap.get(prop) ?? prop);
+    },
+    (ref) => comparesByDay(this.propertyToColumnMap, propertyOf(ref)),
+  );
 
   private normalizeDirection(dir: string | undefined): OrderDirection {
     return typeof dir === "string" && dir.toUpperCase() === "DESC"
@@ -290,4 +293,9 @@ export class UpdateQueryBuilder<T> {
     }
     return sql`ORDER BY ${join(items, ", ")}`;
   }
+}
+
+/** The property a column reference names, without its alias. */
+function propertyOf(ref: string): string {
+  return ref.substring(ref.lastIndexOf(".") + 1);
 }

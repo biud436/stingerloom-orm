@@ -1,5 +1,6 @@
 import sql, { Sql, join, raw, type RawValue } from "../../utils/sqlTag";
 import type { ConditionLike, ColumnResolver } from "./ConditionLike";
+import { columnOperand } from "./columnOperand";
 import type { DialectExpression } from "../../dialects/DialectExpression";
 import { OrmError } from "../../errors/OrmError";
 import { OrmErrorCode } from "../../errors/OrmErrorCode";
@@ -109,10 +110,13 @@ export class TupleCondition implements ConditionLike {
       ", ",
     )})`;
 
+    const operand = (v: unknown, i: number) =>
+      sql`${columnOperand(resolveColumn, refOf(this.columns[i]), v) as RawValue}`;
+
     if (this.operator === "=") {
       const row = this.rows[0];
       return sql`${lhs} = (${join(
-        row.map((v) => sql`${v as RawValue}`),
+        row.map(operand),
         ", ",
       )})`;
     }
@@ -127,7 +131,7 @@ export class TupleCondition implements ConditionLike {
     const rowFragments = this.rows.map(
       (row) =>
         sql`(${join(
-          row.map((v) => sql`${v as RawValue}`),
+          row.map(operand),
           ", ",
         )})`,
     );

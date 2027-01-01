@@ -6,6 +6,7 @@ import {
   aggregateFromStored,
 } from "../../src/core/WhereValueTransform";
 import sql from "../../src/utils/sqlTag";
+import { CalendarDay } from "../../src/utils/CalendarDay";
 import type { ColumnMetadata } from "../../src/scanner/ColumnScanner";
 
 class T {}
@@ -44,6 +45,21 @@ describe("where value transform", () => {
       expect(t("meta", 5)).toBe(5);
     }
     expect(buildWhereValueTransform([columns[1]], "mysql")).toBeUndefined();
+  });
+
+  it("compares a Date with a date column by its day", () => {
+    const t = buildWhereValueTransform([col({ propertyKey: "bornOn", name: "born_on", options: { type: "date" } as any })])!;
+    const moment = new Date(2027, 0, 1, 15, 30);
+    for (const field of ["bornOn", "born_on"]) {
+      expect((t(field, moment) as CalendarDay).toDayString()).toBe("2027-01-01");
+    }
+    expect(t("bornOn", "2027-01-01")).toBe("2027-01-01");
+    expect(t("other", moment)).toBe(moment);
+    // A column's own transformer decides what it stores.
+    const own = [col({ name: "day", options: { type: "date" } as any, transformer: { to: (v: Date) => v.getTime() } as any })];
+    expect(buildWhereValueTransform(own)!("day", moment)).toBe(moment.getTime());
+    const wrapped = [col({ name: "day", options: { type: "date" } as any, transformer: { to: (v: { at: Date }) => v.at } as any })];
+    expect((buildWhereValueTransform(wrapped)!("day", { at: moment }) as CalendarDay).toDayString()).toBe("2027-01-01");
   });
 
   it("reaches the resolver through the attached property map", () => {

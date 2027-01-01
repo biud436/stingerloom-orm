@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import sql, { Sql, isSqlFragment, raw } from "../../../utils/sqlTag";
 import { Conditions } from "../../Conditions";
+import { columnOperand } from "../../expressions/columnOperand";
 import { OrmError } from "../../../errors/OrmError";
 import { OrmErrorCode } from "../../../errors/OrmErrorCode";
 
@@ -59,7 +60,7 @@ export class JoinOnBuilder {
   onVal(ref: string, operator: string, value: any): this {
     const col = this.columnResolver(ref);
     const op = operator.trim().toUpperCase();
-    this.conditions.push(sql`${raw(col)} ${raw(op)} ${value}`);
+    this.conditions.push(sql`${raw(col)} ${raw(op)} ${columnOperand(this.columnResolver, ref, value)}`);
     // A fragment can match several values, as `= ANY(...)` does.
     if (op === "=" && !isSqlFragment(value)) this.addEqual(col, null);
     return this;
@@ -104,7 +105,8 @@ export class JoinOnBuilder {
    */
   onValBetween(ref: string, low: any, high: any): this {
     const col = this.columnResolver(ref);
-    this.conditions.push(sql`${raw(col)} BETWEEN ${low} AND ${high}`);
+    const [from, to] = columnOperand(this.columnResolver, ref, [low, high]);
+    this.conditions.push(sql`${raw(col)} BETWEEN ${from} AND ${to}`);
     return this;
   }
 

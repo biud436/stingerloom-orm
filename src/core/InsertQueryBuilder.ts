@@ -8,6 +8,8 @@ import {
   type ColumnResolver,
 } from "./expressions/ConditionLike";
 import { resolveConditionInput } from "./expressions/conditionInput";
+import { withDayColumns } from "./expressions/columnOperand";
+import { comparesByDay } from "./WhereValueTransform";
 import type { DialectExpression } from "../dialects/DialectExpression";
 import type { EntityManager } from "./EntityManager";
 import type { SelectQueryBuilder } from "./SelectQueryBuilder";
@@ -601,7 +603,7 @@ export class InsertQueryBuilder<T> {
    * the qualified form too, so one spelling serves every dialect — it is
    * the same reference `em.upsert()` emits for its `@Version` increment.
    */
-  private columnResolver: ColumnResolver = (ref: string) => {
+  private columnResolver: ColumnResolver = withDayColumns((ref) => {
     const { property, isExcluded } = splitColumnRef(ref);
     const dbCol = this.propertyToColumnMap.get(property) ?? property;
     const wrapped = this.em.wrap(dbCol);
@@ -613,5 +615,5 @@ export class InsertQueryBuilder<T> {
       );
     }
     return this.storedRowRef ? `${this.storedRowRef}.${wrapped}` : wrapped;
-  };
+  }, (ref) => comparesByDay(this.propertyToColumnMap, splitColumnRef(ref).property));
 }

@@ -6,7 +6,7 @@
 
 `save`, `saveMany`, `insertMany`, `insertManyAndReturn`, `upsert`, `batchUpsert`, `update`, `updateMany`, `@CreateTimestamp`, `@UpdateTimestamp`, 쿼리 빌더는 모두 `Date` 객체를 그대로 바인딩합니다. 문자열로 바꾸는 일은 드라이버가 맡습니다.
 
-ORM이 직접 포맷하면 정보가 사라지기 때문입니다. 2.0 이전에는 배치 경로와 자동 타임스탬프 컬럼이 프로세스의 로컬 타임존 기준으로 `YYYY-MM-DD HH:MM:SS` 문자열을 만들었습니다. 이 형식에는 오프셋도 밀리초도 없습니다. 반면 단일 행 경로는 `Date`를 그대로 바인딩했습니다. 그래서 컬럼 하나에 두 가지 표기가 섞였습니다. `insertMany`로 삽입한 행은 조회하면 밀리초가 0으로 잘려 있었습니다. 지금은 모든 경로가 `Date`를 그대로 바인딩합니다.
+ORM이 직접 포맷하면 정보가 사라지기 때문입니다. 2.0 이전에는 배치 경로와 자동 타임스탬프 컬럼이 프로세스의 로컬 타임존 기준으로 `YYYY-MM-DD HH:MM:SS` 문자열을 만들었습니다. 이 형식에는 오프셋도 밀리초도 없습니다. 반면 단일 행 경로는 `Date`를 그대로 바인딩했습니다. 그래서 컬럼 하나에 두 가지 표기가 섞였습니다. `insertMany`로 삽입한 행은 조회하면 밀리초가 0으로 잘려 있었습니다. 지금은 모든 경로가 `Date`를 그대로 바인딩합니다. 예외는 [SQLite의 `date` 컬럼](#sqlite의-date-컬럼) 하나입니다.
 
 ## 드라이버가 실제로 저장하는 값
 
@@ -15,6 +15,17 @@ ORM이 직접 포맷하면 정보가 사라지기 때문입니다. 2.0 이전에
 | SQLite | 밀리초까지 붙은 ISO-8601 UTC (`2026-03-01T12:34:56.789Z`) | better-sqlite3는 number, string, bigint, buffer, null만 받아서 커넥터가 `toISOString()`으로 바꿉니다 |
 | MySQL / MariaDB | 연결 타임존 기준 `YYYY-MM-DD HH:MM:SS[.fff]` | mysql2가 연결의 [`timezone` 옵션](#timezone-옵션)에 지정한 타임존으로 변환합니다. 옵션이 없으면 Node 프로세스의 타임존으로 변환합니다 |
 | PostgreSQL | 오프셋이 붙은 ISO-8601 문자열 | `timestamptz`는 시점을, `timestamp`는 그 시점이 해석된 벽시계 값을 저장합니다 |
+
+### SQLite의 `date` 컬럼
+
+SQLite에는 날짜 타입이 없습니다. 그래서 `date` 컬럼은 텍스트 컬럼으로 생성됩니다. ORM은 이 컬럼에 `Date`의 로컬 날짜를 `YYYY-MM-DD` 형식으로 저장합니다. MySQL과 PostgreSQL의 `DATE` 컬럼에 같은 값을 저장할 때와 날짜가 같습니다. 조건도 날짜로 비교합니다. `where` 객체와 쿼리 빌더가 모두 이 규칙을 따릅니다.
+
+```typescript
+await em.save(Event, { day: new Date(2027, 0, 1, 15, 30) }); // "2027-01-01"을 저장합니다
+await em.find(Event, { where: { day: new Date(2027, 0, 1) } }); // 위의 행을 찾습니다
+```
+
+문자열은 작성한 그대로 저장하고 비교합니다. raw `sql` 조각이나 `coalesce()` 같은 함수 안에서는 ORM이 `Date`가 어느 컬럼의 값인지 알지 못합니다. 그래서 시각까지 담은 UTC 텍스트로 바인딩합니다. 이때는 ``sql`day = ${"2027-01-01"}` ``처럼 날짜를 문자열로 쓰세요.
 
 ## 읽을 때 되돌리는 규칙
 
@@ -58,7 +69,7 @@ await em.register({
 | --- | --- | --- |
 | PostgreSQL | 새 연결마다 `SET TIME ZONE`을 실행합니다 | `"Z"` 또는 `"UTC"`, `"+09:00"` 같은 오프셋, `"Asia/Seoul"` 같은 IANA 타임존 이름 |
 | MySQL / MariaDB | 새 연결마다 `SET time_zone`을 실행합니다. 그리고 mysql2가 같은 오프셋으로 `Date` 값을 변환합니다 | `"Z"` 또는 `"UTC"`, `"+09:00"` 같은 오프셋 |
-| SQLite | 아무것도 하지 않습니다. 날짜를 UTC 텍스트로 저장하기 때문입니다. ORM은 경고를 한 번 남깁니다 | |
+| SQLite | 아무것도 하지 않습니다. 시각을 UTC 텍스트로 저장하기 때문입니다. ORM은 경고를 한 번 남깁니다 | |
 
 옵션을 지정하지 않으면 세션은 서버의 기본 타임존을 그대로 씁니다. 그리고 mysql2는 Node 프로세스의 타임존으로 변환합니다.
 

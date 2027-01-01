@@ -2,6 +2,7 @@ import { COLUMN_TOKEN } from "../decorators/Column";
 import type { ColumnMetadata } from "../scanner/ColumnScanner";
 import type { ClazzType } from "../utils/types";
 import { isSqlFragment } from "../utils/sqlTag";
+import { dateColumnValue } from "../utils/CalendarDay";
 import { columnMetadataRead, hasCustomRead } from "./ColumnReadTransform";
 import { ColumnTypeRegistry } from "./ColumnTypeRegistry";
 import { rowClassOf } from "./rowClass";
@@ -42,12 +43,12 @@ export function relationKeyOf(
 /**
  * An entity's value of a key column as the database holds it: what the
  * transformer of the column, or of its custom type, writes. Without one it
- * is the value itself.
+ * is the value itself, and the day of it for a `date` column.
  */
 export function storedKeyValue(column: ColumnMetadata, value: unknown): unknown {
   if (value === undefined || value === null) return value;
   const to = writeTransformer(column);
-  return to ? to(value) : value;
+  return dateColumnValue(column.options?.type, to ? to(value) : value);
 }
 
 /**
@@ -232,7 +233,8 @@ export function keyConversion(from: KeyField, to: KeyField): ((value: unknown) =
   };
 }
 
-function columnNamed(
+/** The column of `columns` that `field` names, by property or else by database name. */
+export function columnNamed(
   columns: readonly ColumnMetadata[] | undefined,
   field: string,
 ): ColumnMetadata | undefined {

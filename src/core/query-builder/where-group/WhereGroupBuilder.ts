@@ -3,6 +3,7 @@ import sql, { Sql, raw } from "../../../utils/sqlTag";
 import { Conditions } from "../../Conditions";
 import type { ConditionLike } from "../../expressions/ConditionLike";
 import { resolveConditionInput } from "../../expressions/conditionInput";
+import { columnOperand } from "../../expressions/columnOperand";
 import type { DialectExpression } from "../../../dialects/DialectExpression";
 import { OrmError } from "../../../errors/OrmError";
 import { OrmErrorCode } from "../../../errors/OrmErrorCode";
@@ -56,7 +57,7 @@ export class WhereGroupBuilder<T> {
         resolveConditionInput(
           columnOrCondition,
           "WhereGroupBuilder.where()",
-          (ref) => this.columnResolver(ref),
+          this.columnResolver,
           this.dialectExpression,
         ),
       );
@@ -65,7 +66,9 @@ export class WhereGroupBuilder<T> {
     if (arguments.length === 3 && value === undefined) {
       value = resolveUndefinedOperatorValue("where", columnOrCondition as string, valueOrOperator);
     }
-    const col = this.columnResolver(columnOrCondition as string);
+    const col = this.columnResolver(columnOrCondition);
+    valueOrOperator = columnOperand(this.columnResolver, columnOrCondition, valueOrOperator);
+    value = columnOperand(this.columnResolver, columnOrCondition, value);
     if (value !== undefined) {
       const op = (valueOrOperator as string).trim().toUpperCase();
       if (op === "IS NULL") {
@@ -100,12 +103,14 @@ export class WhereGroupBuilder<T> {
   }
 
   whereIn(column: string, values: any[]): this {
-    this.conditions.push(Conditions.in(this.columnResolver(column), values));
+    const operands = columnOperand(this.columnResolver, column, values);
+    this.conditions.push(Conditions.in(this.columnResolver(column), operands));
     return this;
   }
 
   whereNotIn(column: string, values: any[]): this {
-    this.conditions.push(Conditions.notIn(this.columnResolver(column), values));
+    const operands = columnOperand(this.columnResolver, column, values);
+    this.conditions.push(Conditions.notIn(this.columnResolver(column), operands));
     return this;
   }
 
@@ -120,7 +125,8 @@ export class WhereGroupBuilder<T> {
   }
 
   whereBetween(column: string, min: any, max: any): this {
-    this.conditions.push(Conditions.between(this.columnResolver(column), min, max));
+    const [low, high] = columnOperand(this.columnResolver, column, [min, max]);
+    this.conditions.push(Conditions.between(this.columnResolver(column), low, high));
     return this;
   }
 
