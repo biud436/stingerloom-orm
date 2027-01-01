@@ -147,6 +147,21 @@ export function defineBufferMoveSuite(label: string, connection: () => Partial<D
       });
     });
 
+    it("deletes a moved child that is taken out of the collections of both parents", async () => {
+      const buf = em.buffer({ orphanRemoval: true });
+      const from = await load(buf, a);
+      const to = await load(buf, b);
+      const [child] = from.comments;
+      to.comments.push(child);
+      await buf.flush();
+      from.comments = from.comments.filter((comment: any) => comment !== child);
+      to.comments = [];
+      expect(buf.preview().filter((entry: any) => entry.action === "delete")).toHaveLength(1);
+      await buf.flush();
+
+      expect(await stored()).toEqual([["c2", "a"]]);
+    });
+
     it("moves a child back that is added to the collection again", async () => {
       const buf = em.buffer();
       const from = await load(buf, a);
