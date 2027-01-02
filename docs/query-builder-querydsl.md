@@ -494,10 +494,9 @@ guarded upsert compares the stored row against the proposed one:
 
 ## Current date/time — `currentDate()` / `currentTime()` / `currentTimestamp()`
 
-Three small standard-SQL helpers that insert the server's clock into
-any expression position. They are scalar expressions, so they compose
-with everything already shown (`.as()`, `.eq()`, nested inside
-`coalesce`, etc.) and emit the same literal on every dialect.
+Three small helpers that insert the server's clock into any expression
+position. They are scalar expressions, so they compose with everything
+already shown (`.as()`, `.eq()`, nested inside `coalesce`, etc.).
 
 ```typescript
 import { Expressions as exp, qAlias } from "@stingerloom/orm";
@@ -510,6 +509,10 @@ qb.where(s.expiresAt.gte(exp.currentTimestamp()));
 qb.select([exp.currentDate().as("today")]);
 // SELECT CURRENT_DATE AS "today"
 ```
+
+SQLite keeps dates as text and compares them as text, so there the two helpers
+give the form the ORM stores: `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`, and
+`date('now', 'localtime')` for the local day of a `date` column.
 
 Comparison methods transparently unwrap a `ScalarExpression` operand — so
 `u.createdAt.lte(currentTimestamp())` emits an inline `CURRENT_TIMESTAMP`
@@ -869,14 +872,18 @@ Dialect mapping:
 
 | Operation | MySQL | PostgreSQL | SQLite |
 |-----------|-------|------------|--------|
-| `addDays(7)` | `DATE_ADD(col, INTERVAL 7 DAY)` | `(col + (7 * INTERVAL '1 day'))` | `datetime(col, '+7 days')` |
-| `dateDiff(a, b, "day")` | `TIMESTAMPDIFF(DAY, b, a)` | `CAST(EXTRACT(EPOCH FROM (a - b)) / 86400 AS INTEGER)` | `CAST((julianday(a) - julianday(b)) * 1 AS INTEGER)` |
-| `dateDiff(a, b, "year")` | `TIMESTAMPDIFF(YEAR, b, a)` | calendar-aware `age()` | `julianday() / 365.25` (approx.) |
+| `addDays(7)` | `DATE_ADD(col, INTERVAL 7 DAY)` | `(col + (7 * INTERVAL '1 day'))` | `date` / `strftime` / `datetime(col, '+7 days')`, by the form of the value |
+| `dateDiff(a, b, "day")` | `TIMESTAMPDIFF(DAY, b, a)` | `CAST(TRUNC(EXTRACT(EPOCH FROM (a - b)) / 86400) AS INTEGER)` | `julianday(a) - julianday(b)` in milliseconds `/ 86400000` |
+| `dateDiff(a, b, "year")` | `TIMESTAMPDIFF(YEAR, b, a)` | calendar-aware `age()` | calendar months `/ 12` |
 | `random()` | `RAND()` | `RANDOM()` | `RANDOM()` |
 
-Year / month differences on SQLite are approximations (365.25 /
-30.4375 days). Use `TIMESTAMPDIFF` or `age()` targets for exact
-calendar math.
+- **`add*`** by months or years stops at the last day of a shorter month:
+  January 31 plus one month is February 28. On SQLite the result keeps the form
+  of its value, a day or a full timestamp, so it compares with stored dates.
+- **`dateDiff`** counts whole units: 40 hours are 1 day, and -40 hours are -1
+  day. Months and years follow the calendar. SQLite reads dates in UTC, so on
+  the first or last day of a month it can count one month more or less than the
+  local calendar.
 
 ## Window functions — `aggregate.over()` + `WindowBuilder`
 
@@ -1197,9 +1204,9 @@ When an expression has no equivalent on the active dialect, the renderer throws 
 | Window functions (`ROW_NUMBER`, `RANK`, `DENSE_RANK`, `LAG`, `LEAD`, aggregate `OVER()`) | Native | Native (8.0+) | Native (3.25+) | — |
 | `percentile_cont` / `percentile_disc` / `mode` ordered-set aggregates | Native (`WITHIN GROUP`) | **Unsupported** — throws `UNSUPPORTED_OPERATION` | **Unsupported** — throws `UNSUPPORTED_OPERATION` | MySQL: emulate with CTE + `ROW_NUMBER() OVER (ORDER BY x)` and pick `rn = CEIL(N * p)`. See [the cookbook recipe](./cookbook.md#cycle-time-percentile-report). |
 | `dateTrunc` (year/quarter/month/week/day/hour/minute/second) | Native `DATE_TRUNC` | Per-unit equivalents (`DATE`, `DATE_FORMAT`, ISO-Monday `WEEKDAY` math) | `date(..., 'start of …')` / `strftime` | All three dialects produce ISO-Monday weeks. |
-| `dateDiff(a, b, unit)` — year / month | Calendar-aware via `age()` | Calendar-aware via `TIMESTAMPDIFF(YEAR/MONTH, ...)` | Approximation: julianday / 365.25 (year), / 30.4375 (month) | SQLite values are approximate by ~0.07% over a typical decade. |
-| `dateDiff(a, b, unit)` — day / hour / minute / second | Epoch seconds via `EXTRACT(EPOCH ...)` | `TIMESTAMPDIFF(...)` | `julianday()` * factor | Exact on all three. |
-| `dateAdd(value, n, unit)` | `value + INTERVAL 'N unit'` | `DATE_ADD(value, INTERVAL N unit)` | `datetime(value, '+N unit')` modifier | — |
+| `dateDiff(a, b, unit)` — year / month | Calendar-aware via `age()` | Calendar-aware via `TIMESTAMPDIFF(YEAR/MONTH, ...)` | Calendar-aware via `strftime()`, in UTC | Whole units on all three. |
+| `dateDiff(a, b, unit)` — day / hour / minute / second | Epoch seconds via `EXTRACT(EPOCH ...)` | `TIMESTAMPDIFF(...)` | `julianday()` in milliseconds | Whole units on all three. |
+| `dateAdd(value, n, unit)` | `value + INTERVAL 'N unit'` | `DATE_ADD(value, INTERVAL N unit)` | `'+N unit'` modifier of `date()`, `strftime()` or `datetime()` | Months and years stop at the last day of a shorter month. |
 | `random()` | `random()` returns `[0, 1)` | `RAND()` returns `[0, 1)` | `RANDOM()` returns 64-bit signed integer | SQLite callers should normalize to `[0, 1)` if they need a fraction. |
 | Full-text search (`.matchAgainst()` / `Conditions.fullTextSearch`) | `to_tsvector / @@` (tsvector pipeline) | `MATCH() AGAINST(...)` (FULLTEXT index required) | **Unsupported via DSL** — throws `UNSUPPORTED_DATABASE` | SQLite: use FTS5 virtual tables with `em.query()`. |
 | `jsonContains` — object/array value | Native `@>` containment | Native `JSON_CONTAINS` | **Unsupported for objects/arrays** — throws `UNSUPPORTED_DATABASE` | SQLite supports scalar equality at a path — use `metadata.profile.role.eq('admin')` or raw SQL. |

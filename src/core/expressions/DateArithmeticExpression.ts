@@ -5,8 +5,9 @@ import type {
   DialectExpression,
 } from "../../dialects/DialectExpression";
 import type { ColumnResolver } from "./ConditionLike";
+import type { DayAwareResolver } from "./columnOperand";
 import { ScalarExpression, dialectRequired } from "./ScalarExpression";
-import { renderExpressionArg } from "./expressionArg";
+import { bindExpressionValue, renderExpressionArg } from "./expressionArg";
 
 /**
  * @internal Render any argument usable as a date source — column /
@@ -22,9 +23,24 @@ function renderDateArg(
   return renderExpressionArg(arg, resolveColumn, dialect, strings);
 }
 
+/** A date argument of `dateDiff()`, where a `date` column may need a conversion. */
+function renderDifferenceArg(
+  arg: unknown,
+  resolveColumn: ColumnResolver,
+  dialect: DialectExpression,
+): Sql {
+  const rendered = renderDateArg(arg, resolveColumn, dialect);
+  const isColumn =
+    (arg as { __isColumnExpression?: unknown } | null)?.__isColumnExpression === true ||
+    (typeof arg === "string" && arg.includes("."));
+  const isDay = isColumn && (resolveColumn as Partial<DayAwareResolver>).comparesByDay?.(String(arg));
+  return (isDay ? dialect.dayAsTimestamp?.(rendered) : undefined) ?? rendered;
+}
+
 /**
- * `dateDiff(a, b, unit)` — returns `(a - b)` in the given unit as an
- * integer scalar expression. Accepts column / scalar / primitive
+ * `dateDiff(a, b, unit)` — returns the number of whole units in `a - b` as
+ * an integer scalar expression: 40 hours are 1 day, and a difference below
+ * zero is cut off towards zero too. Accepts column / scalar / primitive
  * operands on either side.
  *
  * Engine notes:
@@ -32,8 +48,8 @@ function renderDateArg(
  *   year/month, exact for smaller units.
  * - **PostgreSQL**: calendar-aware via `age()` for year/month, epoch
  *   seconds for day/hour/minute/second.
- * - **SQLite**: `julianday()` difference scaled per unit; year/month
- *   are approximations (365.25 and 30.4375 days).
+ * - **SQLite**: calendar-aware for year/month, the `julianday()`
+ *   difference in milliseconds for smaller units.
  */
 export function dateDiff(
   a: unknown,
@@ -44,8 +60,8 @@ export function dateDiff(
     if (!dialect) {
       throw dialectRequired("dateDiff()");
     }
-    const aSql = renderDateArg(a, resolveColumn, dialect);
-    const bSql = renderDateArg(b, resolveColumn, dialect);
+    const aSql = renderDifferenceArg(a, resolveColumn, dialect);
+    const bSql = renderDifferenceArg(b, resolveColumn, dialect);
     return dialect.dateDiff(aSql, bSql, unit);
   });
 }
@@ -83,7 +99,10 @@ export function dateTrunc(
     if (!dialect) {
       throw dialectRequired("dateTrunc()");
     }
-    const inner = renderDateArg(value, resolveColumn, dialect);
+    // Nothing else in the call gives a plain date its type.
+    const inner = value instanceof Date
+      ? bindExpressionValue(value, dialect, "own")
+      : renderDateArg(value, resolveColumn, dialect);
     return dialect.dateTrunc(inner, unit);
   });
 }

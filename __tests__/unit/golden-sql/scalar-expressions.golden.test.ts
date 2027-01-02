@@ -157,6 +157,11 @@ const caseCases: GoldenCase[] = [
   },
 ];
 
+/** SQLite: three months back, and back again to the last day of a shorter month. */
+const threeMonthsBack =
+  `"i"."createdAt", ?, '-' || MAX(0, strftime('%d', "i"."createdAt") - ` +
+  `strftime('%d', "i"."createdAt", 'start of month', ?, '-1 day')) || ' days'`;
+
 const dateCases: GoldenCase[] = [
   {
     name: "dateDiff(second) — epoch / TIMESTAMPDIFF / julianday divergence",
@@ -168,9 +173,9 @@ const dateCases: GoldenCase[] = [
       ),
     postgres: {
       text:
-        'CAST(EXTRACT(EPOCH FROM ("i"."completedAt" - "i"."createdAt")) ' +
-        "/ ? AS INTEGER)",
-      values: [1],
+        'CAST(TRUNC(EXTRACT(EPOCH FROM ("i"."completedAt" - "i"."createdAt")) ' +
+        "/ 1) AS INTEGER)",
+      values: [],
     },
     mysql: {
       text: "TIMESTAMPDIFF(SECOND, `i`.`createdAt`, `i`.`completedAt`)",
@@ -178,13 +183,13 @@ const dateCases: GoldenCase[] = [
     },
     sqlite: {
       text:
-        'CAST((julianday("i"."completedAt") - julianday("i"."createdAt")) ' +
-        "* ? AS INTEGER)",
-      values: [86400],
+        '(CAST(ROUND((julianday("i"."completedAt") - julianday("i"."createdAt")) ' +
+        "* 86400000) AS INTEGER) / 1000)",
+      values: [],
     },
   },
   {
-    name: "dateDiff(year) — calendar-aware on PG/MySQL, approximated on SQLite",
+    name: "dateDiff(year) — calendar-aware on every dialect",
     build: () =>
       Expressions.dateDiff(
         new ColumnExpression("i.completedAt"),
@@ -203,8 +208,12 @@ const dateCases: GoldenCase[] = [
     },
     sqlite: {
       text:
-        'CAST((julianday("i"."completedAt") - julianday("i"."createdAt")) ' +
-        "/ 365.25 AS INTEGER)",
+        `(((strftime('%Y', "i"."completedAt") * 12 + strftime('%m', "i"."completedAt"))` +
+        ` - (strftime('%Y', "i"."createdAt") * 12 + strftime('%m', "i"."createdAt"))` +
+        ` - (julianday("i"."completedAt") >= julianday("i"."createdAt")` +
+        ` AND strftime('%d %H:%M:%f', "i"."completedAt") < strftime('%d %H:%M:%f', "i"."createdAt"))` +
+        ` + (NOT (julianday("i"."completedAt") >= julianday("i"."createdAt"))` +
+        ` AND strftime('%d %H:%M:%f', "i"."completedAt") > strftime('%d %H:%M:%f', "i"."createdAt"))) / 12)`,
       values: [],
     },
   },
@@ -248,7 +257,7 @@ const dateCases: GoldenCase[] = [
     },
   },
   {
-    name: "addDays(7) — INTERVAL / DATE_ADD / datetime-modifier divergence",
+    name: "addDays(7) — INTERVAL / DATE_ADD / modifier divergence",
     build: () => new ColumnExpression("i.createdAt").addDays(7),
     postgres: {
       text: `("i"."createdAt" + (? * INTERVAL '1 day'))`,
@@ -259,8 +268,11 @@ const dateCases: GoldenCase[] = [
       values: [7],
     },
     sqlite: {
-      text: 'datetime("i"."createdAt", ?)',
-      values: ["+7 days"],
+      text:
+        `CASE LENGTH("i"."createdAt") WHEN 10 THEN date("i"."createdAt", ?) ` +
+        `WHEN 24 THEN strftime('%Y-%m-%dT%H:%M:%fZ', "i"."createdAt", ?) ` +
+        `ELSE datetime("i"."createdAt", ?) END`,
+      values: ["+7 days", "+7 days", "+7 days"],
     },
   },
   {
@@ -275,8 +287,11 @@ const dateCases: GoldenCase[] = [
       values: [-3],
     },
     sqlite: {
-      text: 'datetime("i"."createdAt", ?)',
-      values: ["-3 months"],
+      text:
+        `CASE LENGTH("i"."createdAt") WHEN 10 THEN date(${threeMonthsBack}) ` +
+        `WHEN 24 THEN strftime('%Y-%m-%dT%H:%M:%fZ', ${threeMonthsBack}) ` +
+        `ELSE datetime(${threeMonthsBack}) END`,
+      values: ["-3 months", "-2 months", "-3 months", "-2 months", "-3 months", "-2 months"],
     },
   },
   {

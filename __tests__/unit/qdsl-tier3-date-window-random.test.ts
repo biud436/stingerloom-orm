@@ -113,12 +113,16 @@ describe("Date arithmetic / window / random (QueryDSL Tier 3, Phase 3.2)", () =>
   });
 
   describe("addDays — SQLite", () => {
-    it("addDays(7) → datetime(col, '+7 days')", () => {
+    it("addDays(7) → the modifier '+7 days' in the function of the stored form", () => {
       const e = qAlias(Event, "e");
       const { text, values } = createQb("sqlite")
         .select([e.startsAt.addDays(7).as("future")])
         .getSql();
-      expect(text).toContain(`datetime("e"."startsAt", ?) AS "future"`);
+      expect(text).toContain(
+        `CASE LENGTH("e"."startsAt") WHEN 10 THEN date("e"."startsAt", ?) ` +
+          `WHEN 24 THEN strftime('%Y-%m-%dT%H:%M:%fZ', "e"."startsAt", ?) ` +
+          `ELSE datetime("e"."startsAt", ?) END AS "future"`,
+      );
       expect(values).toContain("+7 days");
     });
 
@@ -137,7 +141,7 @@ describe("Date arithmetic / window / random (QueryDSL Tier 3, Phase 3.2)", () =>
       const expr = dateDiff(e.endsAt, e.startsAt, "day");
       const { text } = createQb("postgresql").select([expr.as("d")]).getSql();
       expect(text).toContain("EXTRACT(EPOCH FROM");
-      expect(text).toContain("/ ?");
+      expect(text).toContain("/ 86400)");
     });
 
     it("PostgreSQL year diff → age()", () => {
@@ -166,26 +170,22 @@ describe("Date arithmetic / window / random (QueryDSL Tier 3, Phase 3.2)", () =>
       );
     });
 
-    it("SQLite → julianday difference with factor", () => {
+    it("SQLite → julianday difference in milliseconds, divided as integers", () => {
       const e = qAlias(Event, "e");
       const expr = dateDiff(e.endsAt, e.startsAt, "hour");
-      const { text, values } = createQb("sqlite").select([expr.as("h")]).getSql();
+      const { text } = createQb("sqlite").select([expr.as("h")]).getSql();
       expect(text).toContain(
-        `CAST((julianday("e"."endsAt") - julianday("e"."startsAt")) * ? AS INTEGER)`,
+        `(CAST(ROUND((julianday("e"."endsAt") - julianday("e"."startsAt")) * 86400000) AS INTEGER) / 3600000)`,
       );
-      expect(values).toContain(24); // hour factor
     });
 
-    it("SQLite year/month uses 365.25 / 30.4375 approximation", () => {
+    it("SQLite year/month counts calendar months", () => {
       const e = qAlias(Event, "e");
       const yearExpr = dateDiff(e.endsAt, e.startsAt, "year");
       const monthExpr = dateDiff(e.endsAt, e.startsAt, "month");
-      expect(createQb("sqlite").select([yearExpr.as("y")]).getSql().text).toContain(
-        "/ 365.25",
-      );
-      expect(createQb("sqlite").select([monthExpr.as("m")]).getSql().text).toContain(
-        "/ 30.4375",
-      );
+      const months = createQb("sqlite").select([monthExpr.as("m")]).getSql().text;
+      expect(months).toContain(`(strftime('%Y', "e"."endsAt") * 12 + strftime('%m', "e"."endsAt"))`);
+      expect(createQb("sqlite").select([yearExpr.as("y")]).getSql().text).toContain("/ 12) AS");
     });
 
     it("accepts primitive dates as operands", () => {

@@ -226,24 +226,46 @@ export interface DialectExpression {
   stringIndexOf(haystack: Sql, needle: Sql): Sql;
 
   /**
-   * Render date addition: `value + n units` as a date/timestamp.
+   * Render date addition: `value + n units` as a date/timestamp. A month or a
+   * year later than the 31st is the last day of a shorter month.
    *
    * - PostgreSQL: `value + (N * INTERVAL '1 day')` (or similar)
    * - MySQL: `DATE_ADD(value, INTERVAL N DAY)`
-   * - SQLite: `datetime(value, '+N days')`
+   * - SQLite: `date()` / `datetime()` / `strftime()` with the modifier
+   *   `+N days`, whichever keeps the form of the value, so that the result
+   *   compares with stored dates.
    *
    * @param n can be negative for subtraction (`addDays(-7)`).
    */
   dateAdd(value: Sql, n: number, unit: DateAddUnit): Sql;
 
   /**
-   * Render `dateDiff(a, b, unit)` — `(a - b)` in the requested unit.
+   * Render `dateDiff(a, b, unit)` — the number of whole units in `a - b`.
    *
-   * - PostgreSQL: `EXTRACT(epoch FROM (a - b)) / factor` or age()
+   * - PostgreSQL: `TRUNC(EXTRACT(epoch FROM (a - b)) / factor)` or age()
    * - MySQL: `TIMESTAMPDIFF(UNIT, b, a)`
-   * - SQLite: `CAST((julianday(a) - julianday(b)) * factor AS INTEGER)`
+   * - SQLite: the difference of `julianday()` in milliseconds, or of the
+   *   calendar months
    */
   dateDiff(a: Sql, b: Sql, unit: DateAddUnit): Sql;
+
+  /**
+   * A `date` column as an operand of {@link dateDiff}. Without it: the column.
+   * PostgreSQL subtracts two dates to a number of days, not to an interval.
+   */
+  dayAsTimestamp?(column: Sql): Sql;
+
+  /**
+   * The current date. Without it: `CURRENT_DATE`. SQLite's is the day in UTC,
+   * while a `date` column holds the local day.
+   */
+  currentDate?(): Sql;
+
+  /**
+   * The current point in time. Without it: `CURRENT_TIMESTAMP`. SQLite's has
+   * another form than the text the ORM stores, and texts compare by their form.
+   */
+  currentTimestamp?(): Sql;
 
   /**
    * Render `RANDOM()` / `RAND()` — a scalar in `[0, 1)` (PG/SQLite) or

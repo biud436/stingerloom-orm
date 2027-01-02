@@ -281,8 +281,13 @@ export class PostgresExpression implements DialectExpression {
         + EXTRACT(MONTH FROM age(${a}, ${b}))
       AS INTEGER)`;
     }
-    const factor = secondsPerUnit(unit);
-    return sql`CAST(EXTRACT(EPOCH FROM (${a} - ${b})) / ${factor} AS INTEGER)`;
+    // A literal, not a parameter, so that SELECT and GROUP BY hold the same text.
+    const factor = raw(String(secondsPerUnit(unit)));
+    return sql`CAST(TRUNC(EXTRACT(EPOCH FROM (${a} - ${b})) / ${factor}) AS INTEGER)`;
+  }
+
+  dayAsTimestamp(column: Sql): Sql {
+    return sql`CAST(${column} AS TIMESTAMP)`;
   }
 
   random(): Sql {

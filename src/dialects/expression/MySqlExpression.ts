@@ -44,6 +44,13 @@ function jsonType(column: string, path: ReadonlyArray<string | number>): Sql {
   return sql`JSON_TYPE(JSON_EXTRACT(${raw(column)}, ${buildJsonPathString(path)}))`;
 }
 
+/** The units of a fixed length above a second. */
+const SECONDS_PER_UNIT: Partial<Record<DateAddUnit, number>> = {
+  day: 86400,
+  hour: 3600,
+  minute: 60,
+};
+
 export class MySqlExpression implements DialectExpression {
   readonly dialect = "mysql" as const;
 
@@ -183,6 +190,11 @@ export class MySqlExpression implements DialectExpression {
   }
 
   dateAdd(value: Sql, n: number, unit: DateAddUnit): Sql {
+    const seconds = SECONDS_PER_UNIT[unit];
+    if (seconds !== undefined && !Number.isInteger(n)) {
+      // MySQL rounds the fraction of an interval away, except in seconds.
+      return this.dateAdd(value, Number((n * seconds).toFixed(6)), "second");
+    }
     // MySQL uses an unquoted INTERVAL keyword + value + unit keyword.
     // Injecting the unit via raw() because MySQL doesn't parameterize
     // interval units.

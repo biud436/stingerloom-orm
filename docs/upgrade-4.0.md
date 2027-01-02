@@ -368,6 +368,20 @@ These expressions of `qAlias()` and `Expressions` gave another result in 3.x:
 
 Code that reads the result of a `CASE` as a string on PostgreSQL, as in `row.flag === "1"`, must compare with the number now.
 
+### Date expressions
+
+| Expression | In 3.x |
+|---|---|
+| `dateDiff()` in days, hours, minutes or seconds on PostgreSQL | Rounded, so 40 hours were 2 days. It counts whole units now, as on the other databases. |
+| `dateDiff()` in hours, minutes or seconds on SQLite | Often one too low: 10 minutes could be 9. |
+| `dateDiff()` in months or years on SQLite | Approximate: from February 1 to March 1 were 0 months. |
+| `.addDays()` and the like on SQLite, in a comparison with a stored date | Had another text form than stored dates, so a comparison on the same day was wrong. The selected text is `2027-01-17T12:00:00.000Z` now, not `2027-01-17 12:00:00`. |
+| `.addMonths()` / `.addYears()` on SQLite | January 31 plus one month was March 3. It is February 28 now. |
+| `currentTimestamp()` and `currentDate()` on SQLite | The text of `CURRENT_TIMESTAMP`, which is smaller than any stored time of the same day, and the day in UTC. |
+| `.addHours(1.5)` and other fractions on MySQL and MariaDB | Rounded to a whole unit. |
+
+A `@ComputedColumn` built from these expressions keeps its old formula in an existing table, because `synchronize` does not compare generated columns. To change it, drop the column and add it again.
+
 ### `em.pipe()` skips soft-deleted rows
 
 The raw pipeline read every row, soft-deleted ones included, and rejected `withDeleted`. It now hides rows whose `@DeletedAt` column is set, as `find()` does, in every batch and in `count()`. A pipeline that has to read every row, such as a full export or a purge job, passes the new option:
