@@ -37,6 +37,13 @@ export function buildJsonPathString(path: ReadonlyArray<string | number>): strin
   return out;
 }
 
+function jsonType(column: string, path: ReadonlyArray<string | number>): Sql {
+  if (path.length === 0) {
+    return sql`JSON_TYPE(${raw(column)})`;
+  }
+  return sql`JSON_TYPE(JSON_EXTRACT(${raw(column)}, ${buildJsonPathString(path)}))`;
+}
+
 export class MySqlExpression implements DialectExpression {
   readonly dialect = "mysql" as const;
 
@@ -95,7 +102,7 @@ export class MySqlExpression implements DialectExpression {
     meta?: ColumnJsonMeta,
   ): Sql {
     // JSON_UNQUOTE() turns a JSON null into the string 'null'.
-    return sql`IF(${this.jsonTypeOf(column, path, meta)} = 'NULL', NULL, ${this.jsonExtract(column, path, true, meta)})`;
+    return sql`IF(${jsonType(column, path)} = 'NULL', NULL, ${this.jsonExtract(column, path, true, meta)})`;
   }
 
   jsonOperands(
@@ -144,11 +151,9 @@ export class MySqlExpression implements DialectExpression {
     path: ReadonlyArray<string | number>,
     _meta?: ColumnJsonMeta,
   ): Sql {
-    if (path.length === 0) {
-      return sql`JSON_TYPE(${raw(column)})`;
-    }
-    const p = buildJsonPathString(path);
-    return sql`JSON_TYPE(JSON_EXTRACT(${raw(column)}, ${p}))`;
+    // MySQL 8 names the types in capitals and compares them by case, so 'array'
+    // would not equal its 'ARRAY'. MariaDB ignores the case.
+    return sql`CONVERT(${jsonType(column, path)} USING utf8mb4) COLLATE utf8mb4_general_ci`;
   }
 
   castTypeName(kind: CastKind): string {

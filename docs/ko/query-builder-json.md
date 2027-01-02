@@ -247,10 +247,10 @@ jsonb_typeof     ("u"."profile" -> 'tags') = $1
 
 -- MySQL:
 JSON_LENGTH(`u`.`profile`, '$.tags') > ?
-JSON_TYPE(JSON_EXTRACT(`u`.`profile`, '$.tags')) = ?
+CONVERT(JSON_TYPE(JSON_EXTRACT(`u`.`profile`, '$.tags')) USING utf8mb4) COLLATE utf8mb4_general_ci = ?
 ```
 
-`"array"`, `"object"`, `"null"`이라는 타입 이름은 모든 데이터베이스에서 같습니다. 나머지 타입의 이름은 데이터베이스마다 다릅니다.
+`"array"`, `"object"`, `"null"`이라는 타입 이름은 모든 데이터베이스에서 같습니다. MySQL은 이 이름을 `ARRAY`처럼 대문자로 반환합니다. 하지만 `.eq()` 같은 비교에서는 대소문자를 구분하지 않습니다. 나머지 타입의 이름은 데이터베이스마다 다릅니다.
 
 | JSON 값 | PostgreSQL | MySQL | SQLite |
 |---|---|---|---|
@@ -323,7 +323,7 @@ u.profile.personal.path("history[1].city").eq("Busan");
 | Contains (스칼라) | `col -> path @> to_jsonb(val::type)` | `JSON_CONTAINS(col, val, '$.path')` | `json_each()`로 배열의 원소를 비교 |
 | Has key | `jsonb_exists(col -> path, 'k')` | `JSON_CONTAINS_PATH(col, 'one', '$.path.k')` | `json_type(col, '$.path.k') IS NOT NULL` |
 | Array length | `jsonb_array_length(col -> path)` | `JSON_LENGTH(col, '$.path')` | `json_array_length(col, '$.path')` |
-| Type of | `jsonb_typeof(col -> path)` | `JSON_TYPE(JSON_EXTRACT(col, '$.path'))` | `json_type(col, '$.path')` |
+| Type of | `jsonb_typeof(col -> path)` | `JSON_TYPE(JSON_EXTRACT(col, '$.path'))`. 대소문자 구분 없이 비교 | `json_type(col, '$.path')` |
 
 ## 안전 장치와 한계
 

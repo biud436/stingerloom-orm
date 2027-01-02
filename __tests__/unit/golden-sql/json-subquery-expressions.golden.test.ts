@@ -153,7 +153,7 @@ const jsonCases: GoldenCase[] = [
       values: ["settings", "object"],
     },
     mysql: {
-      text: "JSON_TYPE(JSON_EXTRACT(`u`.`profile`, ?)) = ?",
+      text: "CONVERT(JSON_TYPE(JSON_EXTRACT(`u`.`profile`, ?)) USING utf8mb4) COLLATE utf8mb4_general_ci = ?",
       values: ["$.settings", "object"],
     },
     sqlite: {

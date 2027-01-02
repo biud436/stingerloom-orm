@@ -273,8 +273,9 @@ jsonb_array_length("u"."profile" -> 'tags') > $1
 jsonb_typeof("u"."profile" -> 'tags') = $1
 ```
 
-`"array"`, `"object"` and `"null"` are type names on every database. The names
-of the other types differ:
+`"array"`, `"object"` and `"null"` are type names on every database. MySQL
+returns them in capitals, as `ARRAY`, but a comparison ignores the case. The
+names of the other types differ:
 
 | JSON value | PostgreSQL | MySQL | SQLite |
 |---|---|---|---|
@@ -325,7 +326,7 @@ for everything below the first two rows.
 | Contains       | `col -> path @> val::jsonb`             | `JSON_CONTAINS(col, val, '$.path')`             | Scalar only, through `json_each()` — object values throw `OrmError` |
 | Has key        | `jsonb_exists(col -> path, 'k')`        | `JSON_CONTAINS_PATH(col, 'one', '$.path.k')`    | `json_type(col, '$.path.k') IS NOT NULL`               |
 | Array length   | `jsonb_array_length(col -> path)`       | `JSON_LENGTH(col, '$.path')`                    | `json_array_length(col, '$.path')`                     |
-| Type of        | `jsonb_typeof(col -> path)`             | `JSON_TYPE(JSON_EXTRACT(col, '$.path'))`        | `json_type(col, '$.path')`                             |
+| Type of        | `jsonb_typeof(col -> path)`             | `JSON_TYPE(JSON_EXTRACT(col, '$.path'))`, compared without case | `json_type(col, '$.path')`                             |
 
 ## Safety and Limits
 
