@@ -19,7 +19,8 @@ export interface JsonIndexOptions {
    * standard choice for jsonb containment (`@>`) / key-existence (`?`) queries.
    *
    * `"btree"` is useful for leaf scalar paths (`"contact.email"`) where the
-   * expression resolves to text and you want equality / range scans.
+   * expression resolves to text and you want equality / range scans. A range
+   * of numbers is not text, and does not use it.
    */
   using?: "gin" | "btree";
 
@@ -66,7 +67,7 @@ export interface JsonIndexMetadata {
  *
  * - **PostgreSQL**: emits `CREATE INDEX ... USING gin ((col -> 'path')
  *   [jsonb_path_ops])`. Whole-column indexes use `USING gin (col)`; leaf
- *   `btree` indexes use `((col #>> '{path}'))`.
+ *   `btree` indexes use `((col ->> 'path'))`.
  * - **MySQL**: no DDL is emitted. MySQL 8 supports functional indexes on
  *   JSON only via virtual generated columns, which is a structural schema
  *   change beyond the scope of an index declaration; users should create

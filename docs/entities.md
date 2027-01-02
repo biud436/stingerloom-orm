@@ -780,7 +780,7 @@ CREATE INDEX "idx_user_profile_tags_gin"
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `path` | `string?` | *(whole column)* | Dot-bracket path inside the column: `"tags"`, `"contact.email"`, `"tags[0]"`. Omit to index the whole column. |
-| `using` | `"gin" \| "btree"` | `"gin"` | `gin` for containment (`@>`) / key-existence (`?`); `btree` for leaf scalar paths (equality / range). |
+| `using` | `"gin" \| "btree"` | `"gin"` | `gin` for containment (`@>`) / key-existence (`?`); `btree` for leaf scalar paths (equality / range of text). |
 | `opclass` | `"jsonb_ops" \| "jsonb_path_ops"` | `"jsonb_ops"` | `jsonb_path_ops` is smaller & faster when the index only serves `@>`. Ignored for `btree`. |
 | `where` | `string?` | — | Partial-index `WHERE` clause (raw SQL). The caller is responsible for identifier wrapping and parameter safety. |
 | `name` | `string?` | *auto* | Override the index name. Auto-generated via `NamingStrategy.jsonIndexName()`. |
@@ -803,7 +803,7 @@ profile!: UserProfile;
 profile!: UserProfile;
 ```
 
-Emits `CREATE INDEX ... ON "user" (((profile #>> '{contact,email}')))`.
+Emits `CREATE INDEX ... ON "user" ((profile -> 'contact' ->> 'email'))`. The index holds text. It serves `.eq()` and `.in()` with any value, but not a range of numbers such as `.gte(18)`, which compares by size. Index the number in a migration for that.
 
 **Partial index** — skip rows that will never match:
 
@@ -822,7 +822,7 @@ profile!: UserProfile;
 
 | Driver | Behavior |
 |---|---|
-| **PostgreSQL** | Emits `CREATE INDEX ... USING gin ((col -> 'path') [jsonb_path_ops])` for GIN; `((col #>> '{path}'))` for btree. |
+| **PostgreSQL** | Emits `CREATE INDEX ... USING gin ((col -> 'path') [jsonb_path_ops])` for GIN; `((col ->> 'path'))` for btree. |
 | **MySQL** | **No DDL is emitted.** MySQL 8 supports functional JSON indexes only via virtual generated columns — a structural schema change beyond an index declaration. `synchronize` logs one warning per `@JsonIndex` and boot, naming the entity and property that declare it (`User.profile`). Create the generated column + index manually if you need one. |
 | **SQLite** | **No DDL is emitted.** SQLite has no GIN equivalent. |
 

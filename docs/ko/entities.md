@@ -805,7 +805,7 @@ CREATE INDEX "idx_user_profile_tags_gin"
 | 옵션 | 타입 | 기본값 | 설명 |
 |---|---|---|---|
 | `path` | `string?` | *(전체 컬럼)* | 컬럼 안의 dot-bracket 경로입니다. `"tags"`, `"contact.email"`, `"tags[0]"`처럼 씁니다. 생략하면 컬럼 전체에 인덱스를 겁니다. |
-| `using` | `"gin" \| "btree"` | `"gin"` | `gin`은 포함(`@>`) 검사와 키 존재(`?`) 검사에 씁니다. `btree`는 리프 스칼라 경로의 동등 비교와 범위 비교에 씁니다. |
+| `using` | `"gin" \| "btree"` | `"gin"` | `gin`은 포함(`@>`) 검사와 키 존재(`?`) 검사에 씁니다. `btree`는 리프 스칼라 경로의 동등 비교와 텍스트 범위 비교에 씁니다. |
 | `opclass` | `"jsonb_ops" \| "jsonb_path_ops"` | `"jsonb_ops"` | 인덱스를 `@>`에만 쓴다면 `jsonb_path_ops`가 더 작고 빠릅니다. `btree`에서는 무시됩니다. |
 | `where` | `string?` | 없음 | 부분 인덱스의 `WHERE` 절이며 raw SQL로 씁니다. 식별자 래핑과 파라미터 안전성은 호출자가 책임집니다. |
 | `name` | `string?` | *자동* | 인덱스 이름을 직접 지정합니다. 생략하면 `NamingStrategy.jsonIndexName()`으로 자동 생성됩니다. |
@@ -828,7 +828,7 @@ profile!: UserProfile;
 profile!: UserProfile;
 ```
 
-이 설정은 `CREATE INDEX ... ON "user" (((profile #>> '{contact,email}')))`를 생성합니다.
+이 설정은 `CREATE INDEX ... ON "user" ((profile -> 'contact' ->> 'email'))`를 생성합니다. 이 인덱스에는 텍스트가 저장됩니다. 그래서 `.eq()`와 `.in()`은 어떤 타입의 값을 넘겨도 이 인덱스를 씁니다. 반면 `.gte(18)` 같은 숫자 범위 조건은 크기로 비교하므로 이 인덱스를 쓰지 않습니다. 숫자 범위로 조회하는 경로라면 숫자로 변환한 값에 인덱스를 생성하는 마이그레이션을 작성하세요.
 
 **부분 인덱스**: 조건에 맞을 일이 없는 행은 인덱스에서 뺍니다.
 
@@ -847,7 +847,7 @@ profile!: UserProfile;
 
 | 드라이버 | 동작 |
 |---|---|
-| PostgreSQL | GIN에는 `CREATE INDEX ... USING gin ((col -> 'path') [jsonb_path_ops])`를 생성하고 btree에는 `((col #>> '{path}'))`를 생성합니다. |
+| PostgreSQL | GIN에는 `CREATE INDEX ... USING gin ((col -> 'path') [jsonb_path_ops])`를 생성하고 btree에는 `((col ->> 'path'))`를 생성합니다. |
 | MySQL | DDL을 생성하지 않습니다. MySQL 8은 가상 생성 컬럼으로만 JSON 함수형 인덱스를 지원합니다. 이는 인덱스 선언을 넘어서는 구조적 스키마 변경입니다. `synchronize`는 부팅할 때 `@JsonIndex` 하나에 경고를 한 번씩 남깁니다. 경고에는 인덱스를 선언한 엔티티와 속성 이름(`User.profile` 형식)이 들어갑니다. 필요하다면 생성 컬럼과 인덱스를 직접 작성하세요. |
 | SQLite | DDL을 생성하지 않습니다. SQLite에는 GIN에 해당하는 인덱스가 없습니다. |
 
