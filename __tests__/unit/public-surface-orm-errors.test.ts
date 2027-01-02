@@ -128,7 +128,7 @@ describe("expression helpers report misuse as InvalidQueryError", () => {
   it("reports a JSON path inside coalesce() rendered without a dialect", () => {
     const j = qAlias(PsoeItem, "j");
     const expr = coalesce(j.data as any, "fallback");
-    expectOrmError(() => expr.renderer(noColumns), OrmErrorCode.INVALID_QUERY, /JsonPathExpression inside coalesce\(\)\/nullif\(\) requires a DialectExpression/);
+    expectOrmError(() => expr.renderer(noColumns), OrmErrorCode.INVALID_QUERY, /A JSON path as an operand requires a DialectExpression/);
   });
 
   it("describes the logical combinators missing as a configuration error", () => {

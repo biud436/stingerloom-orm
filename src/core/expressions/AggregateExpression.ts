@@ -407,9 +407,7 @@ export class AggregateCondition implements ConditionLike {
     // MIN and MAX give a value of the column, the others a number.
     const ofColumn = !argRenderer && (func === "MIN" || func === "MAX");
     const rhs = (v: unknown): Sql =>
-      isAggregateExpression(v)
-        ? v.renderFunction(resolveColumn, dialect)
-        : renderExpressionArg(ofColumn ? columnOperand(resolveColumn, ref, v) : v, resolveColumn, dialect);
+      renderExpressionArg(ofColumn ? columnOperand(resolveColumn, ref, v) : v, resolveColumn, dialect);
 
     if (op === "BETWEEN") {
       const [min, max] = this.value as [any, any];

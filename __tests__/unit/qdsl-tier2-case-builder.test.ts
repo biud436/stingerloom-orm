@@ -192,7 +192,7 @@ describe("CaseBuilder (QueryDSL Tier 2)", () => {
       qb.select([weight.as("w")]);
       const { text, values } = qb.getSql();
       expect(text).toContain(
-        `CASE "u"."status" WHEN ? THEN ? WHEN ? THEN ? ELSE ? END AS "w"`,
+        `CASE "u"."status" WHEN ? THEN ?::integer WHEN ? THEN ?::integer ELSE ?::integer END AS "w"`,
       );
       expect(values).toEqual(
         expect.arrayContaining(["active", 1, "pending", 0, -1]),
@@ -217,7 +217,7 @@ describe("CaseBuilder (QueryDSL Tier 2)", () => {
       const w = Expressions.cases(u.status).when("active", 1).end();
       qb.select([w.as("x")]);
       expect(qb.getSql().text).toContain(
-        `CASE "u"."status" WHEN ? THEN ? END AS "x"`,
+        `CASE "u"."status" WHEN ? THEN ?::integer END AS "x"`,
       );
     });
 

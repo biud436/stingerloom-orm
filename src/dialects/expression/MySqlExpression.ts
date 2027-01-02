@@ -166,10 +166,15 @@ export class MySqlExpression implements DialectExpression {
         // MySQL SIGNED is 64-bit; no distinct 32-bit cast target.
         return "SIGNED";
       case "float":
-        return "DECIMAL";
+        return "DOUBLE";
       case "boolean":
         return "UNSIGNED";
     }
+  }
+
+  cast(value: Sql, kind: CastKind): Sql | undefined {
+    // A cast to DOUBLE needs MySQL 8.0.17. Adding a double gives one everywhere.
+    return kind === "float" ? sql`(${value} + 0E0)` : undefined;
   }
 
   stringIndexOf(haystack: Sql, needle: Sql): Sql {

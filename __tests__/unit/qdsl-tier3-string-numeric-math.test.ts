@@ -97,7 +97,7 @@ describe("String / numeric / math expressions (QueryDSL Tier 3, Phase 3.1)", () 
       const { text, values } = createQb()
         .select([p.name.concat(" — ", p.sku).as("label")])
         .getSql();
-      expect(text).toContain(`CONCAT("p"."name", ?, "p"."sku") AS "label"`);
+      expect(text).toContain(`CONCAT("p"."name", ?::text, "p"."sku") AS "label"`);
       expect(values).toContain(" — ");
     });
 
@@ -199,7 +199,7 @@ describe("String / numeric / math expressions (QueryDSL Tier 3, Phase 3.1)", () 
         .select([p.price.round().as("r1"), p.price.round(2).as("r2")])
         .getSql();
       expect(text).toContain(`ROUND("p"."price") AS "r1"`);
-      expect(text).toContain(`ROUND("p"."price", ?) AS "r2"`);
+      expect(text).toContain(`ROUND(CAST("p"."price" AS NUMERIC), ?) AS "r2"`);
       expect(values).toContain(2);
     });
   });
@@ -237,7 +237,7 @@ describe("String / numeric / math expressions (QueryDSL Tier 3, Phase 3.1)", () 
       const expr = coalesce(p.name, "?").concat(" / ", p.sku);
       expect(isScalarExpression(expr)).toBe(true);
       const { text } = createQb().select([expr.as("label")]).getSql();
-      expect(text).toContain(`CONCAT(COALESCE("p"."name", ?), ?, "p"."sku") AS "label"`);
+      expect(text).toContain(`CONCAT(COALESCE("p"."name", ?), ?::text, "p"."sku") AS "label"`);
     });
 
     it("scalar .add / .mul chain", () => {
@@ -273,7 +273,7 @@ describe("String / numeric / math expressions (QueryDSL Tier 3, Phase 3.1)", () 
       const { text, values } = createQb()
         .where(p.price.mul(0.9).lte(100))
         .getSql();
-      expect(text).toContain(`("p"."price" * ?) <= ?`);
+      expect(text).toContain(`("p"."price" * ?::numeric) <= ?`);
       expect(values).toEqual(expect.arrayContaining([0.9, 100]));
     });
   });

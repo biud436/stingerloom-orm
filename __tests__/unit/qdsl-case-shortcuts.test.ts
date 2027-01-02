@@ -113,7 +113,7 @@ describe("CASE shortcuts — Expressions.iff / mapValues / buckets", () => {
       qb.select([weight.as("w")]);
       const { text, values } = qb.getSql();
       expect(text).toContain(
-        `CASE "u"."status" WHEN ? THEN ? WHEN ? THEN ? ELSE ? END AS "w"`,
+        `CASE "u"."status" WHEN ? THEN ?::integer WHEN ? THEN ?::integer ELSE ?::integer END AS "w"`,
       );
       expect(values).toEqual(
         expect.arrayContaining(["active", 1, "pending", 0, -1]),
@@ -143,7 +143,7 @@ describe("CASE shortcuts — Expressions.iff / mapValues / buckets", () => {
       const weight = Expressions.mapValues(u.status, { active: 1 });
       qb.select([weight.as("w")]);
       const { text } = qb.getSql();
-      expect(text).toContain(`CASE "u"."status" WHEN ? THEN ? END AS "w"`);
+      expect(text).toContain(`CASE "u"."status" WHEN ? THEN ?::integer END AS "w"`);
       expect(text).not.toContain(" ELSE ");
     });
 

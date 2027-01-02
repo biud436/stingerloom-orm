@@ -163,6 +163,8 @@ json_extract("u"."profile", '$.personal.age') >= ?
 
 한 경로에는 한 가지 타입의 값만 저장하세요. 숫자와 비교하는 경로에 `{ "age": "unknown" }` 같은 텍스트가 있으면 데이터베이스마다 결과가 다릅니다. PostgreSQL은 그 행을 제외합니다. 위 SQL의 정규식은 숫자만 골라내는 역할을 합니다. 반면 MySQL은 그 텍스트를 0으로 읽습니다. SQLite는 모든 텍스트를 숫자보다 크다고 봅니다.
 
+JSON 경로는 다른 컬럼이나 표현식과도 비교할 수 있습니다. `u.email.eq(u.profile.contact.email)`처럼 비교의 어느 쪽에 써도 됩니다([다른 컬럼·표현식과 비교하기](./query-builder-querydsl.md#다른-컬럼·표현식과-비교하기)).
+
 `.ne()`는 `.neq()`와 같은 뜻의 별칭입니다. 읽기 좋은 쪽을 쓰세요.
 
 ### 패턴: `.like` / `.notLike`

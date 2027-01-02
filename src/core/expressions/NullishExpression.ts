@@ -1,13 +1,6 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
-import sql, { Sql, join } from "../../utils/sqlTag";
-import type { ColumnResolver } from "./ConditionLike";
-import type { DialectExpression } from "../../dialects/DialectExpression";
+import sql, { join } from "../../utils/sqlTag";
 import { ScalarExpression } from "./ScalarExpression";
-import {
-  AggregateExpression,
-  isAggregateExpression,
-} from "./AggregateExpression";
-import { isJsonPathExpression, jsonPathText } from "./JsonPathExpression";
+import type { AggregateExpression } from "./AggregateExpression";
 import { renderExpressionArg } from "./expressionArg";
 import { InvalidQueryError } from "../../errors/InvalidQueryError";
 
@@ -17,38 +10,6 @@ import { InvalidQueryError } from "../../errors/InvalidQueryError";
  * plain values are sent as bound parameters.
  */
 export type NullishArg = ScalarExpression | AggregateExpression | unknown;
-
-/**
- * @internal Render any accepted argument into a parameter-safe `Sql`
- * fragment. Keeps the coalesce/nullif builders small and aligns their
- * argument semantics: entity-aware references become qualified column
- * references, JSON paths delegate to the dialect's text extract, and
- * scalars go through standard placeholder binding.
- */
-export function renderNullishArg(
-  arg: NullishArg,
-  resolveColumn: ColumnResolver,
-  dialect?: DialectExpression,
-): Sql {
-  if (isAggregateExpression(arg)) {
-    return (arg as AggregateExpression).renderFunction(resolveColumn, dialect);
-  }
-  if (isJsonPathExpression(arg)) {
-    if (!dialect) {
-      throw new InvalidQueryError(
-        "JsonPathExpression inside coalesce()/nullif() requires a DialectExpression. " +
-          "Ensure the query builder was created via EntityManager.createQueryBuilder().",
-      );
-    }
-    const jp = arg as {
-      _ref: string;
-      _path: ReadonlyArray<string | number>;
-      _meta?: import("../../dialects/DialectExpression").ColumnJsonMeta;
-    };
-    return jsonPathText(dialect, resolveColumn(jp._ref), jp._path, jp._meta);
-  }
-  return renderExpressionArg(arg, resolveColumn, dialect);
-}
 
 /**
  * Build a `COALESCE(a, b, c, …)` scalar expression.
@@ -78,9 +39,7 @@ export function coalesce(...args: NullishArg[]): ScalarExpression {
   }
   const captured = args;
   return new ScalarExpression((resolveColumn, dialect) => {
-    const parts = captured.map((a) =>
-      renderNullishArg(a, resolveColumn, dialect),
-    );
+    const parts = captured.map((a) => renderExpressionArg(a, resolveColumn, dialect));
     return sql`COALESCE(${join(parts, ", ")})`;
   });
 }
@@ -101,8 +60,8 @@ export function coalesce(...args: NullishArg[]): ScalarExpression {
  */
 export function nullif(a: NullishArg, b: NullishArg): ScalarExpression {
   return new ScalarExpression((resolveColumn, dialect) => {
-    const left = renderNullishArg(a, resolveColumn, dialect);
-    const right = renderNullishArg(b, resolveColumn, dialect);
+    const left = renderExpressionArg(a, resolveColumn, dialect);
+    const right = renderExpressionArg(b, resolveColumn, dialect);
     return sql`NULLIF(${left}, ${right})`;
   });
 }

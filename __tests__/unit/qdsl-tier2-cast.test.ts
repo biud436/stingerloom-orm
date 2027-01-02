@@ -96,16 +96,16 @@ describe("CAST expressions (QueryDSL Tier 2)", () => {
       ).toContain("CAST(`i`.`price` AS SIGNED)");
     });
 
-    it("floatValue() renders REAL on PG and DECIMAL on MySQL", () => {
+    it("floatValue() gives a double on PG and MySQL", () => {
       const i = qAlias(Item, "i");
       expect(
         createQb("postgresql")
           .select([i.quantity.floatValue().as("q")])
           .getSql().text,
-      ).toContain(`CAST("i"."quantity" AS REAL)`);
+      ).toContain(`CAST("i"."quantity" AS DOUBLE PRECISION)`);
       expect(
         createQb("mysql").select([i.quantity.floatValue().as("q")]).getSql().text,
-      ).toContain("CAST(`i`.`quantity` AS DECIMAL)");
+      ).toContain("(`i`.`quantity` + 0E0)");
     });
 
     it("booleanValue() renders BOOLEAN on PG, UNSIGNED on MySQL, INTEGER on SQLite", () => {
@@ -131,7 +131,7 @@ describe("CAST expressions (QueryDSL Tier 2)", () => {
       qb.select([coalesce(i.price, 0).floatValue().as("safe_price")]);
       const { text, values } = qb.getSql();
       expect(text).toContain(
-        `CAST(COALESCE("i"."price", ?) AS REAL) AS "safe_price"`,
+        `CAST(COALESCE("i"."price", ?) AS DOUBLE PRECISION) AS "safe_price"`,
       );
       expect(values).toContain(0);
     });

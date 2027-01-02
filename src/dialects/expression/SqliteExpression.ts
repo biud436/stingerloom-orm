@@ -139,6 +139,10 @@ export class SqliteExpression implements DialectExpression {
     }
   }
 
+  charLength(value: Sql): Sql {
+    return sql`LENGTH(${value})`;
+  }
+
   stringIndexOf(haystack: Sql, needle: Sql): Sql {
     return sql`INSTR(${haystack}, ${needle})`;
   }

@@ -22,7 +22,7 @@ const caseCases: GoldenCase[] = [
         -1,
       ),
     postgres: {
-      text: 'CASE "u"."status" WHEN ? THEN ? WHEN ? THEN ? ELSE ? END',
+      text: 'CASE "u"."status" WHEN ? THEN ?::integer WHEN ? THEN ?::integer ELSE ?::integer END',
       values: ["active", 1, "pending", 0, -1],
     },
     mysql: {
@@ -122,7 +122,7 @@ const caseCases: GoldenCase[] = [
         .then(1)
         .end(),
     postgres: {
-      text: 'CASE WHEN "u"."role" = ? THEN ? END',
+      text: 'CASE WHEN "u"."role" = ? THEN ?::integer END',
       values: ["admin", 1],
     },
     mysql: {
@@ -143,7 +143,7 @@ const caseCases: GoldenCase[] = [
         .otherwise(-1)
         .end(),
     postgres: {
-      text: 'CASE "u"."status" WHEN ? THEN ? WHEN ? THEN ? ELSE ? END',
+      text: 'CASE "u"."status" WHEN ? THEN ?::integer WHEN ? THEN ?::integer ELSE ?::integer END',
       values: ["active", 1, "pending", 0, -1],
     },
     mysql: {
@@ -371,14 +371,14 @@ const castAndNullishCases: GoldenCase[] = [
     },
   },
   {
-    name: "CAST(... AS <float>) — REAL / DECIMAL / REAL",
+    name: "CAST(... AS <float>) — DOUBLE PRECISION / + 0E0 / REAL",
     build: () => new ColumnExpression("u.score").floatValue(),
     postgres: {
-      text: 'CAST("u"."score" AS REAL)',
+      text: 'CAST("u"."score" AS DOUBLE PRECISION)',
       values: [],
     },
     mysql: {
-      text: "CAST(`u`.`score` AS DECIMAL)",
+      text: "(`u`.`score` + 0E0)",
       values: [],
     },
     sqlite: {

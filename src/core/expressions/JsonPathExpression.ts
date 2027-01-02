@@ -6,18 +6,7 @@ import type {
 } from "../../dialects/DialectExpression";
 import type { ConditionLike, ColumnResolver } from "./ConditionLike";
 import { AliasedExpression } from "./AliasedExpression";
-import { OrmError } from "../../errors/OrmError";
-import { OrmErrorCode } from "../../errors/OrmErrorCode";
-
-function jsonPathDialectRequired(feature: string): OrmError {
-  return new OrmError(
-    OrmErrorCode.INVALID_QUERY,
-    `${feature} requires a DialectExpression. Ensure the query builder was ` +
-      "created via EntityManager.createQueryBuilder() — JSON path operators " +
-      "render different SQL per dialect (`->>`, JSON_EXTRACT, json_extract), so a " +
-      "builder without a dialect cannot pick the right form.",
-  );
-}
+import { jsonPathDialectRequired, jsonPathText, renderExpression, renderExpressionArg } from "./expressionArg";
 
 /**
  * A segment of a JSON navigation path.
@@ -100,8 +89,8 @@ export class JsonPathCondition implements ConditionLike {
       case "isNotNull":
         return sql`${jsonPathText(dialectExpression, column, this.path, m)} IS NOT NULL`;
       case "compare": {
-        const { text, values } = this.operands(dialectExpression, column, [this.value]);
-        return sql`${text} ${raw(this.operator!)} ${values[0] as any}`;
+        const { text, values } = this.operands(dialectExpression, resolveColumn, [this.value]);
+        return sql`${text} ${raw(this.operator!)} ${values[0]}`;
       }
       case "in":
       case "notIn": {
@@ -109,18 +98,17 @@ export class JsonPathCondition implements ConditionLike {
         if (list.length === 0) {
           return this.kind === "in" ? sql`1 = 0` : sql`1 = 1`;
         }
-        const { text, values } = this.operands(dialectExpression, column, list);
+        const { text, values } = this.operands(dialectExpression, resolveColumn, list);
         const op = this.kind === "in" ? "IN" : "NOT IN";
-        const placeholders = values.map((v) => sql`${v as any}`);
-        return sql`${text} ${raw(op)} (${join(placeholders, ", ")})`;
+        return sql`${text} ${raw(op)} (${join(values, ", ")})`;
       }
       case "between": {
         const { text, values } = this.operands(
           dialectExpression,
-          column,
+          resolveColumn,
           this.value as [unknown, unknown],
         );
-        return sql`${text} BETWEEN ${values[0] as any} AND ${values[1] as any}`;
+        return sql`${text} BETWEEN ${values[0]} AND ${values[1]}`;
       }
       case "contains":
         return dialectExpression.jsonContains(column, this.path, this.value, m);
@@ -128,40 +116,38 @@ export class JsonPathCondition implements ConditionLike {
         return dialectExpression.jsonHasKey(column, this.path, this.value as string, m);
       case "arrayLengthCompare": {
         const lenExpr = dialectExpression.jsonArrayLength(column, this.path, m);
-        return sql`${lenExpr} ${raw(this.operator!)} ${this.value as any}`;
+        return sql`${lenExpr} ${raw(this.operator!)} ${renderExpressionArg(this.value, resolveColumn, dialectExpression)}`;
       }
       case "typeOfCompare": {
         const typeExpr = dialectExpression.jsonTypeOf(column, this.path, m);
-        return sql`${typeExpr} ${raw(this.operator!)} ${this.value as any}`;
+        return sql`${typeExpr} ${raw(this.operator!)} ${renderExpressionArg(this.value, resolveColumn, dialectExpression)}`;
       }
     }
   }
 
-  /** The text at the path and the values it is compared with, for this dialect. */
+  /** The text at the path and what it is compared with, for this dialect. */
   private operands(
     dialect: DialectExpression,
-    column: string,
+    resolveColumn: ColumnResolver,
     values: readonly unknown[],
-  ): { text: Sql; values: readonly unknown[] } {
-    const text = dialect.jsonExtract(column, this.path, true, this.meta);
+  ): { text: Sql; values: Sql[] } {
+    const column = resolveColumn(this.ref);
+    const expressions = values.map((v) => renderExpression(v, resolveColumn, dialect));
+    const text = expressions.some((e) => e !== undefined)
+      ? jsonPathText(dialect, column, this.path, this.meta)
+      : dialect.jsonExtract(column, this.path, true, this.meta);
     // A Date is an ISO string in a document, as JSON.stringify() writes it.
-    const stored = values.map((v) => (v instanceof Date ? v.toJSON() : v));
+    const stored = values
+      .filter((_, i) => expressions[i] === undefined)
+      .map((v) => (v instanceof Date ? v.toJSON() : v));
     const ordering = this.kind === "between" || /^[<>]=?$/.test(this.operator ?? "");
-    return dialect.jsonOperands?.(text, stored, ordering) ?? { text, values: stored };
+    const adjusted = dialect.jsonOperands?.(text, stored, ordering) ?? { text, values: stored };
+    let next = 0;
+    return {
+      text: adjusted.text,
+      values: expressions.map((e) => e ?? sql`${adjusted.values[next++] as any}`),
+    };
   }
-}
-
-/** @internal The text at a JSON path, with SQL NULL for a JSON `null`. */
-export function jsonPathText(
-  dialect: DialectExpression,
-  column: string,
-  path: ReadonlyArray<JsonPathSegment>,
-  meta?: ColumnJsonMeta,
-): Sql {
-  return (
-    dialect.jsonText?.(column, path, meta) ??
-    dialect.jsonExtract(column, path, true, meta)
-  );
 }
 
 /**
@@ -183,6 +169,8 @@ export function isJsonPathCondition(value: unknown): value is JsonPathCondition 
  * dialect-specific function call.
  */
 export class JsonScalarExpression {
+  readonly __isJsonScalarExpression = true as const;
+
   constructor(
     private readonly ref: string,
     private readonly path: ReadonlyArray<JsonPathSegment>,
@@ -192,6 +180,15 @@ export class JsonScalarExpression {
 
   private get compareKind(): JsonConditionKind {
     return this.scalarKind === "arrayLength" ? "arrayLengthCompare" : "typeOfCompare";
+  }
+
+  /** @internal The array length or the type name, without a comparison. */
+  renderFunction(resolveColumn: ColumnResolver, dialect?: DialectExpression): Sql {
+    if (!dialect) throw jsonPathDialectRequired(`${this.scalarKind}()`);
+    const column = resolveColumn(this.ref);
+    return this.scalarKind === "arrayLength"
+      ? dialect.jsonArrayLength(column, this.path, this.meta)
+      : dialect.jsonTypeOf(column, this.path, this.meta);
   }
 
   private make(operator: string, value: unknown): JsonPathCondition {
