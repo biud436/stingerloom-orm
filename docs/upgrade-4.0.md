@@ -180,7 +180,7 @@ The join column of an owning `@OneToOne` was a plain foreign key, so two owners 
 `synchronize` also creates two kinds of index that 3.x left out, on existing tables too:
 
 - An index that a `SINGLE_TABLE` child declares, on the root's table. A unique one cannot be created while rows hold duplicates, so clean them up first. Otherwise `synchronize` logs the error or stops the boot, as for the `@OneToOne` index above.
-- A `@JsonIndex` on PostgreSQL.
+- A `@JsonIndex` on PostgreSQL. No query of the query builder used a `using: "btree"` index that a 3.x migration created: it holds `profile #>> '{contact,email}'`, and the conditions read `profile -> 'contact' ->> 'email'`. 4.0 writes the index in the second form, but keeps an index that already has the name. Drop the old one in a migration, and create it again there or let `synchronize` do it.
 
 ### Changes the server refused in 3.x
 

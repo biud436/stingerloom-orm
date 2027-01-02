@@ -130,15 +130,28 @@ describe("SchemaGenerator.generateJsonIndexDDL() — PostgreSQL", () => {
     );
   });
 
-  it("btree leaf uses #>> text extraction (for ordering / equality scans)", () => {
+  it("btree leaf repeats the text extraction of a QueryDSL condition", () => {
     const U = buildEntity((Cls) =>
       JsonIndex({ path: "contact.email", using: "btree" })(Cls.prototype, "profile"),
     );
     const ddls = g.generateJsonIndexDDL(U);
     expect(ddls[0]).toContain("USING btree");
-    expect(ddls[0]).toContain(`("profile" #>> '{contact,email}'::text[])`);
+    expect(ddls[0]).toContain(`(("profile" -> 'contact' ->> 'email'))`);
     // opclass is ignored on btree
     expect(ddls[0]).not.toContain("jsonb");
+  });
+
+  it("btree leaf on a json column, whose conditions read a longer path with #>>", () => {
+    @Entity()
+    class Note {
+      @Column({ type: "json" })
+      @JsonIndex({ path: "contact.email", using: "btree" })
+      @JsonIndex({ path: "role", using: "btree" })
+      body!: Record<string, unknown>;
+    }
+    const ddls = g.generateJsonIndexDDL(Note).join("\n");
+    expect(ddls).toContain(`(("body" #>> '{contact,email}'::text[]))`);
+    expect(ddls).toContain(`(("body" ->> 'role'))`);
   });
 
   it("honors a custom `name` option", () => {

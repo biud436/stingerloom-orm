@@ -589,7 +589,7 @@ export class SchemaGenerator {
    *
    * - PostgreSQL: `CREATE INDEX ... USING gin ((col -> 'path') [opclass])`
    *   (or `USING gin (col [opclass])` when no path is supplied; `USING btree
-   *   ((col #>> '{path}'))` when `using: "btree"` is requested).
+   *   ((col ->> 'path'))` when `using: "btree"` is requested).
    * - MySQL/SQLite: returns an empty array. Functional JSON indexing on
    *   MySQL requires virtual generated columns which must be declared on
    *   the table itself, not inferred from an index-only decorator; SQLite
@@ -613,6 +613,11 @@ export class SchemaGenerator {
     if (jsonIndexes.length === 0) return [];
 
     const propertyToColumnMap = this.buildPropertyToColumnMap(entity);
+    const jsonbColumns = new Set(
+      this.getColumns(entity)
+        .filter((col) => col.options?.type === "jsonb")
+        .map((col) => col.name),
+    );
 
     return jsonIndexes.map((ji) => {
       const columnName =
@@ -630,9 +635,7 @@ export class SchemaGenerator {
         // Whole-column index
         columnExpr = wrappedCol;
       } else if (using === "btree") {
-        // Leaf text extraction for ordering / equality scans.
-        const pathLit = this.pgPathArrayLiteral(ji.pathSegments);
-        columnExpr = `(${wrappedCol} #>> ${pathLit})`;
+        columnExpr = `(${this.pgTextExpression(wrappedCol, ji.pathSegments, jsonbColumns.has(columnName))})`;
       } else {
         // GIN on a jsonb subtree — chain `->` so the expression matches
         // `jsonb_ops` / `jsonb_path_ops` opclasses.
@@ -652,6 +655,24 @@ export class SchemaGenerator {
         `CREATE INDEX IF NOT EXISTS ${this.wrapId(indexName)} ON ${this.wrapTable(tableName, this.schemaOf(entity))} USING ${using} (${columnExpr}${opclass})${whereClause}`,
       );
     });
+  }
+
+  /**
+   * The text at a JSON path, written as `PostgresExpression.jsonExtract()`
+   * writes it in a condition: the planner uses an expression index only for a
+   * query that repeats the expression.
+   */
+  private pgTextExpression(
+    wrappedColumn: string,
+    path: ReadonlyArray<string | number>,
+    jsonb: boolean,
+  ): string {
+    if (!jsonb && path.length > 1) {
+      return `${wrappedColumn} #>> ${this.pgPathArrayLiteral(path)}`;
+    }
+    const parent = this.pgNavigateExpression(wrappedColumn, path.slice(0, -1));
+    const leaf = path[path.length - 1];
+    return `${parent} ->> ${typeof leaf === "number" ? leaf : sqlStringLiteral(leaf, "postgres")}`;
   }
 
   /**
