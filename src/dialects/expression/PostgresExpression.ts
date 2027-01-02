@@ -16,6 +16,13 @@ import { inlineFlagPrefix } from "../../core/expressions/RegexPattern";
 import { OrmError } from "../../errors/OrmError";
 import { OrmErrorCode } from "../../errors/OrmErrorCode";
 
+/**
+ * A SQL literal: the pattern of a text that is a JSON number, as a whole. It
+ * spells an optional part `{0,1}`, because the connector rewrites every `?`
+ * into a placeholder.
+ */
+const NUMBER_TEXT = "'^(-{0,1}[0-9]+([.][0-9]+){0,1}([eE][-+]{0,1}[0-9]+){0,1})$'";
+
 export class PostgresExpression implements DialectExpression {
   readonly dialect = "postgres" as const;
 
@@ -75,7 +82,7 @@ export class PostgresExpression implements DialectExpression {
    * (`parseJsonPath` numeric indices / numeric proxy keys), never from
    * free-form user text.
    *
-   * Caller must have already verified `path.length >= 1`.
+   * An empty path is the column itself.
    */
   private navigateJsonb(column: string, path: ReadonlyArray<string | number>): Sql {
     let acc: Sql = sql`${raw(column)}`;
@@ -127,46 +134,56 @@ export class PostgresExpression implements DialectExpression {
     return sql`${raw(column)} ${raw(op)} ${this.pathArray(path)}`;
   }
 
+  /**
+   * The sub-document at `path` as `jsonb`. The containment operator and the
+   * `jsonb_*` functions take no `json` value, so a `json` column is cast.
+   */
+  private jsonbAt(
+    column: string,
+    path: ReadonlyArray<string | number>,
+    meta?: ColumnJsonMeta,
+  ): Sql {
+    if (meta?.dbType === "jsonb") {
+      return this.navigateJsonb(column, path);
+    }
+    if (path.length === 0) {
+      return sql`${raw(column)}::jsonb`;
+    }
+    return sql`(${this.jsonExtract(column, path, false, meta)})::jsonb`;
+  }
+
+  jsonOperands(
+    text: Sql,
+    values: readonly unknown[],
+    ordering: boolean,
+  ): { text: Sql; values: readonly unknown[] } {
+    const numeric = values.every((v) => typeof v === "number" || typeof v === "bigint");
+    if (!ordering || !numeric) {
+      return { text, values };
+    }
+    // `->>` yields text, and as text '9' sorts after '18'. Text that is not a
+    // number becomes NULL, where a bare cast would fail the whole query.
+    return { text: sql`substring(${text} from ${raw(NUMBER_TEXT)})::numeric`, values };
+  }
+
   jsonContains(
     column: string,
     path: ReadonlyArray<string | number>,
     value: unknown,
     meta?: ColumnJsonMeta,
   ): Sql {
+    // Chained `-> ` navigation on jsonb (`col -> 'k'`, `col -> 'a' -> 'b'`) so
+    // prefix subpaths can be matched against expression-GIN indexes like
+    // `CREATE INDEX ON t USING gin ((profile -> 'tags'))`.
+    const base = this.jsonbAt(column, path, meta);
     // `to_jsonb(scalar)` binds the scalar as its native pg type and wraps it
     // without parsing a JSON literal — cheaper and placeholder-safe vs the
     // `'"x"'::jsonb` form. Only applied to true scalars; objects and arrays
     // still go through JSON.stringify + ::jsonb cast.
-    const isScalar =
-      typeof value === "string" ||
-      typeof value === "number" ||
-      typeof value === "boolean";
-    const isJsonb = meta?.dbType === "jsonb";
-
-    if (path.length === 0) {
-      if (isJsonb && isScalar) {
-        return sql`${raw(column)} @> ${this.toJsonbScalar(value)}`;
-      }
-      const candidate = JSON.stringify(value);
-      return sql`${raw(column)} @> ${candidate}::jsonb`;
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+      return sql`${base} @> ${this.toJsonbScalar(value)}`;
     }
-
-    if (isJsonb) {
-      // Chained `-> ` navigation (`col -> 'k'` for single-seg, `col -> 'a' -> 'b'`
-      // for nested) so prefix subpaths can be matched against expression-GIN
-      // indexes like `CREATE INDEX ON t USING gin ((profile -> 'tags'))`.
-      const base = this.navigateJsonb(column, path);
-      if (isScalar) {
-        return sql`${base} @> ${this.toJsonbScalar(value)}`;
-      }
-      const candidate = JSON.stringify(value);
-      return sql`${base} @> ${candidate}::jsonb`;
-    }
-
-    // json (non-binary) column: no native containment, fall back to
-    // `#>` with ARRAY path + candidate::jsonb cast (legacy behavior).
-    const candidate = JSON.stringify(value);
-    return sql`(${raw(column)} #> ${this.pathArray(path)}) @> ${candidate}::jsonb`;
+    return sql`${base} @> ${JSON.stringify(value)}::jsonb`;
   }
 
   /**
@@ -195,17 +212,7 @@ export class PostgresExpression implements DialectExpression {
     // Use `jsonb_exists()` rather than the `?` operator: the operator collides
     // with sql-template-tag's `?` parameter placeholder, which the Postgres
     // connector rewrites to `$N` unconditionally.
-    if (path.length === 0) {
-      return sql`jsonb_exists(${raw(column)}, ${key})`;
-    }
-    if (path.length === 1) {
-      const navigated = this.arrowStep(sql`${raw(column)}`, path[0], "->");
-      return sql`jsonb_exists(${navigated}, ${key})`;
-    }
-    if (meta?.dbType === "jsonb") {
-      return sql`jsonb_exists(${this.navigateJsonb(column, path)}, ${key})`;
-    }
-    return sql`jsonb_exists(${raw(column)} #> ${this.pathArray(path)}, ${key})`;
+    return sql`jsonb_exists(${this.jsonbAt(column, path, meta)}, ${key})`;
   }
 
   jsonArrayLength(
@@ -213,17 +220,7 @@ export class PostgresExpression implements DialectExpression {
     path: ReadonlyArray<string | number>,
     meta?: ColumnJsonMeta,
   ): Sql {
-    if (path.length === 0) {
-      return sql`jsonb_array_length(${raw(column)})`;
-    }
-    if (path.length === 1) {
-      const navigated = this.arrowStep(sql`${raw(column)}`, path[0], "->");
-      return sql`jsonb_array_length(${navigated})`;
-    }
-    if (meta?.dbType === "jsonb") {
-      return sql`jsonb_array_length(${this.navigateJsonb(column, path)})`;
-    }
-    return sql`jsonb_array_length(${raw(column)} #> ${this.pathArray(path)})`;
+    return sql`jsonb_array_length(${this.jsonbAt(column, path, meta)})`;
   }
 
   jsonTypeOf(
@@ -231,17 +228,7 @@ export class PostgresExpression implements DialectExpression {
     path: ReadonlyArray<string | number>,
     meta?: ColumnJsonMeta,
   ): Sql {
-    if (path.length === 0) {
-      return sql`jsonb_typeof(${raw(column)})`;
-    }
-    if (path.length === 1) {
-      const navigated = this.arrowStep(sql`${raw(column)}`, path[0], "->");
-      return sql`jsonb_typeof(${navigated})`;
-    }
-    if (meta?.dbType === "jsonb") {
-      return sql`jsonb_typeof(${this.navigateJsonb(column, path)})`;
-    }
-    return sql`jsonb_typeof(${raw(column)} #> ${this.pathArray(path)})`;
+    return sql`jsonb_typeof(${this.jsonbAt(column, path, meta)})`;
   }
 
   castTypeName(kind: CastKind): string {

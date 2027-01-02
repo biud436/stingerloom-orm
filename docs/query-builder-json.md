@@ -94,7 +94,7 @@ proxy         ref="u.prof",  path=         path=       compile via
 
 Only the last call — the operator — freezes the path and produces a
 `JsonPathCondition`. The query builder then asks the current driver's
-`DialectExpression` to render the correct SQL: `#>>` for PostgreSQL,
+`DialectExpression` to render the correct SQL: `->` and `->>` for PostgreSQL,
 `JSON_EXTRACT` for MySQL, `json_extract` for SQLite.
 
 ## Basic Usage
@@ -130,9 +130,9 @@ const users = await em
 Behind the scenes:
 
 ```sql
--- PostgreSQL
+-- PostgreSQL (jsonb): `->` down the path, and `->>` for the last step
 SELECT ... FROM "users" AS "u"
-WHERE "u"."profile" #>> ARRAY[$1, $2]::text[] = $3
+WHERE "u"."profile" -> $1 ->> $2 = $3
 -- params: "contact", "email", "alice@example.com"
 
 -- MySQL
@@ -148,20 +148,53 @@ WHERE json_extract("u"."profile", ?) = ?
 
 Every path segment and every value is a **bound parameter** — there is no
 string concatenation, so paths are safe even when they come from user input.
+The one exception is an array index on PostgreSQL, which is written into the SQL
+as an integer.
+
+The `->` chain is the form an expression index such as
+`CREATE INDEX … USING gin ((profile -> 'tags'))` can serve. A `json` column
+is read with `#>> ARRAY[...]` when the path has more than one step.
 
 ## Operator Reference (with Compiled SQL)
 
 The following examples all assume `const u = qAlias(User, "u")` and show the
-PostgreSQL output; MySQL and SQLite produce the equivalent functions.
+PostgreSQL output for a `jsonb` column; MySQL and SQLite produce the equivalent
+functions. Path segments are shown in place, although they are bound parameters.
 
-### Comparison — `.eq` / `.neq` / `.gt` / `.gte` / `.lt` / `.lte`
+### Comparison — `.eq` / `.neq` (alias `.ne`) / `.gt` / `.gte` / `.lt` / `.lte` / `.between`
 
 ```typescript
+u.profile.contact.email.eq("alice@example.com");
 u.profile.personal.age.gte(18);
 ```
 ```sql
-"u"."profile" #>> ARRAY['personal','age']::text[] >= $1
+-- PostgreSQL
+"u"."profile" -> 'contact' ->> 'email' = $1
+substring("u"."profile" -> 'personal' ->> 'age' from '^(…)$')::numeric >= $1
+
+-- MySQL
+JSON_UNQUOTE(JSON_EXTRACT(`u`.`profile`, '$.personal.age')) >= ?
+
+-- SQLite
+json_extract("u"."profile", '$.personal.age') >= ?
 ```
+
+### How values are compared
+
+The type of the value you pass decides the comparison:
+
+| Value | Comparison |
+|---|---|
+| `string` | As text. |
+| `number`, `bigint` | By size: `9` comes before `18`. |
+| `boolean` | With a JSON `true` or `false`. |
+| `Date` | With the ISO string that JSON stores, such as `"2027-01-02T00:00:00.000Z"`. |
+| `null` | `.eq(null)` is `.isNull()`, and `.neq(null)` is `.isNotNull()`. |
+
+Keep one type per path. When a document holds other text where you compare with
+a number, as in `{ "age": "unknown" }`, the databases differ: PostgreSQL leaves
+the row out (the pattern in the SQL above picks the numbers), MySQL reads the
+text as 0, and SQLite sorts every text after the numbers.
 
 ### Pattern match — `.like` / `.notLike`
 
@@ -169,7 +202,7 @@ u.profile.personal.age.gte(18);
 u.profile.contact.email.like("%@corp.com");
 ```
 ```sql
-"u"."profile" #>> ARRAY['contact','email']::text[] LIKE $1
+"u"."profile" -> 'contact' ->> 'email' LIKE $1
 ```
 
 ### Set membership — `.in` / `.notIn`
@@ -178,7 +211,7 @@ u.profile.contact.email.like("%@corp.com");
 u.profile.role.in(["admin", "editor"]);
 ```
 ```sql
-"u"."profile" #>> ARRAY['role']::text[] IN ($1, $2)
+"u"."profile" ->> 'role' IN ($1, $2)
 ```
 
 An empty list short-circuits to `1 = 0` (nothing matches) — `.notIn([])`
@@ -190,26 +223,28 @@ short-circuits to `1 = 1` — so the query stays valid SQL.
 u.profile.contact.email.isNull();
 ```
 ```sql
-"u"."profile" #>> ARRAY['contact','email']::text[] IS NULL
+"u"."profile" -> 'contact' ->> 'email' IS NULL
 ```
 
-A missing key yields `NULL` at extract time, so `.isNull()` is the correct
-way to say _"the path doesn't exist or is set to null"_.
+`.isNull()` matches both a path that does not exist and a path that holds a
+JSON `null`.
 
 ### Structural — `.contains(value)`
 
 ```typescript
-u.profile.contains({ role: "admin" });
+u.profile.contains({ role: "admin" });  // the document has this part
+u.profile.tags.contains("blue");        // the array has this element
 ```
 ```sql
-"u"."profile" @> $1::jsonb      -- param: '{"role":"admin"}'
+"u"."profile" @> $1::jsonb                         -- param: '{"role":"admin"}'
+"u"."profile" -> 'tags' @> to_jsonb($1::text)
 ```
 
-MySQL emits `JSON_CONTAINS(col, '{"role":"admin"}', '$.path')`. SQLite has
-no native containment operator — it accepts **scalar** `.contains(value)`
-(emitted as equality at the path), and throws `OrmError` for object or
-array values. Use `.eq()` on a concrete leaf path, or raw SQL, if you need
-complex containment on SQLite.
+A scalar matches an element of the array at the path, or the value there when
+it is not an array. MySQL emits `JSON_CONTAINS(col, '{"role":"admin"}', '$.path')`.
+SQLite has no native containment operator: it looks a **scalar** up with
+`json_each()`, and throws `OrmError` for object or array values. Use `.eq()` on
+a concrete leaf path, or raw SQL, if you need complex containment on SQLite.
 
 ### Structural — `.hasKey(key)`
 
@@ -217,10 +252,12 @@ complex containment on SQLite.
 u.profile.contact.hasKey("email");
 ```
 ```sql
-("u"."profile" #> ARRAY['contact']::text[]) ? $1        -- PostgreSQL
+jsonb_exists("u"."profile" -> 'contact', $1)            -- PostgreSQL
 JSON_CONTAINS_PATH(`u`.`profile`, 'one', ?)             -- MySQL
-json_extract("u"."profile", ?) IS NOT NULL              -- SQLite
+json_type("u"."profile", ?) IS NOT NULL                 -- SQLite
 ```
+
+A key that holds `null` exists, so `.hasKey()` tells it from a missing one.
 
 ### Scalar — `.arrayLength()` / `.typeOf()`
 
@@ -232,9 +269,20 @@ u.profile.tags.arrayLength().gt(3);
 u.profile.tags.typeOf().eq("array");
 ```
 ```sql
-jsonb_array_length("u"."profile" #> ARRAY['tags']::text[]) > $1
-jsonb_typeof     ("u"."profile" #> ARRAY['tags']::text[]) = $1
+jsonb_array_length("u"."profile" -> 'tags') > $1
+jsonb_typeof("u"."profile" -> 'tags') = $1
 ```
+
+`"array"`, `"object"` and `"null"` are type names on every database. MySQL
+returns them in capitals, as `ARRAY`, but a comparison ignores the case. The
+names of the other types differ:
+
+| JSON value | PostgreSQL | MySQL | SQLite |
+|---|---|---|---|
+| `"text"` | `string` | `STRING` | `text` |
+| `1` | `number` | `INTEGER` | `integer` |
+| `1.5` | `number` | `DOUBLE` | `real` |
+| `true` | `boolean` | `BOOLEAN` | `true` |
 
 ## Dynamic Paths — `.path(string)`
 
@@ -254,8 +302,8 @@ u.profile.path(`items["weird key"][2].value`).isNotNull();
 ```
 ```sql
 -- PostgreSQL
-"u"."profile" #>> ARRAY['tags','0']::text[] = $1
-"u"."profile" #>> ARRAY['items','weird key','2','value']::text[] IS NOT NULL
+"u"."profile" -> 'tags' ->> 0 = $1
+"u"."profile" -> 'items' -> 'weird key' -> 2 ->> 'value' IS NOT NULL
 ```
 
 `.path()` composes with proxy access — so you can navigate statically as
@@ -268,27 +316,28 @@ u.profile.personal.path("history[1].city").eq("Busan");
 
 ## Dialect Cheat Sheet
 
+The PostgreSQL column shows a `jsonb` column. A `json` column is cast to `jsonb`
+for everything below the first two rows.
+
 | Operation      | PostgreSQL                              | MySQL                                           | SQLite                                                 |
 |----------------|-----------------------------------------|-------------------------------------------------|--------------------------------------------------------|
-| Extract (text) | `col #>> '{a,b}'`                       | `JSON_UNQUOTE(JSON_EXTRACT(col, '$.a.b'))`      | `json_extract(col, '$.a.b')`                           |
-| Extract (JSON) | `col #> '{a,b}'`                        | `JSON_EXTRACT(col, '$.a.b')`                    | `json_extract(col, '$.a.b')` (scalar-typed in SQLite)  |
-| Contains       | `col @> val::jsonb`                     | `JSON_CONTAINS(col, val, '$.path')`             | Scalar only — object values throw `OrmError`           |
-| Has key        | `(col #> path) ? 'k'`                   | `JSON_CONTAINS_PATH(col, 'one', '$.path.k')`    | `json_extract(col, '$.path.k') IS NOT NULL`            |
-| Array length   | `jsonb_array_length(col #> path)`       | `JSON_LENGTH(col, '$.path')`                    | `json_array_length(col, '$.path')`                     |
-| Type of        | `jsonb_typeof(col #> path)`             | `JSON_TYPE(JSON_EXTRACT(col, '$.path'))`        | `json_type(col, '$.path')`                             |
+| Extract (text) | `col -> 'a' ->> 'b'`                    | `JSON_UNQUOTE(JSON_EXTRACT(col, '$.a.b'))`      | `json_extract(col, '$.a.b')`                           |
+| Extract (JSON) | `col -> 'a' -> 'b'`                     | `JSON_EXTRACT(col, '$.a.b')`                    | `json_extract(col, '$.a.b')` (scalar-typed in SQLite)  |
+| Contains       | `col -> path @> val::jsonb`             | `JSON_CONTAINS(col, val, '$.path')`             | Scalar only, through `json_each()` — object values throw `OrmError` |
+| Has key        | `jsonb_exists(col -> path, 'k')`        | `JSON_CONTAINS_PATH(col, 'one', '$.path.k')`    | `json_type(col, '$.path.k') IS NOT NULL`               |
+| Array length   | `jsonb_array_length(col -> path)`       | `JSON_LENGTH(col, '$.path')`                    | `json_array_length(col, '$.path')`                     |
+| Type of        | `jsonb_typeof(col -> path)`             | `JSON_TYPE(JSON_EXTRACT(col, '$.path'))`, compared without case | `json_type(col, '$.path')`                             |
 
 ## Safety and Limits
 
 - **SQL injection.** Every path segment, every key, every value is a bound
   parameter. A malicious `.path("'; DROP TABLE users--")` ends up as a
   string literal in the prepared statement, never as executable SQL.
-- **Missing paths.** In all three dialects, extracting a missing path
-  returns `NULL`. Use `.isNull()` / `.isNotNull()` or `.hasKey(...)` to
+- **Missing paths.** In all three dialects, extracting a missing path or a
+  JSON `null` returns `NULL`. `.isNull()` matches both. Use `.hasKey(...)` to
   distinguish _"not present"_ from _"present but set to null"_.
 - **SQLite caveats.** Requires the `json1` extension (bundled with
-  `better-sqlite3`). `json_extract` returns SQLite-typed scalars, so
-  numeric comparisons like `.gt(18)` work directly without casts. Object
-  containment is not supported.
+  `better-sqlite3`). Object containment is not supported.
 - **Type erasure on `any`.** If your JSON column is typed as `any` or not
   typed at all, the proxy still works at runtime — you just lose
   property-level autocomplete at the TypeScript level.

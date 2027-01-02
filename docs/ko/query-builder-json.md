@@ -72,7 +72,7 @@ ColumnExpr    JsonPath(      JsonPath(     JsonPath(   JsonPathCondition
                                             "email"])   컴파일
 ```
 
-마지막에 `.eq(...)` 같은 연산자를 호출해야 비로소 경로가 고정되고 `JsonPathCondition`이 만들어집니다. 그다음 쿼리 빌더는 현재 드라이버의 `DialectExpression`에 SQL 렌더링을 맡깁니다. PostgreSQL에서는 `#>>`, MySQL에서는 `JSON_EXTRACT`, SQLite에서는 `json_extract`가 쓰입니다.
+마지막에 `.eq(...)` 같은 연산자를 호출해야 비로소 경로가 고정되고 `JsonPathCondition`이 만들어집니다. 그다음 쿼리 빌더는 현재 드라이버의 `DialectExpression`에 SQL 렌더링을 맡깁니다. PostgreSQL에서는 `->`와 `->>`, MySQL에서는 `JSON_EXTRACT`, SQLite에서는 `json_extract`가 쓰입니다.
 
 ## 기본 사용법
 
@@ -131,16 +131,37 @@ WHERE json_extract("u"."profile", ?) = ?
 
 아래 예제는 모두 `const u = qAlias(User, "u")`를 전제로 하고 PostgreSQL 출력을 기준으로 합니다. MySQL과 SQLite에서는 같은 뜻의 함수 호출로 바뀝니다.
 
-### 비교: `.eq` / `.neq` (`.ne` 별칭) / `.gt` / `.gte` / `.lt` / `.lte`
+### 비교: `.eq` / `.neq` (`.ne` 별칭) / `.gt` / `.gte` / `.lt` / `.lte` / `.between`
 
 ```typescript
+u.profile.contact.email.eq("alice@example.com");
 u.profile.personal.age.gte(18);
 ```
 ```sql
--- PostgreSQL (jsonb): "u"."profile" -> 'personal' ->> 'age' >= $1
--- MySQL:              JSON_UNQUOTE(JSON_EXTRACT(`u`.`profile`, '$.personal.age')) >= ?
--- SQLite:             json_extract("u"."profile", '$.personal.age') >= ?
+-- PostgreSQL (jsonb)
+"u"."profile" -> 'contact' ->> 'email' = $1
+substring("u"."profile" -> 'personal' ->> 'age' from '^(…)$')::numeric >= $1
+
+-- MySQL
+JSON_UNQUOTE(JSON_EXTRACT(`u`.`profile`, '$.personal.age')) >= ?
+
+-- SQLite
+json_extract("u"."profile", '$.personal.age') >= ?
 ```
+
+### 값의 비교 방식
+
+비교 방식은 넘기는 값의 타입에 따라 달라집니다.
+
+| 값 | 비교 방식 |
+|---|---|
+| `string` | 텍스트로 비교합니다. |
+| `number`, `bigint` | 숫자의 크기로 비교합니다. `9`는 `18`보다 작습니다. |
+| `boolean` | JSON의 `true`, `false`와 비교합니다. |
+| `Date` | JSON에 저장되는 ISO 문자열과 비교합니다. `"2027-01-02T00:00:00.000Z"` 같은 형식입니다. |
+| `null` | `.eq(null)`은 `.isNull()`과 같고 `.neq(null)`은 `.isNotNull()`과 같습니다. |
+
+한 경로에는 한 가지 타입의 값만 저장하세요. 숫자와 비교하는 경로에 `{ "age": "unknown" }` 같은 텍스트가 있으면 데이터베이스마다 결과가 다릅니다. PostgreSQL은 그 행을 제외합니다. 위 SQL의 정규식은 숫자만 골라내는 역할을 합니다. 반면 MySQL은 그 텍스트를 0으로 읽습니다. SQLite는 모든 텍스트를 숫자보다 크다고 봅니다.
 
 `.ne()`는 `.neq()`와 같은 뜻의 별칭입니다. 읽기 좋은 쪽을 쓰세요.
 
@@ -173,21 +194,23 @@ u.profile.contact.email.isNull();
 -- PostgreSQL (jsonb): "u"."profile" -> 'contact' ->> 'email' IS NULL
 ```
 
-존재하지 않는 경로를 추출하면 NULL이 됩니다. 그래서 "경로가 없거나 값이 null"인 경우는 `.isNull()`로 표현하는 것이 맞습니다.
+`.isNull()`은 존재하지 않는 경로와 값이 JSON `null`인 경로에 모두 일치합니다.
 
 ### 구조: `.contains(value)`
 
 ```typescript
 u.profile.contains({ role: "admin" });     // 객체 containment
-u.profile.role.contains("admin");           // 스칼라 containment (잎 경로)
+u.profile.tags.contains("blue");            // 스칼라 containment (배열의 원소)
 ```
 ```sql
 -- PostgreSQL jsonb 객체:   "u"."profile" @> $1::jsonb       -- param: '{"role":"admin"}'
--- PostgreSQL jsonb 스칼라: "u"."profile" -> 'role' @> to_jsonb($1::text)
+-- PostgreSQL jsonb 스칼라: "u"."profile" -> 'tags' @> to_jsonb($1::text)
 -- MySQL:                   JSON_CONTAINS(`u`.`profile`, ?, '$.path')
 ```
 
-PostgreSQL에서는 스칼라 값을 넘기면 `to_jsonb($1::text/::numeric/::bool)`로 감쌉니다. node-pg가 파라미터 타입을 추론하도록 돕기 위해서입니다. MySQL에서는 `JSON_CONTAINS`로 렌더링됩니다. SQLite에는 네이티브 containment 연산자가 없습니다. 그래서 SQLite는 스칼라 값만 받고 내부에서 경로 동등 비교로 변환합니다. 객체나 배열을 넘기면 `OrmError`를 던집니다. SQLite에서 이런 비교가 필요하면 잎 경로에서 `.eq()`로 나눠 쓰거나 raw SQL을 쓰세요.
+스칼라 값은 경로에 있는 배열의 원소와 비교합니다. 경로의 값이 배열이 아니면 그 값과 비교합니다.
+
+PostgreSQL에서는 스칼라 값을 넘기면 `to_jsonb($1::text/::numeric/::bool)`로 감쌉니다. node-pg가 파라미터 타입을 추론하도록 돕기 위해서입니다. MySQL에서는 `JSON_CONTAINS`로 렌더링됩니다. SQLite에는 네이티브 containment 연산자가 없습니다. 그래서 SQLite는 스칼라 값만 받고 `json_each()`로 배열의 원소를 찾습니다. 객체나 배열을 넘기면 `OrmError`를 던집니다. SQLite에서 이런 비교가 필요하면 잎 경로에서 `.eq()`로 나눠 쓰거나 raw SQL을 쓰세요.
 
 ```typescript
 // SQLite 호환: 객체 containment 대신 경로 동등 비교로
@@ -202,8 +225,10 @@ u.profile.contact.hasKey("email");
 ```sql
 -- PostgreSQL: jsonb_exists("u"."profile" -> 'contact', $1)
 -- MySQL:      JSON_CONTAINS_PATH(`u`.`profile`, 'one', ?)
--- SQLite:     json_extract("u"."profile", ?) IS NOT NULL
+-- SQLite:     json_type("u"."profile", ?) IS NOT NULL
 ```
+
+값이 `null`인 키도 존재하는 키입니다. 그래서 `.hasKey()`로 값이 `null`인 키와 없는 키를 구분합니다.
 
 > PostgreSQL에서 왜 `?` 연산자를 피할까요? `?`는 `sql-template-tag`의 바인딩 플레이스홀더와 글자가 겹치기 때문입니다. 같은 뜻의 `jsonb_exists(...)` 함수를 대신 씁니다.
 
@@ -222,8 +247,17 @@ jsonb_typeof     ("u"."profile" -> 'tags') = $1
 
 -- MySQL:
 JSON_LENGTH(`u`.`profile`, '$.tags') > ?
-JSON_TYPE(JSON_EXTRACT(`u`.`profile`, '$.tags')) = ?
+CONVERT(JSON_TYPE(JSON_EXTRACT(`u`.`profile`, '$.tags')) USING utf8mb4) COLLATE utf8mb4_general_ci = ?
 ```
+
+`"array"`, `"object"`, `"null"`이라는 타입 이름은 모든 데이터베이스에서 같습니다. MySQL은 이 이름을 `ARRAY`처럼 대문자로 반환합니다. 하지만 `.eq()` 같은 비교에서는 대소문자를 구분하지 않습니다. 나머지 타입의 이름은 데이터베이스마다 다릅니다.
+
+| JSON 값 | PostgreSQL | MySQL | SQLite |
+|---|---|---|---|
+| `"text"` | `string` | `STRING` | `text` |
+| `1` | `number` | `INTEGER` | `integer` |
+| `1.5` | `number` | `DOUBLE` | `real` |
+| `true` | `boolean` | `BOOLEAN` | `true` |
 
 ## 실전: 프로필 기반 세그먼트 필터
 
@@ -279,23 +313,23 @@ u.profile.personal.path("history[1].city").eq("Busan");
 
 ## 드라이버 치트시트
 
-아래 표는 모두 `jsonb` 컬럼 기준입니다. jsonb가 아닌 일반 `json` 컬럼은 legacy `#>> ARRAY[...]` 형식으로 넘어갑니다. 하지만 GIN 인덱스를 걸 수 있는 `jsonb`를 쓰는 것을 권장합니다.
+아래 표는 모두 `jsonb` 컬럼 기준입니다. `json` 컬럼에서는 두 단계 이상의 경로를 `#>> ARRAY[...]` 형식으로 추출합니다. 표의 처음 두 행을 제외한 연산은 `json` 컬럼의 값을 `jsonb`로 캐스트한 뒤 실행합니다. GIN 인덱스는 `jsonb`에만 걸 수 있으므로 `jsonb`를 쓰는 것을 권장합니다.
 
 | 연산 | PostgreSQL (jsonb) | MySQL | SQLite |
 |------|--------------------|-------|--------|
 | Extract (text) | `col -> 'a' ->> 'b'` | `JSON_UNQUOTE(JSON_EXTRACT(col, '$.a.b'))` | `json_extract(col, '$.a.b')` |
 | Extract (JSON) | `col -> 'a' -> 'b'` | `JSON_EXTRACT(col, '$.a.b')` | `json_extract(col, '$.a.b')` (SQLite는 항상 스칼라) |
 | Contains (객체) | `col @> val::jsonb` | `JSON_CONTAINS(col, val, '$.path')` | 지원 안 함: 객체 값은 `OrmError` |
-| Contains (스칼라) | `col -> path @> to_jsonb(val::type)` | `JSON_CONTAINS(col, val, '$.path')` | 경로 동등 비교로 변환 |
-| Has key | `jsonb_exists(col -> path, 'k')` | `JSON_CONTAINS_PATH(col, 'one', '$.path.k')` | `json_extract(col, '$.path.k') IS NOT NULL` |
+| Contains (스칼라) | `col -> path @> to_jsonb(val::type)` | `JSON_CONTAINS(col, val, '$.path')` | `json_each()`로 배열의 원소를 비교 |
+| Has key | `jsonb_exists(col -> path, 'k')` | `JSON_CONTAINS_PATH(col, 'one', '$.path.k')` | `json_type(col, '$.path.k') IS NOT NULL` |
 | Array length | `jsonb_array_length(col -> path)` | `JSON_LENGTH(col, '$.path')` | `json_array_length(col, '$.path')` |
-| Type of | `jsonb_typeof(col -> path)` | `JSON_TYPE(JSON_EXTRACT(col, '$.path'))` | `json_type(col, '$.path')` |
+| Type of | `jsonb_typeof(col -> path)` | `JSON_TYPE(JSON_EXTRACT(col, '$.path'))`. 대소문자 구분 없이 비교 | `json_type(col, '$.path')` |
 
 ## 안전 장치와 한계
 
 - **SQL 인젝션.** 경로 세그먼트, 키, 값은 모두 바인딩 파라미터입니다. `.path("'; DROP TABLE users--")` 같은 악성 입력이 들어와도 prepared statement의 문자열 리터럴로 들어갈 뿐입니다. 실행 가능한 SQL이 되지는 않습니다.
-- **없는 경로.** 세 다이얼렉트 모두 없는 경로를 추출하면 `NULL`을 반환합니다. "경로가 없는 경우"와 "경로는 있지만 값이 null인 경우"를 구분해야 한다면 `.isNull()` / `.isNotNull()`이나 `.hasKey(...)`를 쓰세요.
-- **SQLite 주의.** `json1` 확장이 필요합니다. `better-sqlite3`에는 기본으로 포함되어 있습니다. `json_extract`는 SQLite의 스칼라 타입으로 값을 반환합니다. 그래서 `.gt(18)` 같은 숫자 비교는 캐스트 없이 바로 동작합니다. 객체 containment는 지원하지 않습니다.
+- **없는 경로.** 세 다이얼렉트 모두 없는 경로나 JSON `null`을 추출하면 `NULL`을 반환합니다. `.isNull()`은 두 경우에 모두 일치합니다. 없는 경로와 값이 null인 경로를 구분해야 한다면 `.hasKey(...)`를 쓰세요.
+- **SQLite 주의.** `json1` 확장이 필요합니다. `better-sqlite3`에는 기본으로 포함되어 있습니다. 객체 containment는 지원하지 않습니다.
 - **`any`로 타입이 지워진 경우.** JSON 컬럼을 `any`로 두거나 타입 선언을 생략해도 프록시는 런타임에 정상 동작합니다. 다만 TypeScript에서 속성 단위 자동완성은 쓸 수 없습니다.
 
 JSON 필터 때문에 `` em.query(sql`... ->> ${path}`) ``를 쓰고 싶어진다면 먼저 QueryDSL 경로를 떠올려 보세요. QueryDSL 경로가 더 안전합니다. 그리고 ORM이 지원하는 모든 드라이버에서 동작합니다.
