@@ -1286,7 +1286,7 @@ export class Issue {
 **PostgreSQL DDL:**
 
 ```sql
-"cycleTimeHours" INTEGER GENERATED ALWAYS AS (EXTRACT(EPOCH FROM ("completed_at" - "created_at")) / 3600) STORED
+"cycleTimeHours" INTEGER GENERATED ALWAYS AS (CAST(TRUNC(EXTRACT(EPOCH FROM ("completed_at" - "created_at")) / 3600) AS INTEGER)) STORED
 ```
 
 The context `e` exposes the full Expressions DSL -- `e.iff`, `e.caseBuilder`, `e.coalesce`, `e.dateDiff`, and the rest -- plus `e.col(name)` to reference a sibling column by its database column name. Wrap branching logic in `e.iff` for a portable `CASE`:

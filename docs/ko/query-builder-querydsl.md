@@ -537,7 +537,7 @@ await em.createInsertBuilder(SyncMarker)
 
 ## 현재 시각: `currentDate()` / `currentTime()` / `currentTimestamp()`
 
-`currentDate()`, `currentTime()`, `currentTimestamp()`는 DB 서버의 시계를 쿼리 어디에든 넣는 표준 SQL 헬퍼입니다. 결과는 `ScalarExpression`입니다. 그래서 `.as()`, `.eq()`, `coalesce` 중첩 같은 합성을 모두 그대로 쓸 수 있습니다. 세 드라이버 모두 같은 리터럴을 생성합니다. 리터럴은 `CURRENT_DATE`, `CURRENT_TIME`, `CURRENT_TIMESTAMP`입니다.
+`currentDate()`, `currentTime()`, `currentTimestamp()`는 DB 서버의 시계를 쿼리 어디에든 넣는 헬퍼입니다. 결과는 `ScalarExpression`입니다. 그래서 `.as()`, `.eq()`, `coalesce` 중첩 같은 합성을 모두 그대로 쓸 수 있습니다.
 
 ```typescript
 import { Expressions as exp, qAlias } from "@stingerloom/orm";
@@ -550,6 +550,8 @@ qb.where(s.expiresAt.gte(exp.currentTimestamp()));
 qb.select([exp.currentDate().as("today")]);
 // SELECT CURRENT_DATE AS "today"
 ```
+
+SQLite는 날짜를 텍스트로 저장하고 텍스트로 비교합니다. 그래서 SQLite에서는 `currentDate()`와 `currentTimestamp()`의 결과를 ORM이 저장하는 형식에 맞춥니다. `currentTimestamp()`는 `strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`를 생성합니다. `currentDate()`는 `date('now', 'localtime')`을 생성합니다. `date` 컬럼에는 로컬 날짜를 저장하기 때문입니다.
 
 비교 메서드에 스칼라 표현식을 넘기면 바인딩하지 않고 SQL에 직접 씁니다. 그래서 `u.createdAt.lte(currentTimestamp())`는 `CURRENT_TIMESTAMP`를 쿼리에 그대로 씁니다. 컬럼 피연산자도 같은 규칙을 따릅니다([다른 컬럼·표현식과 비교하기](#다른-컬럼·표현식과-비교하기) 참고).
 
@@ -737,12 +739,13 @@ qb.select([
 
 | 연산 | MySQL | PostgreSQL | SQLite |
 |------|-------|------------|--------|
-| `addDays(7)` | `DATE_ADD(col, INTERVAL 7 DAY)` | `(col + (7 * INTERVAL '1 day'))` | `datetime(col, '+7 days')` |
-| `dateDiff(a, b, "day")` | `TIMESTAMPDIFF(DAY, b, a)` | `CAST(EXTRACT(EPOCH FROM (a - b)) / 86400 AS INTEGER)` | `CAST((julianday(a) - julianday(b)) * 1 AS INTEGER)` |
-| `dateDiff(a, b, "year")` | `TIMESTAMPDIFF(YEAR, b, a)` | 달력 기반 `age()` | `julianday() / 365.25` (근사) |
+| `addDays(7)` | `DATE_ADD(col, INTERVAL 7 DAY)` | `(col + (7 * INTERVAL '1 day'))` | 값의 형식에 따라 `date` / `strftime` / `datetime(col, '+7 days')` |
+| `dateDiff(a, b, "day")` | `TIMESTAMPDIFF(DAY, b, a)` | `CAST(TRUNC(EXTRACT(EPOCH FROM (a - b)) / 86400) AS INTEGER)` | `julianday(a) - julianday(b)`를 밀리초로 바꾼 뒤 `/ 86400000` |
+| `dateDiff(a, b, "year")` | `TIMESTAMPDIFF(YEAR, b, a)` | 달력 기반 `age()` | 달력의 개월 수 `/ 12` |
 | `random()` | `RAND()` | `RANDOM()` | `RANDOM()` |
 
-SQLite에서 연 단위와 월 단위 차이는 각각 365.25와 30.4375로 나눠 근사합니다. 정확한 달력 차이가 필요하면 MySQL의 `TIMESTAMPDIFF`나 PostgreSQL의 `age()`를 쓰세요.
+- **`add*`**: 월이나 연을 더한 결과가 그 달에 없는 날짜이면 그 달의 마지막 날이 됩니다. 1월 31일에 한 달을 더하면 2월 28일입니다. SQLite에서는 결과가 원래 값의 형식을 유지합니다. 날짜는 날짜로 남고 타임스탬프는 타임스탬프로 남습니다. 그래서 저장된 날짜와 그대로 비교할 수 있습니다.
+- **`dateDiff`**: 다 채운 단위만 셉니다. 40시간은 1일이고 -40시간은 -1일입니다. 월과 연은 달력을 기준으로 셉니다. 다만 SQLite는 날짜를 UTC로 읽습니다. 그래서 월의 첫날이나 마지막 날에는 개월 수가 현지 달력으로 센 값보다 1 많거나 적을 수 있습니다.
 
 ## 윈도 함수: `aggregate.over()` + `WindowBuilder`
 
@@ -1065,9 +1068,9 @@ qb.where(u.tags.arrayContains(["admin"]).not());       // NOT (...)
 | 윈도 함수 (`ROW_NUMBER`, `RANK`, `DENSE_RANK`, `LAG`, `LEAD`, aggregate `OVER()`) | 네이티브 | 네이티브 (8.0+) | 네이티브 (3.25+) |  |
 | `percentile_cont` / `percentile_disc` / `mode` ordered-set aggregate | 네이티브 (`WITHIN GROUP`) | 미지원: `UNSUPPORTED_OPERATION`을 던짐 | 미지원: `UNSUPPORTED_OPERATION`을 던짐 | MySQL: CTE와 `ROW_NUMBER() OVER (ORDER BY x)`로 에뮬레이션하고 `rn = CEIL(N * p)`인 행을 고름. [cookbook 레시피](./cookbook.md#cycle-time-percentile-report) 참고. |
 | `dateTrunc` (year/quarter/month/week/day/hour/minute/second) | 네이티브 `DATE_TRUNC` | 단위별로 같은 뜻의 함수 (`DATE`, `DATE_FORMAT`, ISO 월요일 `WEEKDAY` 계산) | `date(..., 'start of …')` / `strftime` | 세 다이얼렉트 모두 ISO 월요일 기준 주를 만듦. |
-| `dateDiff(a, b, unit)`: year / month | `age()`로 달력 기준 계산 | `TIMESTAMPDIFF(YEAR/MONTH, ...)`로 달력 기준 계산 | 근사: julianday / 365.25 (year), / 30.4375 (month) | SQLite는 10년 기준 약 0.07% 오차. |
-| `dateDiff(a, b, unit)`: day / hour / minute / second | `EXTRACT(EPOCH ...)` 기반 epoch 초 | `TIMESTAMPDIFF(...)` | `julianday()` × factor | 세 다이얼렉트 모두 정확. |
-| `dateAdd(value, n, unit)` | `value + INTERVAL 'N unit'` | `DATE_ADD(value, INTERVAL N unit)` | `datetime(value, '+N unit')` 수식자 |  |
+| `dateDiff(a, b, unit)`: year / month | `age()`로 달력 기준 계산 | `TIMESTAMPDIFF(YEAR/MONTH, ...)`로 달력 기준 계산 | `strftime()`으로 달력 기준 계산 (UTC) | 세 다이얼렉트 모두 다 채운 단위만 셈. |
+| `dateDiff(a, b, unit)`: day / hour / minute / second | `EXTRACT(EPOCH ...)` 기반 epoch 초 | `TIMESTAMPDIFF(...)` | 밀리초로 바꾼 `julianday()` | 세 다이얼렉트 모두 다 채운 단위만 셈. |
+| `dateAdd(value, n, unit)` | `value + INTERVAL 'N unit'` | `DATE_ADD(value, INTERVAL N unit)` | `date()`, `strftime()`, `datetime()`의 `'+N unit'` 수식자 | 월과 연을 더하면 그 달의 마지막 날을 넘지 않음. |
 | `random()` | `random()` `[0, 1)` 반환 | `RAND()` `[0, 1)` 반환 | `RANDOM()` 64-bit signed integer 반환 | SQLite에서 `[0, 1)` 범위가 필요하면 직접 정규화. |
 | Full-text search (`.matchAgainst()` / `Conditions.fullTextSearch`) | `to_tsvector / @@` (tsvector 파이프라인) | `MATCH() AGAINST(...)` (FULLTEXT 인덱스 필요) | DSL 미지원: `UNSUPPORTED_DATABASE`를 던짐 | SQLite는 FTS5 가상 테이블과 `em.query()`를 사용. |
 | `jsonContains`: object/array 값 | 네이티브 `@>` containment | 네이티브 `JSON_CONTAINS` | object/array 미지원: `UNSUPPORTED_DATABASE`를 던짐 | SQLite는 경로의 스칼라 동등 비교만 지원. `metadata.profile.role.eq('admin')` 형태나 raw SQL 사용. |

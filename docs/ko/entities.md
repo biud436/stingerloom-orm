@@ -1327,7 +1327,7 @@ export class Issue {
 **PostgreSQL DDL:**
 
 ```sql
-"cycleTimeHours" INTEGER GENERATED ALWAYS AS (EXTRACT(EPOCH FROM ("completed_at" - "created_at")) / 3600) STORED
+"cycleTimeHours" INTEGER GENERATED ALWAYS AS (CAST(TRUNC(EXTRACT(EPOCH FROM ("completed_at" - "created_at")) / 3600) AS INTEGER)) STORED
 ```
 
 컨텍스트 `e`는 `e.iff`, `e.caseBuilder`, `e.coalesce`, `e.dateDiff`를 비롯한 Expressions DSL 전체를 제공합니다. 같은 테이블의 다른 컬럼을 데이터베이스 컬럼 이름으로 참조하는 `e.col(name)`도 제공합니다. 분기 로직을 `e.iff`로 감싸면 이식 가능한 `CASE`가 됩니다.

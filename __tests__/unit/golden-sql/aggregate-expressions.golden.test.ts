@@ -56,9 +56,9 @@ const aggregateCases: GoldenCase[] = [
       ),
     postgres: {
       text:
-        'AVG(CAST(EXTRACT(EPOCH FROM ("i"."completedAt" - "i"."createdAt")) ' +
-        "/ ? AS INTEGER))",
-      values: [3600],
+        'AVG(CAST(TRUNC(EXTRACT(EPOCH FROM ("i"."completedAt" - "i"."createdAt")) ' +
+        "/ 3600) AS INTEGER))",
+      values: [],
     },
     mysql: {
       text: "AVG(TIMESTAMPDIFF(HOUR, `i`.`createdAt`, `i`.`completedAt`))",
@@ -66,9 +66,9 @@ const aggregateCases: GoldenCase[] = [
     },
     sqlite: {
       text:
-        'AVG(CAST((julianday("i"."completedAt") - julianday("i"."createdAt")) ' +
-        "* ? AS INTEGER))",
-      values: [24],
+        'AVG((CAST(ROUND((julianday("i"."completedAt") - julianday("i"."createdAt")) ' +
+        "* 86400000) AS INTEGER) / 3600000))",
+      values: [],
     },
   },
 ];

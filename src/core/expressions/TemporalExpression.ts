@@ -6,7 +6,7 @@ import { ScalarExpression } from "./ScalarExpression";
  * component), as a {@link ScalarExpression} that slots into SELECT,
  * WHERE, HAVING, and ORDER BY.
  *
- * Standard SQL; every supported dialect emits the same literal.
+ * SQLite renders `date('now', 'localtime')`, the day a `date` column stores.
  *
  * @example
  * ```ts
@@ -14,7 +14,9 @@ import { ScalarExpression } from "./ScalarExpression";
  * ```
  */
 export function currentDate(): ScalarExpression {
-  return new ScalarExpression(() => sql`CURRENT_DATE`);
+  return new ScalarExpression(
+    (_resolveColumn, dialect) => dialect?.currentDate?.() ?? sql`CURRENT_DATE`,
+  );
 }
 
 /**
@@ -28,7 +30,8 @@ export function currentTime(): ScalarExpression {
 /**
  * `CURRENT_TIMESTAMP` — the database server's current date+time, as a
  * {@link ScalarExpression}. Most common of the three; use it for
- * "now()"-style comparisons.
+ * "now()"-style comparisons. SQLite renders the UTC text the ORM stores for a
+ * `Date`.
  *
  * @example
  * ```ts
@@ -36,5 +39,7 @@ export function currentTime(): ScalarExpression {
  * ```
  */
 export function currentTimestamp(): ScalarExpression {
-  return new ScalarExpression(() => sql`CURRENT_TIMESTAMP`);
+  return new ScalarExpression(
+    (_resolveColumn, dialect) => dialect?.currentTimestamp?.() ?? sql`CURRENT_TIMESTAMP`,
+  );
 }

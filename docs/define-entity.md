@@ -649,7 +649,7 @@ export const Issue = defineEntity("issues", {
 -- MySQL
 `cycleTimeHours` INT GENERATED ALWAYS AS (TIMESTAMPDIFF(HOUR, `created_at`, `completed_at`)) VIRTUAL
 -- PostgreSQL
-"cycleTimeHours" INTEGER GENERATED ALWAYS AS (EXTRACT(EPOCH FROM ("completed_at" - "created_at")) / 3600) STORED
+"cycleTimeHours" INTEGER GENERATED ALWAYS AS (CAST(TRUNC(EXTRACT(EPOCH FROM ("completed_at" - "created_at")) / 3600) AS INTEGER)) STORED
 ```
 
 The context `e` exposes the full Expressions DSL (`e.iff`, `e.caseBuilder`, `e.coalesce`, `e.dateDiff`, `e.col(name)`). See the decorator guide's [dialect-portable expressions](./entities.md#dialect-portable-expressions-builder-form) for the full DSL.

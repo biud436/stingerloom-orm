@@ -1,4 +1,4 @@
-import sql, { raw, join } from "../../utils/sqlTag";
+import sql, { raw, join, empty } from "../../utils/sqlTag";
 import type { Sql } from "../../utils/sqlTag";
 import { inlineFlagPrefix } from "../../core/expressions/RegexPattern";
 import type {
@@ -16,6 +16,12 @@ import type {
 import { OrmError } from "../../errors/OrmError";
 import { OrmErrorCode } from "../../errors/OrmErrorCode";
 import { buildJsonPathString } from "./MySqlExpression";
+
+/** The format of the text the ORM stores for a `Date`: UTC with milliseconds. */
+const STORED_INSTANT = "'%Y-%m-%dT%H:%M:%fZ'";
+
+/** What a result of `dateAdd()` is made of, for the next step of a chain. */
+const added = new WeakMap<Sql, { value: Sql; modifiers: Sql[]; wholeDays: boolean }>();
 
 export class SqliteExpression implements DialectExpression {
   readonly dialect = "sqlite" as const;
@@ -148,21 +154,42 @@ export class SqliteExpression implements DialectExpression {
   }
 
   dateAdd(value: Sql, n: number, unit: DateAddUnit): Sql {
-    // SQLite uses modifier strings: '+N days', '+N months', etc.
-    // The modifier must be a bound string parameter.
-    const modifier = sqliteModifier(n, unit);
-    return sql`datetime(${value}, ${modifier})`;
+    // A chain such as `.addMonths(1).addDays(-1)` is one call with each modifier.
+    const start = added.get(value) ?? { value, modifiers: [], wholeDays: true };
+    const modifiers = [...start.modifiers, sql`${sqliteModifier(n, unit)}`];
+    const months = unit === "month" ? n : unit === "year" ? n * 12 : 0;
+    if (months !== 0 && Number.isInteger(months)) {
+      modifiers.push(backToLastDay([start.value, ...start.modifiers], months));
+    }
+    const days = unit === "day" || unit === "month" || unit === "year";
+    const wholeDays = start.wholeDays && days && Number.isInteger(n);
+
+    // Texts compare by their form, so the result keeps that of the value: a day,
+    // or the text the ORM stores for a `Date`.
+    const args = join([start.value, ...modifiers], ", ");
+    const day = wholeDays ? sql`WHEN 10 THEN date(${args}) ` : empty;
+    const result = sql`CASE LENGTH(${start.value}) ${day}WHEN 24 THEN strftime(${raw(STORED_INSTANT)}, ${args}) ELSE datetime(${args}) END`;
+    added.set(result, { value: start.value, modifiers, wholeDays });
+    return result;
   }
 
   dateDiff(a: Sql, b: Sql, unit: DateAddUnit): Sql {
-    if (unit === "year") {
-      return sql`CAST((julianday(${a}) - julianday(${b})) / 365.25 AS INTEGER)`;
+    if (unit === "year" || unit === "month") {
+      const months = wholeMonths(a, b);
+      return unit === "month" ? months : sql`(${months} / 12)`;
     }
-    if (unit === "month") {
-      return sql`CAST((julianday(${a}) - julianday(${b})) / 30.4375 AS INTEGER)`;
-    }
-    const factor = juliandayFactor(unit);
-    return sql`CAST((julianday(${a}) - julianday(${b})) * ${factor} AS INTEGER)`;
+    // julianday() is a float: rounded to the millisecond it holds, and only then
+    // divided, as integers, so that 10 minutes are not 9.
+    const elapsed = sql`CAST(ROUND((julianday(${a}) - julianday(${b})) * 86400000) AS INTEGER)`;
+    return sql`(${elapsed} / ${raw(String(millisecondsPerUnit(unit)))})`;
+  }
+
+  currentDate(): Sql {
+    return sql`date('now', 'localtime')`;
+  }
+
+  currentTimestamp(): Sql {
+    return sql`strftime(${raw(STORED_INSTANT)}, 'now')`;
   }
 
   random(): Sql {
@@ -259,28 +286,27 @@ function sqliteModifier(n: number, unit: DateAddUnit): string {
   return `${sign}${abs} ${noun}`;
 }
 
-function juliandayFactor(unit: DateAddUnit): number {
-  switch (unit) {
-    case "day":
-      return 1;
-    case "hour":
-      return 24;
-    case "minute":
-      return 1440;
-    case "second":
-      return 86400;
-    default:
-      // Year/month go through the dedicated branches in `dateDiff`; this
-      // helper is only reached for fixed-length units. Any other unit means
-      // the caller asked for something julianday can't express directly.
-      throw new OrmError(
-        OrmErrorCode.INVALID_QUERY,
-        `dateDiff(unit=${unit as string}) cannot be expressed as a julianday-factor ` +
-          "computation on SQLite — month/year are not fixed-length. Use the dedicated " +
-          "'year'/'month' branch in SqliteExpression.dateDiff, or compute the interval " +
-          "yourself with strftime().",
-      );
-  }
+/**
+ * The modifier that takes a date back to the last day of its month. SQLite counts
+ * a month after January 31st into March; the other databases stop at the end of
+ * February.
+ */
+function backToLastDay(date: Sql[], months: number): Sql {
+  const day = sql`strftime('%d', ${join(date, ", ")})`;
+  const last = sql`strftime('%d', ${join(date, ", ")}, 'start of month', ${sqliteModifier(months + 1, "month")}, '-1 day')`;
+  return sql`'-' || MAX(0, ${day} - ${last}) || ' days'`;
+}
+
+/** The whole calendar months in `a - b`, as TIMESTAMPDIFF(MONTH) counts them. */
+function wholeMonths(a: Sql, b: Sql): Sql {
+  const month = (v: Sql) => sql`(strftime('%Y', ${v}) * 12 + strftime('%m', ${v}))`;
+  const rest = (v: Sql) => sql`strftime('%d %H:%M:%f', ${v})`;
+  const forward = sql`julianday(${a}) >= julianday(${b})`;
+  return sql`(${month(a)} - ${month(b)} - (${forward} AND ${rest(a)} < ${rest(b)}) + (NOT (${forward}) AND ${rest(a)} > ${rest(b)}))`;
+}
+
+function millisecondsPerUnit(unit: "day" | "hour" | "minute" | "second"): number {
+  return { day: 86400000, hour: 3600000, minute: 60000, second: 1000 }[unit];
 }
 
 function sqliteStrftimeFormat(component: DateComponent): string {

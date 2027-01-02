@@ -88,11 +88,11 @@ describe("Temporal helpers — currentDate / currentTime / currentTimestamp (Que
       expect(text).toContain("CURRENT_TIMESTAMP");
     });
 
-    it("emits the same literals on SQLite", () => {
+    it("emits the local day and the stored form of a Date on SQLite", () => {
       const text = check("sqlite");
-      expect(text).toContain("CURRENT_DATE");
+      expect(text).toContain("date('now', 'localtime')");
       expect(text).toContain("CURRENT_TIME");
-      expect(text).toContain("CURRENT_TIMESTAMP");
+      expect(text).toContain("strftime('%Y-%m-%dT%H:%M:%fZ', 'now')");
     });
   });
 

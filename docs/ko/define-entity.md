@@ -649,7 +649,7 @@ export const Issue = defineEntity("issues", {
 -- MySQL
 `cycleTimeHours` INT GENERATED ALWAYS AS (TIMESTAMPDIFF(HOUR, `created_at`, `completed_at`)) VIRTUAL
 -- PostgreSQL
-"cycleTimeHours" INTEGER GENERATED ALWAYS AS (EXTRACT(EPOCH FROM ("completed_at" - "created_at")) / 3600) STORED
+"cycleTimeHours" INTEGER GENERATED ALWAYS AS (CAST(TRUNC(EXTRACT(EPOCH FROM ("completed_at" - "created_at")) / 3600) AS INTEGER)) STORED
 ```
 
 컨텍스트 `e`는 Expressions DSL 전체(`e.iff`, `e.caseBuilder`, `e.coalesce`, `e.dateDiff`, `e.col(name)`)를 제공합니다. 전체 DSL은 데코레이터 가이드의 [다이얼렉트 독립 표현식](./entities.md#다이얼렉트-독립-표현식-빌더-형식)을 참고하세요.
