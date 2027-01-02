@@ -2,7 +2,7 @@
 import sql, { join } from "../../utils/sqlTag";
 import type { ConditionLike } from "./ConditionLike";
 import { ScalarExpression } from "./ScalarExpression";
-import { renderExpressionArg } from "./expressionArg";
+import { renderCaseResults, renderExpressionArg } from "./expressionArg";
 import { InvalidQueryError } from "../../errors/InvalidQueryError";
 
 interface CaseBranch {
@@ -83,14 +83,17 @@ export class CaseBuilder {
     const branches = this.branches;
     const elseValue = this.elseValue;
     return new ScalarExpression((resolveColumn, dialect) => {
-      const whenParts = branches.map((b) => {
+      const results = renderCaseResults(
+        [...branches.map((b) => b.result), ...(elseValue ? [elseValue.value] : [])],
+        resolveColumn,
+        dialect,
+      );
+      const whenParts = branches.map((b, i) => {
         const cond = b.condition.resolve(resolveColumn, dialect);
-        const result = renderExpressionArg(b.result, resolveColumn, dialect);
-        return sql`WHEN ${cond} THEN ${result}`;
+        return sql`WHEN ${cond} THEN ${results[i]}`;
       });
       if (elseValue) {
-        const def = renderExpressionArg(elseValue.value, resolveColumn, dialect);
-        return sql`CASE ${join(whenParts, " ")} ELSE ${def} END`;
+        return sql`CASE ${join(whenParts, " ")} ELSE ${results[branches.length]} END`;
       }
       return sql`CASE ${join(whenParts, " ")} END`;
     });
@@ -169,14 +172,17 @@ export class CaseValueBuilder {
     const elseValue = this.elseValue;
     return new ScalarExpression((resolveColumn, dialect) => {
       const subj = renderExpressionArg(subject, resolveColumn, dialect);
-      const whenParts = branches.map((b) => {
+      const results = renderCaseResults(
+        [...branches.map((b) => b.result), ...(elseValue ? [elseValue.value] : [])],
+        resolveColumn,
+        dialect,
+      );
+      const whenParts = branches.map((b, i) => {
         const val = renderExpressionArg(b.value, resolveColumn, dialect);
-        const res = renderExpressionArg(b.result, resolveColumn, dialect);
-        return sql`WHEN ${val} THEN ${res}`;
+        return sql`WHEN ${val} THEN ${results[i]}`;
       });
       if (elseValue) {
-        const def = renderExpressionArg(elseValue.value, resolveColumn, dialect);
-        return sql`CASE ${subj} ${join(whenParts, " ")} ELSE ${def} END`;
+        return sql`CASE ${subj} ${join(whenParts, " ")} ELSE ${results[branches.length]} END`;
       }
       return sql`CASE ${subj} ${join(whenParts, " ")} END`;
     });

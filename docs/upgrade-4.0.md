@@ -353,6 +353,21 @@ Conditions on a path of a JSON column, such as `u.profile.personal.age.gte(18)`,
 
 A workaround such as `.eq("true")` on MySQL or a `sql` fragment with a cast keeps working, and you can remove it. On PostgreSQL an index on the text of the path no longer serves a range of numbers; index the number instead ([How values are compared](./query-builder-json.md#how-values-are-compared)).
 
+### Values and operands in query builder expressions
+
+These expressions of `qAlias()` and `Expressions` gave another result in 3.x:
+
+| Expression | In 3.x |
+|---|---|
+| A `CASE` of numbers or booleans on PostgreSQL: `iff()`, `mapValues()`, `cases()`, `caseBuilder()`, `buckets()` | Returned text, `"1"` instead of `1`. `.gt()` and `orderBy()` compared it as text, so `10` came before `9`. |
+| `.floatValue()` | Rounded to a whole number on MySQL and MariaDB, and kept about six digits on PostgreSQL. |
+| A JSON path or an aggregate as an operand, such as `u.email.eq(u.profile.email)` | Was sent as an object: no row matched on PostgreSQL, and other databases failed. |
+| `.concat("x")`, `.add(0.5)` on an integer column and `.round(1)` on a `double` column, on PostgreSQL | Failed. |
+| `.length()` on SQLite | Failed. |
+| `.concat(1)` on SQLite | Appended `1.0`. |
+
+Code that reads the result of a `CASE` as a string on PostgreSQL, as in `row.flag === "1"`, must compare with the number now.
+
 ### `em.pipe()` skips soft-deleted rows
 
 The raw pipeline read every row, soft-deleted ones included, and rejected `withDeleted`. It now hides rows whose `@DeletedAt` column is set, as `find()` does, in every batch and in `count()`. A pipeline that has to read every row, such as a full export or a purge job, passes the new option:

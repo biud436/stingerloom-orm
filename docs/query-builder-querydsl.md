@@ -155,9 +155,22 @@ qb.where(o.status.in([o.previousStatus, "draft"]));
 ```
 
 Plain JavaScript values keep their parameter binding — `o.price.gt(50)`
-still emits `> $1`. Only expression operands (columns, scalars, aggregates)
-are inlined, and those resolve through the alias registry, so naming-strategy
-translation still applies and there is no injection surface.
+still emits `> $1`. Only expression operands (columns, scalars, aggregates,
+JSON paths, subqueries) are inlined, and those resolve through the alias
+registry, so naming-strategy translation still applies and there is no
+injection surface.
+
+A JSON path stands for the text it holds:
+
+```typescript
+qb.where(u.email.eq(u.profile.contact.email));
+// WHERE "u"."email" = "u"."profile" -> 'contact' ->> 'email'
+```
+
+PostgreSQL does not compare an `integer` with a text, so convert the column
+there: `u.profile.managerId.eq(u.id.stringValue())`. With `.gt()` / `.gte()` /
+`.lt()` / `.lte()` / `.between()` on the path, its text is read as a number and
+the column has to be one: `u.profile.age.gt(u.minAge)`.
 
 ## Ordering — `.asc()` / `.desc()` / `.nullsFirst()` / `.nullsLast()`
 
@@ -534,8 +547,11 @@ without anything special.
 | string   | `CHAR`     | `TEXT`     | `TEXT`    |
 | int      | `SIGNED`   | `INTEGER`  | `INTEGER` |
 | long     | `SIGNED`   | `BIGINT`   | `INTEGER` |
-| float    | `DECIMAL`  | `REAL`     | `REAL`    |
+| float    | `DOUBLE`   | `DOUBLE PRECISION` | `REAL` |
 | boolean  | `UNSIGNED` | `BOOLEAN`  | `INTEGER` |
+
+On MySQL `.floatValue()` is written as `(col + 0E0)`, because servers before
+8.0.17 have no cast to `DOUBLE`.
 
 ## Date / time components — `.year()` / `.month()` / `.day()` / `.hour()` / …
 
@@ -690,10 +706,14 @@ const weight = exp.cases(u.status)
   .end();
 
 qb.select([weight.as("w")]);
-// SELECT CASE "u"."status" WHEN $1 THEN $2
-//                           WHEN $3 THEN $4
-//                           ELSE $5 END AS "w"
+// SELECT CASE "u"."status" WHEN $1 THEN $2::integer
+//                           WHEN $3 THEN $4::integer
+//                           ELSE $5::integer END AS "w"
 ```
+
+When all results are numbers, booleans or dates, PostgreSQL gets their type with
+them, as above. Without it, PostgreSQL takes the results of a `CASE` for text,
+and text sorts `10` before `9`. MySQL and SQLite need no type.
 
 `end()` returns a `ScalarExpression`, so the result feeds every
 downstream builder you've already seen — cast it (`.stringValue()`),
@@ -743,9 +763,9 @@ string-coerced, so this fits enum / status / role columns best. Omit
 qb.select([
   exp.mapValues(u.status, { active: 1, pending: 0 }, -1).as("w"),
 ]);
-// SELECT CASE "u"."status" WHEN $1 THEN $2
-//                           WHEN $3 THEN $4
-//                           ELSE $5 END AS "w"
+// SELECT CASE "u"."status" WHEN $1 THEN $2::integer
+//                           WHEN $3 THEN $4::integer
+//                           ELSE $5::integer END AS "w"
 ```
 
 #### `Expressions.buckets(subject, thresholds, default?, { op })`
@@ -807,17 +827,23 @@ Behavior notes worth knowing:
 
 - **`substring`** matches JS semantics (0-based, end exclusive). The
   helper converts to SQL's 1-based `SUBSTR(col, start + 1, end - start)`.
-- **`length`** uses `CHAR_LENGTH` (character count) rather than byte
-  length — multibyte safe on every dialect.
+- **`length`** uses `CHAR_LENGTH` (`LENGTH` on SQLite), which counts
+  characters rather than bytes — multibyte safe on every dialect.
+- **`concat`** skips a `NULL` argument on PostgreSQL and SQLite. On MySQL the
+  result is `NULL`; wrap such an argument in `coalesce(x, "")`.
+- **`div`** of two integers drops the fraction on PostgreSQL: `7 / 2` is `3`.
+  Write `p.stock.floatValue().div(2)` to get `3.5` on every dialect.
+- **`round(digits)`** converts its argument to `NUMERIC` on PostgreSQL, which
+  rounds no other type to decimal places. The driver returns a `NUMERIC` as a
+  string.
 - **`indexOf`** returns `-1` when the needle is missing and a 0-based
   position otherwise — dialect-specific (`STRPOS` / `LOCATE` / `INSTR`)
   shifted down by 1 so it matches `String.prototype.indexOf`.
-- **`mod`** uses the SQL `%` operator; results match JS for positive
-  operands. For negative values the sign semantics vary per engine
-  (PostgreSQL keeps the dividend's sign, MySQL/SQLite match JS).
+- **`mod`** uses the SQL `%` operator. The result has the sign of the
+  dividend, as in JS.
 
 All operands accept either primitives (bound as parameters) or other
-column/scalar expressions — so `p.price.add(p.discount)` or
+expressions — so `p.price.add(p.discount)` or
 `p.name.concat(" (", p.sku, ")")` compose naturally.
 
 ## Date arithmetic — `.addDays()` / `.addMonths()` / …, `dateDiff`, `random`

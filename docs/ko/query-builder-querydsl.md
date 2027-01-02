@@ -150,7 +150,16 @@ qb.where(o.status.in([o.previousStatus, "draft"]));
 // WHERE "o"."status" IN ("o"."previous_status", $1)   -- $1 = "draft"
 ```
 
-평범한 JavaScript 값은 그대로 파라미터로 바인딩합니다. `o.price.gt(50)`은 여전히 `> $1`을 생성합니다. SQL에 직접 쓰는 값은 컬럼, 스칼라, 집계 같은 표현식 피연산자뿐입니다. 표현식 피연산자는 별칭 레지스트리에서 해석됩니다. 그래서 네이밍 전략 변환이 그대로 적용되고 인젝션 위험도 없습니다.
+평범한 JavaScript 값은 그대로 파라미터로 바인딩합니다. `o.price.gt(50)`은 여전히 `> $1`을 생성합니다. SQL에 직접 쓰는 값은 컬럼, 스칼라, 집계, JSON 경로, 서브쿼리 같은 표현식 피연산자뿐입니다. 표현식 피연산자는 별칭 레지스트리에서 해석됩니다. 그래서 네이밍 전략 변환이 그대로 적용되고 인젝션 위험도 없습니다.
+
+JSON 경로는 그 경로에 있는 텍스트를 뜻합니다.
+
+```typescript
+qb.where(u.email.eq(u.profile.contact.email));
+// WHERE "u"."email" = "u"."profile" -> 'contact' ->> 'email'
+```
+
+PostgreSQL은 `integer`와 텍스트를 비교하지 않습니다. 그래서 정수 컬럼은 `u.profile.managerId.eq(u.id.stringValue())`처럼 텍스트로 변환해야 합니다. 다만 JSON 경로에 `.gt()` / `.gte()` / `.lt()` / `.lte()` / `.between()`을 쓰면 경로의 텍스트를 숫자로 읽습니다. 이때는 `u.profile.age.gt(u.minAge)`처럼 숫자 컬럼을 넘겨야 합니다.
 
 ## 정렬: `.asc()` / `.desc()` / `.nullsFirst()` / `.nullsLast()`
 
@@ -318,10 +327,12 @@ const weight = exp.cases(u.status)
   .end();
 
 qb.select([weight.as("w")]);
-// SELECT CASE "u"."status" WHEN ? THEN ?
-//                           WHEN ? THEN ?
-//                           ELSE ? END AS "w"
+// SELECT CASE "u"."status" WHEN ? THEN ?::integer
+//                           WHEN ? THEN ?::integer
+//                           ELSE ?::integer END AS "w"
 ```
+
+모든 결과가 숫자이거나 불리언이거나 날짜이면 PostgreSQL에서는 위처럼 각 결과에 타입을 함께 씁니다. 타입이 없으면 PostgreSQL은 `CASE`의 결과를 텍스트로 봅니다. 텍스트로 정렬하면 `10`이 `9`보다 앞에 옵니다. MySQL과 SQLite에서는 타입이 필요 없습니다.
 
 `.end()`는 `ScalarExpression`을 반환합니다. 그래서 캐스팅, 별칭, 비교, coalesce 같은 연산을 모두 그대로 이어 붙일 수 있습니다.
 
@@ -387,9 +398,9 @@ qb.select([
 qb.select([
   exp.mapValues(u.status, { active: 1, pending: 0 }, -1).as("w"),
 ]);
-// SELECT CASE "u"."status" WHEN ? THEN ?
-//                           WHEN ? THEN ?
-//                           ELSE ? END AS "w"
+// SELECT CASE "u"."status" WHEN ? THEN ?::integer
+//                           WHEN ? THEN ?::integer
+//                           ELSE ?::integer END AS "w"
 ```
 
 #### `Expressions.buckets(subject, thresholds, default?, { op })`
@@ -566,8 +577,10 @@ CAST 헬퍼는 `ColumnExpression`과 `ScalarExpression`에 모두 있습니다. 
 | int      | `SIGNED`   | `INTEGER`  | `INTEGER` | `.intValue()`             |
 | long     | `SIGNED`   | `BIGINT`   | `INTEGER` | `.longValue()`            |
 | bigint   | `SIGNED`   | `BIGINT`   | `INTEGER` | `.bigintValue()` (별칭)   |
-| float    | `DECIMAL`  | `REAL`     | `REAL`    | `.floatValue()`           |
+| float    | `DOUBLE`   | `DOUBLE PRECISION` | `REAL` | `.floatValue()`      |
 | boolean  | `UNSIGNED` | `BOOLEAN`  | `INTEGER` | `.booleanValue()`         |
+
+MySQL에서는 `.floatValue()`를 `(col + 0E0)`으로 씁니다. 8.0.17보다 낮은 버전에는 `DOUBLE`로 변환하는 CAST가 없기 때문입니다.
 
 `.bigintValue()`는 `.longValue()`와 완전히 같은 SQL을 생성합니다. 이름만 다릅니다. JS의 `bigint`를 기대한다는 의도를 코드를 읽는 사람에게 드러내고 싶을 때 씁니다. 드라이버가 결과를 문자열로 반환할 때가 있습니다. 그래서 JS 쪽에서 `BigInt(row.col)`로 감싸면 안전합니다.
 
@@ -692,11 +705,14 @@ qb.select([
 알아 두면 좋은 동작이 몇 가지 있습니다.
 
 - **`substring`**: JS처럼 0부터 셉니다. 끝 인덱스는 결과에 포함하지 않습니다. 내부에서 `SUBSTR(col, start + 1, end - start)`로 변환합니다.
-- **`length`**: `CHAR_LENGTH`를 쓰므로 멀티바이트 문자에도 안전합니다. 바이트 수가 아니라 문자 수를 셉니다.
+- **`length`**: 바이트 수가 아니라 문자 수를 셉니다. 그래서 멀티바이트 문자에도 안전합니다. SQLite에서는 `LENGTH`를 쓰고 나머지 드라이버에서는 `CHAR_LENGTH`를 씁니다.
+- **`concat`**: PostgreSQL과 SQLite는 `NULL`인 인자를 건너뜁니다. 반면 MySQL에서는 결과가 `NULL`이 됩니다. `NULL`이 될 수 있는 인자는 `coalesce(x, "")`로 감싸세요.
+- **`div`**: PostgreSQL에서 정수를 정수로 나누면 소수부를 버립니다. 그래서 `7 / 2`는 `3`입니다. 모든 드라이버에서 `3.5`를 얻으려면 `p.stock.floatValue().div(2)`로 쓰세요.
+- **`round(digits)`**: PostgreSQL은 `NUMERIC`만 소수점 아래 자릿수를 지정해 반올림합니다. 그래서 ORM은 인자를 `NUMERIC`으로 변환합니다. PostgreSQL 드라이버는 `NUMERIC` 결과를 문자열로 반환합니다.
 - **`indexOf`**: 찾으면 0부터 센 위치를 반환하고 못 찾으면 `-1`을 반환합니다. 드라이버별 함수인 `STRPOS`, `LOCATE`, `INSTR`는 1부터 셉니다. 그래서 그 결과에서 1을 빼 JS와 맞춥니다.
-- **`mod`**: SQL의 `%` 연산자를 씁니다. 피연산자가 양수이면 결과가 JS와 같습니다. 하지만 음수이면 엔진마다 부호 규칙이 다릅니다. PostgreSQL은 피제수의 부호를 따르고 MySQL과 SQLite는 JS와 같습니다.
+- **`mod`**: SQL의 `%` 연산자를 씁니다. 결과의 부호는 JS처럼 피제수의 부호를 따릅니다.
 
-인자에는 평범한 값과 다른 컬럼이나 스칼라 표현식을 모두 넘길 수 있습니다. 평범한 값은 파라미터로 바인딩됩니다. `p.price.add(p.discount)`처럼 컬럼끼리 계산해도 되고 `p.name.concat(" (", p.sku, ")")`처럼 값과 컬럼을 섞어도 됩니다.
+인자에는 평범한 값과 다른 표현식을 모두 넘길 수 있습니다. 평범한 값은 파라미터로 바인딩됩니다. `p.price.add(p.discount)`처럼 컬럼끼리 계산해도 되고 `p.name.concat(" (", p.sku, ")")`처럼 값과 컬럼을 섞어도 됩니다.
 
 ## 날짜 산술: `.addDays()` / `.addMonths()` / …, `dateDiff`, `random`
 

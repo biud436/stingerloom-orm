@@ -53,6 +53,12 @@ Releases: https://github.com/biud436/stingerloom-orm/releases
 - **`where()` inside `andWhereGroup()` / `orWhereGroup()` builds the condition it builds outside.** `where("name", "ILIKE", "a%")` in a group was a syntax error on MySQL and SQLite, `"="` and `"!="` with `null` matched no row, and `"IN"` with a single value threw.
 - **`onVal()` of a join compares with `null` by IS NULL and IS NOT NULL.** `onVal("u.deletedAt", "=", null)` became `= NULL`, which no row matches.
 - **`RawQueryBuilder` opens the WHERE clause where it belongs.** After `where([])`, `andWhere()` and `orWhere()` wrote `AND` / `OR` without a WHERE: a syntax error, or, after a join, one more condition of its ON clause. After `union()`, `unionAll()`, `intersect()` and `except()`, `whereIn()`, `whereNull()` and the like did the same when the query before had a WHERE.
+- **Expressions of the query builder keep the type of a value.**
+  - PostgreSQL returned the numbers and booleans of a `CASE` (`iff()`, `mapValues()`, `cases()`, `caseBuilder()`, `buckets()`) as text, and `.gt()` and `orderBy()` compared them as text, so `10` came before `9`. Arithmetic on them failed.
+  - On PostgreSQL `.concat()` failed with any plain value, `.add(0.5)` and the like on an integer column, and `.round(digits)` on a `float` or `double` column.
+  - `.floatValue()` rounded to a whole number on MySQL and MariaDB. On PostgreSQL it is `DOUBLE PRECISION` now, not `REAL`.
+  - `.length()` failed on SQLite, and `.concat(1)` appended `1.0` there.
+- **A JSON path, an aggregate or a subquery can be an operand of any expression.** `u.email.eq(u.profile.email)` or `o.total.add(o.id.count())` sent the expression as an object: PostgreSQL matched no row, and the other databases failed.
 - **Conditions on a JSON path compare by value.** They returned the wrong rows without an error:
   - PostgreSQL compared a number as text in `gt()`, `gte()`, `lt()`, `lte()` and `between()`, so `u.profile.age.gte(18)` matched 9 and left out 100.
   - MySQL and MariaDB compared a boolean as 1 or 0: `eq(true)` matched no row, and `eq(false)` matched both values. `isNull()` did not match a JSON `null`, which `.as()` and `coalesce()` read as the text `"null"`.

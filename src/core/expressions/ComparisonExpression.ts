@@ -1,7 +1,8 @@
 import type { ColumnResolver } from "./ConditionLike";
 import type { DialectExpression } from "../../dialects/DialectExpression";
 import { ScalarExpression } from "./ScalarExpression";
-import { renderNullishArg, type NullishArg } from "./NullishExpression";
+import type { NullishArg } from "./NullishExpression";
+import { renderExpressionArg } from "./expressionArg";
 import { InvalidQueryError } from "../../errors/InvalidQueryError";
 
 /**
@@ -13,7 +14,7 @@ export type ComparisonArg = NullishArg;
 
 /**
  * @internal Shared body for {@link greatest} and {@link least}: both take
- * two or more arguments, render each through the nullish-arg resolver, and
+ * two or more arguments, render each, and
  * hand the fragments to the dialect. Only the dialect method differs.
  */
 function buildRowWiseComparison(
@@ -37,9 +38,7 @@ function buildRowWiseComparison(
             "EntityManager.createQueryBuilder() / createInsertBuilder().",
         );
       }
-      const parts = captured.map((a) =>
-        renderNullishArg(a, resolveColumn, dialect),
-      );
+      const parts = captured.map((a) => renderExpressionArg(a, resolveColumn, dialect));
       return dialect[fnName](parts);
     },
   );

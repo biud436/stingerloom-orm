@@ -18,7 +18,7 @@ import {
   qExcluded,
   splitColumnRef,
 } from "./query-builder/alias/qExcluded";
-import { renderNullishArg } from "./expressions/NullishExpression";
+import { renderExpressionArg } from "./expressions/expressionArg";
 import { isScalarExpression } from "./expressions/ScalarExpression";
 import { isAggregateExpression } from "./expressions/AggregateExpression";
 import { isJsonPathExpression } from "./expressions/JsonPathExpression";
@@ -528,7 +528,7 @@ export class InsertQueryBuilder<T> {
     return columns.map((property) => ({
       kind: "expression" as const,
       property,
-      value: renderNullishArg(
+      value: renderExpressionArg(
         excluded[property],
         this.columnResolver,
         this.dialectExpression,
@@ -552,7 +552,7 @@ export class InsertQueryBuilder<T> {
         entries.push({
           kind: "expression",
           property,
-          value: renderNullishArg(
+          value: renderExpressionArg(
             value,
             this.columnResolver,
             this.dialectExpression,

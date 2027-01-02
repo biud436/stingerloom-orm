@@ -3,6 +3,7 @@ import sql, { Sql, raw } from "../../../utils/sqlTag";
 import { Conditions } from "../../Conditions";
 import type { ConditionLike } from "../../expressions/ConditionLike";
 import { columnOperand } from "../../expressions/columnOperand";
+import { renderExpression } from "../../expressions/expressionArg";
 import { LogicalCondition } from "../../expressions/LogicalCondition";
 import type { DialectExpression } from "../../../dialects/DialectExpression";
 
@@ -46,51 +47,15 @@ export class ColumnCondition implements ConditionLike {
   }
 
   /**
-   * @internal Unwrap a value that may be a {@link ScalarExpression} (e.g.
-   * `Expressions.currentTimestamp()`) or a subquery-like `SelectQueryBuilder`
-   * into a rendered `Sql` fragment. Plain values pass through unchanged
-   * so `sql-template-tag` binds them as parameters.
+   * @internal The SQL of an expression or a subquery on the other side. A plain
+   * value passes through unchanged, so `sql-template-tag` binds it.
    */
   private resolveValue(
     value: unknown,
     resolveColumn: (ref: string) => string,
     dialect: DialectExpression | undefined,
   ): unknown {
-    if (
-      value !== null &&
-      typeof value === "object" &&
-      (value as { __isScalarExpression?: unknown }).__isScalarExpression === true
-    ) {
-      return (value as {
-        renderer: (
-          r: (ref: string) => string,
-          d?: DialectExpression,
-        ) => Sql;
-      }).renderer(resolveColumn, dialect);
-    }
-    if (
-      value !== null &&
-      typeof value === "object" &&
-      (value as { __isColumnExpression?: unknown }).__isColumnExpression === true
-    ) {
-      // Another DSL column (e.g. `o.price.gt(o.cost)`) — splice its
-      // qualified identifier so it is compared as a column reference,
-      // not bound as a parameter object.
-      return raw(resolveColumn((value as { toString(): string }).toString()));
-    }
-    if (
-      value !== null &&
-      typeof value === "object" &&
-      typeof (value as { toSql?: unknown }).toSql === "function" &&
-      typeof (value as { getSql?: unknown }).getSql === "function"
-    ) {
-      // SelectQueryBuilder-like — embed as a parenthesized subquery so
-      // `col = (SELECT ...)` / `col IN (SELECT ...)` etc. work through
-      // the same code path as scalar / primitive comparisons.
-      const inner = (value as { toSql(): Sql }).toSql();
-      return sql`(${inner})`;
-    }
-    return value;
+    return renderExpression(value, resolveColumn, dialect) ?? value;
   }
 
   /** @internal Resolve the column reference and produce final SQL. */

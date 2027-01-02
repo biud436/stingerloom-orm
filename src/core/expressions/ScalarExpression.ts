@@ -9,7 +9,7 @@ import type {
 } from "../../dialects/DialectExpression";
 import { AliasedExpression } from "./AliasedExpression";
 import { OrderExpression } from "./OrderExpression";
-import { renderExpressionArg } from "./expressionArg";
+import { renderExpressionArg, renderTextArg } from "./expressionArg";
 import { OrmError } from "../../errors/OrmError";
 import { OrmErrorCode } from "../../errors/OrmErrorCode";
 import { logicalConditionNotRegistered } from "./expressionErrors";
@@ -110,7 +110,7 @@ export class ScalarExpression {
   longValue(): ScalarExpression {
     return this.buildCast("long");
   }
-  /** Wrap in `CAST(... AS REAL/DECIMAL)`. */
+  /** Convert to a double-precision number. */
   floatValue(): ScalarExpression {
     return this.buildCast("float");
   }
@@ -130,8 +130,10 @@ export class ScalarExpression {
         throw dialectRequired("A CAST expression");
       }
       const value = innerRenderer(resolveColumn, dialect);
-      const typeName = dialect.castTypeName(kind);
-      return sql`CAST(${value} AS ${raw(typeName)})`;
+      return (
+        dialect.cast?.(value, kind) ??
+        sql`CAST(${value} AS ${raw(dialect.castTypeName(kind))})`
+      );
     });
   }
 
@@ -202,9 +204,13 @@ export class ScalarExpression {
   trim(): ScalarExpression {
     return buildStringFn("TRIM", this.renderer);
   }
-  /** `CHAR_LENGTH(x)` — character count (multibyte-safe). */
+  /** Character count (multibyte-safe): `CHAR_LENGTH(x)`, or `LENGTH(x)` on SQLite. */
   length(): ScalarExpression {
-    return buildStringFn("CHAR_LENGTH", this.renderer);
+    const inner = this.renderer;
+    return new ScalarExpression((resolveColumn, dialect) => {
+      const v = inner(resolveColumn, dialect);
+      return dialect?.charLength?.(v) ?? sql`CHAR_LENGTH(${v})`;
+    });
   }
   /** `SUBSTR(x, start+1[, end-start])` — JS `substring` semantics. */
   substring(start: number, end?: number): ScalarExpression {
@@ -372,7 +378,7 @@ function buildConcatFromRenderer(
 ): ScalarExpression {
   return new ScalarExpression((resolveColumn, dialect) => {
     const head = inner(resolveColumn, dialect);
-    const tail = args.map((a) => renderExpressionArg(a, resolveColumn, dialect));
+    const tail = args.map((a) => renderTextArg(a, resolveColumn, dialect, "text"));
     return sql`CONCAT(${join([head, ...tail], ", ")})`;
   });
 }
@@ -387,7 +393,7 @@ function buildIndexOfFromRenderer(
       throw dialectRequired("indexOf()");
     }
     const haystack = inner(resolveColumn, dialect);
-    const n = renderExpressionArg(needle, resolveColumn, dialect);
+    const n = renderTextArg(needle, resolveColumn, dialect);
     return sql`(${dialect.stringIndexOf(haystack, n)} - 1)`;
   });
 }
@@ -399,8 +405,8 @@ function buildReplaceFromRenderer(
 ): ScalarExpression {
   return new ScalarExpression((resolveColumn, dialect) => {
     const v = inner(resolveColumn, dialect);
-    const a = renderExpressionArg(from, resolveColumn, dialect);
-    const b = renderExpressionArg(to, resolveColumn, dialect);
+    const a = renderTextArg(from, resolveColumn, dialect);
+    const b = renderTextArg(to, resolveColumn, dialect);
     return sql`REPLACE(${v}, ${a}, ${b})`;
   });
 }
@@ -430,7 +436,7 @@ function buildRoundFromRenderer(
   return new ScalarExpression((resolveColumn, dialect) => {
     const v = inner(resolveColumn, dialect);
     if (digits === undefined) return sql`ROUND(${v})`;
-    return sql`ROUND(${v}, ${digits})`;
+    return dialect?.round?.(v, digits) ?? sql`ROUND(${v}, ${digits})`;
   });
 }
 

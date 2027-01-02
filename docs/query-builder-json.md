@@ -196,6 +196,10 @@ a number, as in `{ "age": "unknown" }`, the databases differ: PostgreSQL leaves
 the row out (the pattern in the SQL above picks the numbers), MySQL reads the
 text as 0, and SQLite sorts every text after the numbers.
 
+A column or another expression can stand on either side too, as in
+`u.email.eq(u.profile.contact.email)` ([Comparing against another column or
+expression](./query-builder-querydsl.md#comparing-against-another-column-or-expression)).
+
 ### Pattern match — `.like` / `.notLike`
 
 ```typescript

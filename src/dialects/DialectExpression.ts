@@ -184,10 +184,34 @@ export interface DialectExpression {
    * | `string`  | `CHAR`     | `TEXT`     | `TEXT`  |
    * | `int`     | `SIGNED`   | `INTEGER`  | `INTEGER` |
    * | `long`    | `SIGNED`   | `BIGINT`   | `INTEGER` |
-   * | `float`   | `DECIMAL`  | `REAL`     | `REAL`  |
+   * | `float`   | `DOUBLE`   | `DOUBLE PRECISION` | `REAL` |
    * | `boolean` | `UNSIGNED` | `BOOLEAN`  | `INTEGER` |
    */
   castTypeName(kind: CastKind): string;
+
+  /**
+   * Convert `value` to `kind`. Implement it for a kind that `CAST(value AS
+   * <castTypeName>)` does not cover on every server: MySQL before 8.0.17 has no
+   * cast to `DOUBLE`. `undefined` leaves the kind to the cast.
+   */
+  cast?(value: Sql, kind: CastKind): Sql | undefined;
+
+  /**
+   * Bind a plain value inside an expression. Implement it when the database
+   * takes the type of a parameter from what stands next to it: PostgreSQL reads
+   * `int_column + $1` as a sum of integers, and `CASE … THEN $1 END` as text.
+   * Without it, the value is bound as it is.
+   */
+  bindValue?(value: unknown, typing: ValueTyping): Sql;
+
+  /**
+   * Round `value` to `digits` decimal places. Without it: `ROUND(value,
+   * digits)`, which PostgreSQL has for `numeric` only.
+   */
+  round?(value: Sql, digits: number): Sql;
+
+  /** The number of characters. Without it: `CHAR_LENGTH(value)`. */
+  charLength?(value: Sql): Sql;
 
   /**
    * Render a case-sensitive substring-search position for `needle`
@@ -411,6 +435,15 @@ export type CastKind =
   | "float"
   | "boolean"
   | "bigint";
+
+/**
+ * @internal What gives a plain value its type in {@link DialectExpression.bindValue}.
+ *
+ * - `inferred`: another operand, as in `column + value`.
+ * - `own`: the value itself, as in a `CASE` whose results are all values.
+ * - `text`: the function it is passed to, which joins texts.
+ */
+export type ValueTyping = "inferred" | "own" | "text";
 
 /**
  * Supported units for `dateAdd` / `dateDiff` helpers. Day, month,

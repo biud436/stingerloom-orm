@@ -11,6 +11,7 @@ import type {
   DialectExpression,
   FullTextSearchOptions,
   RegexMatchFlags,
+  ValueTyping,
 } from "../DialectExpression";
 import { inlineFlagPrefix } from "../../core/expressions/RegexPattern";
 import { OrmError } from "../../errors/OrmError";
@@ -241,10 +242,21 @@ export class PostgresExpression implements DialectExpression {
       case "bigint":
         return "BIGINT";
       case "float":
-        return "REAL";
+        return "DOUBLE PRECISION";
       case "boolean":
         return "BOOLEAN";
     }
+  }
+
+  bindValue(value: unknown, typing: ValueTyping): Sql {
+    const param = sql`${value as RawValue}`;
+    if (value === null || value === undefined) return param;
+    const type = typing === "text" ? "text" : parameterType(value, typing === "own");
+    return type ? sql`${param}::${raw(type)}` : param;
+  }
+
+  round(value: Sql, digits: number): Sql {
+    return sql`ROUND(CAST(${value} AS NUMERIC), ${digits})`;
   }
 
   stringIndexOf(haystack: Sql, needle: Sql): Sql {
@@ -327,6 +339,29 @@ export class PostgresExpression implements DialectExpression {
   least(args: readonly Sql[]): Sql {
     return sql`LEAST(${join([...args], ", ")})`;
   }
+}
+
+const INT4_MAX = 2147483647;
+
+/**
+ * The type a parameter needs, or `undefined` when PostgreSQL may infer it. An
+ * operand beside an integer is inferred as `integer`, which a fraction or a
+ * larger number does not fit. Nothing is inferred for a value that stands
+ * `alone`.
+ */
+function parameterType(value: unknown, alone: boolean): string | undefined {
+  if (typeof value === "number" || typeof value === "bigint") {
+    if (typeof value === "number" && !Number.isInteger(value)) {
+      if (Number.isFinite(value)) return "numeric";
+      return alone ? "double precision" : undefined;
+    }
+    const size = value < 0 ? -value : value;
+    if (size <= INT4_MAX) return alone ? "integer" : undefined;
+    return size <= Number.MAX_SAFE_INTEGER ? "bigint" : "numeric";
+  }
+  if (!alone) return undefined;
+  if (typeof value === "boolean") return "boolean";
+  return value instanceof Date ? "timestamptz" : undefined;
 }
 
 function pgIntervalLiteral(unit: DateAddUnit): string {
