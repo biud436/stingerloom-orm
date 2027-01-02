@@ -53,13 +53,16 @@ export class JoinOnBuilder {
   }
 
   /**
-   * Add an ON condition comparing a column to a literal value.
+   * Add an ON condition comparing a column to a literal value. With `null`,
+   * `=` is IS NULL and `!=` / `<>` is IS NOT NULL, as in `where()`.
    *
    * @example join.onVal("p.status", "=", "published")
    */
   onVal(ref: string, operator: string, value: any): this {
     const col = this.columnResolver(ref);
     const op = operator.trim().toUpperCase();
+    if (value === null && op === "=") return this.onNull(ref);
+    if (value === null && (op === "!=" || op === "<>")) return this.onNotNull(ref);
     this.conditions.push(sql`${raw(col)} ${raw(op)} ${columnOperand(this.columnResolver, ref, value)}`);
     // A fragment can match several values, as `= ANY(...)` does.
     if (op === "=" && !isSqlFragment(value)) this.addEqual(col, null);
@@ -147,11 +150,7 @@ export class JoinOnBuilder {
    */
   onIn(ref: string, values: unknown[]): this {
     const col = this.columnResolver(ref);
-    if (values.length === 0) {
-      this.conditions.push(sql`1 = 0`);
-      return this;
-    }
-    this.conditions.push(Conditions.in(col, values as any[]));
+    this.conditions.push(Conditions.in(col, columnOperand(this.columnResolver, ref, values as any[])));
     return this;
   }
 
