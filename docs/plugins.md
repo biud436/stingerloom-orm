@@ -115,8 +115,8 @@ const timestampLogger: StingerloomPlugin<{ getLog(): string[] }> = {
   },
 };
 
-em.extend(timestampLogger);
-em.getLog(); // typed as string[]
+const extended = em.extend(timestampLogger);
+extended.getLog(); // typed as string[]
 ```
 
 ### Step-by-step trace of what happens
@@ -127,9 +127,9 @@ em.getLog(); // typed as string[]
 4. Inside `install()`, the plugin creates an empty `log` array in closure scope. This array is private to the plugin -- no one else can access it directly.
 5. The plugin subscribes to two events on `ctx.events`: `"afterInsert"` and `"afterDelete"`. Every time the EntityManager finishes inserting or deleting an entity, these callbacks fire and push a string into the `log` array.
 6. `install()` returns `{ getLog: () => [...log] }`. The spread operator `[...log]` creates a copy, so callers cannot mutate the internal array.
-7. Stingerloom takes that return value and mixes it into `em`. Now `em.getLog()` is a callable method, and TypeScript knows it returns `string[]`.
+7. Stingerloom takes that return value and mixes it into `em`. `extend()` returns the same `em`, typed with the new methods, so TypeScript knows that `extended.getLog()` returns `string[]`.
 8. Later, when you call `em.save(User, { name: "Alice" })`, the EntityManager fires an `"afterInsert"` event. The plugin's callback runs and appends `"[2026-03-22T10:00:00.000Z] INSERT User"` to the log.
-9. You call `em.getLog()` and get back `["[2026-03-22T10:00:00.000Z] INSERT User"]`.
+9. You call `extended.getLog()` and get back `["[2026-03-22T10:00:00.000Z] INSERT User"]`.
 10. When the application shuts down and `em.propagateShutdown()` is called, Stingerloom calls `timestampLogger.shutdown()`.
 
 ---

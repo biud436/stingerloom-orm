@@ -113,8 +113,8 @@ const timestampLogger: StingerloomPlugin<{ getLog(): string[] }> = {
   },
 };
 
-em.extend(timestampLogger);
-em.getLog(); // typed as string[]
+const extended = em.extend(timestampLogger);
+extended.getLog(); // string[] 타입
 ```
 
 ### 동작 과정 추적
@@ -125,9 +125,9 @@ em.getLog(); // typed as string[]
 4. 플러그인은 `install()` 안에서 클로저 스코프에 빈 `log` 배열을 만듭니다. 이 배열은 플러그인 전용입니다. 그래서 외부에서는 직접 접근하지 못합니다.
 5. 플러그인은 `ctx.events`에서 `"afterInsert"`와 `"afterDelete"` 이벤트를 구독합니다. EntityManager가 엔티티를 삽입하거나 삭제할 때마다 이 콜백이 실행되고 `log` 배열에 문자열을 추가합니다.
 6. `install()`은 `{ getLog: () => [...log] }`를 반환합니다. spread 연산자 `[...log]`가 복사본을 만들기 때문에 호출하는 쪽에서는 내부 배열을 변경하지 못합니다.
-7. Stingerloom은 반환값을 `em`에 믹스인합니다. 이제 `em.getLog()`를 호출할 수 있습니다. 반환 타입도 `string[]`로 추론됩니다.
+7. Stingerloom은 반환값을 `em`에 믹스인합니다. `extend()`는 같은 `em`을 새 메서드가 포함된 타입으로 반환합니다. 그래서 `extended.getLog()`의 반환 타입이 `string[]`로 추론됩니다.
 8. 나중에 `em.save(User, { name: "Alice" })`를 호출하면 EntityManager에서 `"afterInsert"` 이벤트가 발생합니다. 그러면 플러그인 콜백이 실행되어 `"[2026-03-22T10:00:00.000Z] INSERT User"`를 로그에 추가합니다.
-9. `em.getLog()`는 `["[2026-03-22T10:00:00.000Z] INSERT User"]`를 반환합니다.
+9. `extended.getLog()`는 `["[2026-03-22T10:00:00.000Z] INSERT User"]`를 반환합니다.
 10. 앱이 종료되면서 `em.propagateShutdown()`이 호출되면 `timestampLogger.shutdown()`이 실행됩니다.
 
 ---

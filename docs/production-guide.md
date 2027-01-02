@@ -637,7 +637,7 @@ await em.register({
 ```typescript
 // tenant-provisioning.service.ts
 import { Injectable, OnModuleInit } from "@nestjs/common";
-import { EntityManager, PostgresTenantMigrationRunner } from "@stingerloom/orm";
+import { EntityManager, PostgresDriver, PostgresTenantMigrationRunner } from "@stingerloom/orm";
 
 @Injectable()
 export class TenantProvisioningService implements OnModuleInit {
@@ -646,7 +646,7 @@ export class TenantProvisioningService implements OnModuleInit {
   constructor(private readonly em: EntityManager) {}
 
   async onModuleInit() {
-    const driver = this.em.getDriver()!;
+    const driver = this.em.getDriver() as PostgresDriver;
     this.runner = new PostgresTenantMigrationRunner(driver, {
       sourceSchema: "public", // Replicate table structure from the public schema
     });

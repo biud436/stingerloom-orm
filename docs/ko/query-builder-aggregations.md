@@ -179,7 +179,7 @@ const posts = await em
 
 ### WHERE EXISTS / NOT EXISTS
 
-상관 서브쿼리에는 `Conditions.exists()` 또는 `Conditions.notExists()`를 씁니다.
+상관 서브쿼리에는 `Conditions.exists()` 또는 `Conditions.notExists()`를 씁니다. 서브쿼리는 괄호로 감싸서 넘깁니다.
 
 ```typescript
 // 발행된 게시글이 한 편이라도 있는 작성자 찾기

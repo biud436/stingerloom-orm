@@ -368,9 +368,10 @@ NestJS 통합의 전체 가이드는 [NestJS Module Setup](./nestjs.md)을 참�
 const driver = em.getDriver();
 
 if (driver) {
-  // 드라이버별 기능에 직접 접근
-  const tables = await driver.getTables();
-  console.log(tables);
+  // 테이블의 스키마 조회
+  const hasEmail = await driver.hasColumn("users", "email");
+  const indexes = await driver.getIndexes("users");
+  console.log(hasEmail, indexes);
 }
 ```
 

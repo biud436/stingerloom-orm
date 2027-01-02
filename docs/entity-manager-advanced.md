@@ -370,9 +370,10 @@ Access the underlying SQL driver for low-level operations:
 const driver = em.getDriver();
 
 if (driver) {
-  // Direct access to driver-specific features
-  const tables = await driver.getTables();
-  console.log(tables);
+  // Read the schema of a table
+  const hasEmail = await driver.hasColumn("users", "email");
+  const indexes = await driver.getIndexes("users");
+  console.log(hasEmail, indexes);
 }
 ```
 

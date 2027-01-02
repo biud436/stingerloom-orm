@@ -116,16 +116,16 @@ const query = em.createQueryBuilder()
     WHERE ${U.isActive} = ${true}
     GROUP BY ${U.id}, ${U.role}, ${U.name}
   `)
-  .select([`${r.role}`, `${r.name}`, `${r.postCount}`])
+  .select([r.role.sql, r.name.sql, `${r.postCount.sql} AS "postCount"`])
   .from(sql`ranked ${r}`)
   .where([sql`${r.rank} <= ${3}`])
-  .orderBy([{ column: `${r.role}`, direction: "ASC" }, { column: `${r.rank}`, direction: "ASC" }])
+  .orderBy([{ column: r.role.sql, direction: "ASC" }, { column: r.rank.sql, direction: "ASC" }])
   .build();
 
 const top3PerRole = await em.query<{ role: string; name: string; postCount: number }>(query);
 ```
 
-Renaming `User.role` in TypeScript propagates straight into both the CTE body and the outer query. The dialect quoting -- `"role"` vs `` `role` `` -- is selected automatically.
+Renaming `User.role` in TypeScript propagates straight into the CTE body. `em.aliasRef()` knows no entity, so rename the column in the outer query by hand. The dialect quoting -- `"role"` vs `` `role` `` -- is selected automatically.
 
 #### Rung 4 -- `em.query()` (fully raw)
 
@@ -455,12 +455,12 @@ The classic example is ranking. Suppose you want to rank employees by salary wit
 ```typescript
 const query = em.createQueryBuilder()
   .selectWithWindow([
-    '"name"',
-    '"department"',
-    '"salary"',
+    "name",
+    "department",
+    "salary",
     {
       expr: "ROW_NUMBER()",
-      over: { partitionBy: '"department"', orderBy: '"salary" DESC' },
+      over: { partitionBy: "department", orderBy: "salary DESC" },
       alias: "rank",
     },
   ])
@@ -476,7 +476,7 @@ const ranked = await em.query(query);
 // ]
 ```
 
-Each element in the `selectWithWindow()` array is either a plain column string or an object describing a window function:
+Each element in the `selectWithWindow()` array is either a plain column string or an object describing a window function. Write the column names without quotes: unlike `select()`, this method quotes them itself.
 
 - `expr` -- The function to apply (`ROW_NUMBER()`, `RANK()`, `SUM(salary)`, etc.)
 - `over.partitionBy` -- Which column to group by (like GROUP BY, but without collapsing rows)
@@ -500,11 +500,11 @@ A practical example -- computing cumulative revenue by month:
 ```typescript
 const query = em.createQueryBuilder()
   .selectWithWindow([
-    '"month"',
-    '"revenue"',
+    "month",
+    "revenue",
     {
       expr: "SUM(revenue)",
-      over: { orderBy: '"month" ASC' },
+      over: { orderBy: "month ASC" },
       alias: "cumulative_revenue",
     },
   ])

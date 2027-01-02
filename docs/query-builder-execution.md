@@ -226,7 +226,7 @@ All four combinations are available:
 ::: warning
 NOWAIT and SKIP LOCKED require MySQL 8.0+, MariaDB 10.6+ or PostgreSQL 9.5+. On MariaDB, which has no `FOR SHARE`, the shared variants are sent as `LOCK IN SHARE MODE NOWAIT` / `LOCK IN SHARE MODE SKIP LOCKED`; MariaDB is recognized from `type: "mariadb"` or from the server version.
 
-SQLite does not support row-level locking — its concurrency model is database-level (`BEGIN EXCLUSIVE`). The query builder appends `FOR UPDATE` to the SQL regardless of dialect, so calling these methods against SQLite produces a syntax error at execution time. Gate the call on the dialect (`em.getDriver().isSqlite()` / `isMySqlFamily()`) when you need portable code.
+SQLite does not support row-level locking — its concurrency model is database-level (`BEGIN EXCLUSIVE`). The query builder appends `FOR UPDATE` to the SQL regardless of dialect, so calling these methods against SQLite produces a syntax error at execution time. Gate the call on the dialect (`em.getDriver() instanceof SqliteDriver`) when you need portable code.
 :::
 
 ## Index Hints
@@ -250,7 +250,7 @@ Three MySQL index hint types are available:
 | `forceIndex(name)` | `FORCE INDEX (name)` | Force the planner to use this index |
 | `ignoreIndex(name)` | `IGNORE INDEX (name)` | Tell the planner to skip this index |
 
-On non-MySQL drivers these calls are accepted but **silently dropped** from the emitted SQL — there is no warning. Wrap them in a dialect check (`em.getDriver().isMySqlFamily()`) if you ship to multiple dialects from the same code path.
+On non-MySQL drivers these calls are accepted but **silently dropped** from the emitted SQL — there is no warning. Wrap them in a dialect check (`em.getDriver()?.isMySqlFamily()`) if you ship to multiple dialects from the same code path.
 
 For PostgreSQL, use the `hint()` method to add [pg_hint_plan](https://pg-hint-plan.readthedocs.io/) style hints:
 
@@ -301,7 +301,7 @@ qb
 ```
 
 - `appendSql(fragment)` splices a `Sql` fragment at the end of the assembled query. Useful for clauses the typed surface doesn't have (e.g. ordering by a `SELECT`-list alias, custom `WINDOW` definitions).
-- `asSubquery(alias)` returns the builder as a `Sql` that can be passed to `RawQueryBuilder.from()` or `Conditions.exists()` — parameter bindings are preserved.
+- `asSubquery(alias)` returns the builder as a `Sql` with an alias, for `RawQueryBuilder.from()` — parameter bindings are preserved. An `EXISTS` condition takes no alias: pass the builder to `whereExistsSubquery()` or `whereNotExistsSubquery()`.
 
 ## `getCount()` / `exists()` — Selection State is Ignored
 
