@@ -449,6 +449,38 @@ describe("RawQueryBuilder", () => {
     });
   });
 
+  describe("the WHERE clause", () => {
+    const users = () => RawQueryBuilderFactory.create().select("*").from("users");
+
+    it.each(["andWhere", "orWhere"] as const)("%s() opens it after an empty where()", (method) => {
+      const query = users().where([])[method](sql`a = ${1}`).andWhere(sql`b = ${2}`).whereNull("c").build();
+      expect(query.sql).toBe("SELECT * FROM users WHERE a = ? AND b = ? AND c IS NULL");
+      expect(query.values).toEqual([1, 2]);
+    });
+
+    it("a condition after a join and an empty where() is not part of the ON clause", () => {
+      const query = users().leftJoin("posts", "p", sql`p.user_id = users.id`).where([]).andWhere(sql`p.id = ${1}`).build();
+      expect(query.sql).toBe("SELECT * FROM users LEFT JOIN posts AS p ON p.user_id = users.id WHERE p.id = ?");
+    });
+
+    it("andWhere() without where() goes on with the clause before it", () => {
+      const query = users().leftJoin("posts", "p", sql`p.user_id = users.id`).andWhere(sql`p.id = ${1}`).build();
+      expect(query.sql).toBe("SELECT * FROM users LEFT JOIN posts AS p ON p.user_id = users.id AND p.id = ?");
+    });
+
+    it.each([
+      ["union", "UNION"],
+      ["unionAll", "UNION ALL"],
+      ["intersect", "INTERSECT"],
+      ["except", "EXCEPT"],
+    ] as const)("the query after %s() has its own", (method, keyword) => {
+      const query = users().whereNull("a")[method]().select("*").from("admins").whereIn("b", [1]).whereNotNull("c").build();
+      expect(query.sql).toBe(
+        `SELECT * FROM users WHERE a IS NULL ${keyword} SELECT * FROM admins WHERE b IN (?) AND c IS NOT NULL`,
+      );
+    });
+  });
+
   describe("UNION / INTERSECT / EXCEPT", () => {
     it("should generate UNION query", () => {
       const query = RawQueryBuilderFactory.create()

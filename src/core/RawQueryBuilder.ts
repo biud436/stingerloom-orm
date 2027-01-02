@@ -27,6 +27,8 @@ export class RawQueryBuilder implements BaseRawQueryBuilder {
   protected dbType: DatabaseType = "mysql"; // default
   protected isSubquery: boolean = false;
   protected hasWhereClause: boolean = false;
+  /** Whether `where([])` was called: the next condition opens the WHERE clause. */
+  private whereIsEmpty = false;
   protected cteClauses: Array<{ name: string; sql: Sql; recursive: boolean }> = [];
 
   protected escapeIdent(name: string): string {
@@ -145,6 +147,7 @@ export class RawQueryBuilder implements BaseRawQueryBuilder {
       // No conditions: skip the WHERE clause entirely (matches all rows).
       // Leave hasWhereClause false so a subsequent whereIn/whereNull/etc.
       // opens a fresh WHERE rather than emitting a dangling "AND".
+      this.whereIsEmpty = true;
       return this;
     }
     // Single condition (the common findOne/find shape): skip the join() pass
@@ -165,8 +168,7 @@ export class RawQueryBuilder implements BaseRawQueryBuilder {
    * @returns The current instance of the query builder.
    */
   andWhere(condition: Sql): RawQueryBuilder {
-    this.sqlQuerySegments.push(sql`AND ${condition}`);
-    return this;
+    return this.addCondition("AND", condition);
   }
 
   /**
@@ -176,7 +178,13 @@ export class RawQueryBuilder implements BaseRawQueryBuilder {
    * @returns The current instance of the query builder.
    */
   orWhere(condition: Sql): RawQueryBuilder {
-    this.sqlQuerySegments.push(sql`OR ${condition}`);
+    return this.addCondition("OR", condition);
+  }
+
+  private addCondition(operator: "AND" | "OR", condition: Sql): this {
+    const opens = this.whereIsEmpty && !this.hasWhereClause;
+    this.sqlQuerySegments.push(sql`${raw(opens ? "WHERE" : operator)} ${condition}`);
+    if (opens) this.hasWhereClause = true;
     return this;
   }
 
@@ -467,36 +475,40 @@ export class RawQueryBuilder implements BaseRawQueryBuilder {
     return sql`EXISTS (${query})`;
   }
 
+  /** Starts the next query of a set operation, which has a WHERE clause of its own. */
+  private combine(operator: string): this {
+    this.sqlQuerySegments.push(raw(operator));
+    this.hasWhereClause = false;
+    this.whereIsEmpty = false;
+    return this;
+  }
+
   /**
    * Adds a UNION clause to combine result sets (removes duplicates).
    */
   union(): RawQueryBuilder {
-    this.sqlQuerySegments.push(sql`UNION`);
-    return this;
+    return this.combine("UNION");
   }
 
   /**
    * Adds a UNION ALL clause to combine result sets (keeps duplicates).
    */
   unionAll(): RawQueryBuilder {
-    this.sqlQuerySegments.push(sql`UNION ALL`);
-    return this;
+    return this.combine("UNION ALL");
   }
 
   /**
    * Adds an INTERSECT clause to return only rows common to both result sets.
    */
   intersect(): RawQueryBuilder {
-    this.sqlQuerySegments.push(sql`INTERSECT`);
-    return this;
+    return this.combine("INTERSECT");
   }
 
   /**
    * Adds an EXCEPT clause to return rows in the first result set but not in the second.
    */
   except(): RawQueryBuilder {
-    this.sqlQuerySegments.push(sql`EXCEPT`);
-    return this;
+    return this.combine("EXCEPT");
   }
 
   /**
