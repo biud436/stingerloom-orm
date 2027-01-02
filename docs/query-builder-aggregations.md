@@ -167,17 +167,17 @@ const posts = await em
 
 ### WHERE EXISTS / NOT EXISTS
 
-Use `Conditions.exists()` or `Conditions.notExists()` for correlated subqueries:
+Use `Conditions.exists()` or `Conditions.notExists()` for correlated subqueries. Write the subquery in its own parentheses:
 
 ```typescript
 // Find authors who have at least one published post
 const authors = await em
   .createQueryBuilder(User, "a")
-  .where(Conditions.exists(sql`
+  .where(Conditions.exists(sql`(
     SELECT 1 FROM "post" "p"
     WHERE "p"."author_id" = "a"."id"
       AND "p"."status" = ${"published"}
-  `))
+  )`))
   .getMany();
 ```
 

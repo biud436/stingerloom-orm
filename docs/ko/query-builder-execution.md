@@ -226,7 +226,7 @@ const job = await em
 ::: warning
 NOWAIT과 SKIP LOCKED는 MySQL 8.0 이상, MariaDB 10.6 이상, PostgreSQL 9.5 이상이 필요합니다. MariaDB에는 `FOR SHARE`가 없으므로 공유 잠금 변형은 `LOCK IN SHARE MODE NOWAIT` / `LOCK IN SHARE MODE SKIP LOCKED`로 나갑니다. MariaDB인지는 `type: "mariadb"`나 서버 버전으로 판별합니다.
 
-SQLite에는 행 단위 잠금이 없습니다. 동시성 모델이 데이터베이스 단위입니다(`BEGIN EXCLUSIVE`). 쿼리 빌더는 다이얼렉트와 관계없이 SQL에 `FOR UPDATE`를 그대로 붙입니다. 그래서 SQLite에서 잠금 메서드를 호출하면 실행 시점에 SQL 문법 에러가 납니다. 여러 다이얼렉트에서 실행되는 코드라면 `em.getDriver().isSqlite()` / `isMySqlFamily()`로 분기하세요.
+SQLite에는 행 단위 잠금이 없습니다. 동시성 모델이 데이터베이스 단위입니다(`BEGIN EXCLUSIVE`). 쿼리 빌더는 다이얼렉트와 관계없이 SQL에 `FOR UPDATE`를 그대로 붙입니다. 그래서 SQLite에서 잠금 메서드를 호출하면 실행 시점에 SQL 문법 에러가 납니다. 여러 다이얼렉트에서 실행되는 코드라면 `em.getDriver() instanceof SqliteDriver`로 분기하세요.
 :::
 
 ## 인덱스 힌트
@@ -250,7 +250,7 @@ MySQL 인덱스 힌트는 세 종류입니다.
 | `forceIndex(name)` | `FORCE INDEX (name)` | 특정 인덱스 사용 강제 |
 | `ignoreIndex(name)` | `IGNORE INDEX (name)` | 특정 인덱스 제외 |
 
-MySQL이 아닌 드라이버에서도 이 호출은 받아들여집니다. 하지만 생성되는 SQL에서는 빠지고 경고도 나오지 않습니다. 같은 코드를 여러 다이얼렉트에 배포한다면 `em.getDriver().isMySqlFamily()`로 다이얼렉트를 확인한 뒤 호출하세요.
+MySQL이 아닌 드라이버에서도 이 호출은 받아들여집니다. 하지만 생성되는 SQL에서는 빠지고 경고도 나오지 않습니다. 같은 코드를 여러 다이얼렉트에 배포한다면 `em.getDriver()?.isMySqlFamily()`로 다이얼렉트를 확인한 뒤 호출하세요.
 
 PostgreSQL에서는 `hint()` 메서드로 [pg_hint_plan](https://pg-hint-plan.readthedocs.io/) 스타일 힌트를 넣습니다. 여러 번 호출하면 힌트가 쌓여 `/*+ ... */` 블록 하나로 합쳐집니다.
 
@@ -306,7 +306,7 @@ qb
 ```
 
 - `appendSql(fragment)`: 조립된 쿼리 끝에 `Sql` 조각을 끼워 넣습니다. 타입 있는 API가 다루지 못하는 절에 유용합니다(예: SELECT 별칭으로 정렬, 커스텀 `WINDOW` 정의).
-- `asSubquery(alias)`: 빌더를 `Sql`로 바꿉니다. 이 `Sql`은 `RawQueryBuilder.from()`이나 `Conditions.exists()`에 넘길 수 있습니다. 파라미터 바인딩도 보존됩니다.
+- `asSubquery(alias)`: 빌더를 별칭이 붙은 `Sql`로 바꿉니다. 이 `Sql`은 `RawQueryBuilder.from()`에 넘깁니다. 파라미터 바인딩도 보존됩니다. `EXISTS` 조건에는 별칭이 붙은 서브쿼리를 쓸 수 없습니다. 대신 `whereExistsSubquery()`나 `whereNotExistsSubquery()`에 빌더를 그대로 넘기세요.
 
 ## `getCount()` / `exists()`: 선택 상태는 무시됨
 

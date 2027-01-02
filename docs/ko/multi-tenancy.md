@@ -210,7 +210,7 @@ Database "mydb"
 `PostgresTenantMigrationRunner`는 테넌트 스키마 생성을 자동화합니다. public 스키마의 테이블 구조를 새 테넌트 스키마로 복제합니다.
 
 ```typescript
-import { PostgresTenantMigrationRunner, EntityManager } from "@stingerloom/orm";
+import { PostgresDriver, PostgresTenantMigrationRunner, EntityManager } from "@stingerloom/orm";
 
 const em = new EntityManager();
 await em.register({
@@ -224,7 +224,7 @@ await em.register({
   synchronize: true,  // creates tables in "public" schema
 });
 
-const driver = em.getDriver()!;
+const driver = em.getDriver() as PostgresDriver;
 const runner = new PostgresTenantMigrationRunner(driver, {
   sourceSchema: "public",  // copy table structure from here
 });
@@ -299,7 +299,7 @@ const runner = new PostgresTenantMigrationRunner(driver, {
 ```typescript
 // tenant-provisioning.service.ts
 import { Injectable, OnModuleInit } from "@nestjs/common";
-import { EntityManager, PostgresTenantMigrationRunner } from "@stingerloom/orm";
+import { EntityManager, PostgresDriver, PostgresTenantMigrationRunner } from "@stingerloom/orm";
 
 @Injectable()
 export class TenantProvisioningService implements OnModuleInit {
@@ -308,7 +308,7 @@ export class TenantProvisioningService implements OnModuleInit {
   constructor(private readonly em: EntityManager) {}
 
   async onModuleInit() {
-    const driver = this.em.getDriver()!;
+    const driver = this.em.getDriver() as PostgresDriver;
     this.runner = new PostgresTenantMigrationRunner(driver);
 
     // Create schemas for all known tenants on startup

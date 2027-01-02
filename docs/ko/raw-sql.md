@@ -116,16 +116,16 @@ const query = em.createQueryBuilder()
     WHERE ${U.isActive} = ${true}
     GROUP BY ${U.id}, ${U.role}, ${U.name}
   `)
-  .select([`${r.role}`, `${r.name}`, `${r.postCount}`])
+  .select([r.role.sql, r.name.sql, `${r.postCount.sql} AS "postCount"`])
   .from(sql`ranked ${r}`)
   .where([sql`${r.rank} <= ${3}`])
-  .orderBy([{ column: `${r.role}`, direction: "ASC" }, { column: `${r.rank}`, direction: "ASC" }])
+  .orderBy([{ column: r.role.sql, direction: "ASC" }, { column: r.rank.sql, direction: "ASC" }])
   .build();
 
 const top3PerRole = await em.query<{ role: string; name: string; postCount: number }>(query);
 ```
 
-TypeScript에서 `User.role`의 이름을 바꾸면 CTE 본문과 바깥 쿼리 양쪽에 그대로 반영됩니다. `"role"`과 `` `role` `` 중 어느 따옴표를 쓸지도 다이얼렉트에 따라 자동으로 선택됩니다.
+TypeScript에서 `User.role`의 이름을 바꾸면 CTE 본문에 그대로 반영됩니다. `em.aliasRef()`는 엔티티와 연결되지 않으므로 바깥 쿼리의 컬럼 이름은 직접 바꿔야 합니다. `"role"`과 `` `role` `` 중 어느 따옴표를 쓸지도 다이얼렉트에 따라 자동으로 선택됩니다.
 
 #### 4단계: `em.query()` (완전 raw)
 
@@ -463,12 +463,12 @@ GROUP BY는 블렌더와 같습니다. 그룹마다 모든 것이 결과 하나�
 ```typescript
 const query = em.createQueryBuilder()
   .selectWithWindow([
-    '"name"',
-    '"department"',
-    '"salary"',
+    "name",
+    "department",
+    "salary",
     {
       expr: "ROW_NUMBER()",
-      over: { partitionBy: '"department"', orderBy: '"salary" DESC' },
+      over: { partitionBy: "department", orderBy: "salary DESC" },
       alias: "rank",
     },
   ])
@@ -484,7 +484,7 @@ const ranked = await em.query(query);
 // ]
 ```
 
-`selectWithWindow()` 배열의 각 요소는 평범한 컬럼 문자열이거나 윈도 함수를 설명하는 객체입니다.
+`selectWithWindow()` 배열의 각 요소는 평범한 컬럼 문자열이거나 윈도 함수를 설명하는 객체입니다. 컬럼 이름은 따옴표 없이 씁니다. `select()`와 달리 이 메서드는 따옴표를 직접 붙이기 때문입니다.
 
 - `expr`: 적용할 함수 (`ROW_NUMBER()`, `RANK()`, `SUM(salary)` 등)
 - `over.partitionBy`: 그룹을 나눌 컬럼. GROUP BY와 비슷하지만 행을 합치지 않습니다.
@@ -508,11 +508,11 @@ const ranked = await em.query(query);
 ```typescript
 const query = em.createQueryBuilder()
   .selectWithWindow([
-    '"month"',
-    '"revenue"',
+    "month",
+    "revenue",
     {
       expr: "SUM(revenue)",
-      over: { orderBy: '"month" ASC' },
+      over: { orderBy: "month ASC" },
       alias: "cumulative_revenue",
     },
   ])
