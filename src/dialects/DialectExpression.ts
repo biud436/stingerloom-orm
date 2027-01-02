@@ -102,11 +102,40 @@ export interface DialectExpression {
   ): Sql;
 
   /**
+   * The text at a JSON path, with SQL NULL where the document holds a JSON
+   * `null`. Implement it when `jsonExtract(…, true)` does not do that: MySQL
+   * unquotes a JSON `null` to the string `'null'`.
+   */
+  jsonText?(
+    column: string,
+    path: ReadonlyArray<string | number>,
+    meta?: ColumnJsonMeta,
+  ): Sql;
+
+  /**
+   * Adjust a comparison between the text at a JSON path and plain values, for
+   * the values the database would otherwise compare as something else.
+   *
+   * - PostgreSQL: a number is compared by size, not as text.
+   * - MySQL: `true` / `false` are compared with the text of a JSON boolean.
+   *
+   * @param text - The result of `jsonExtract(…, true)`.
+   * @param values - The values on the other side, in order.
+   * @param ordering - True for `<`, `<=`, `>`, `>=` and BETWEEN.
+   */
+  jsonOperands?(
+    text: Sql,
+    values: readonly unknown[],
+    ordering: boolean,
+  ): { text: Sql; values: readonly unknown[] };
+
+  /**
    * JSON containment check: does the sub-document at `path` contain `value`?
    *
-   * - PostgreSQL: `(column #> path) @> value::jsonb`
+   * - PostgreSQL: `column -> path @> value::jsonb`
    * - MySQL: `JSON_CONTAINS(column, JSON candidate, '$.path')`
-   * - SQLite: falls back to equality for scalars; throws for objects.
+   * - SQLite: a scalar equals the value at the path, or an element of the array
+   *   there; throws for objects and arrays.
    */
   jsonContains(
     column: string,
@@ -118,9 +147,9 @@ export interface DialectExpression {
   /**
    * Key existence check on a JSON object located at `path`.
    *
-   * - PostgreSQL: `(column #> path) ? key`
+   * - PostgreSQL: `jsonb_exists(column -> path, key)`
    * - MySQL: `JSON_CONTAINS_PATH(column, 'one', '$.path.key')`
-   * - SQLite: `json_extract(column, '$.path.key') IS NOT NULL`
+   * - SQLite: `json_type(column, '$.path.key') IS NOT NULL`
    */
   jsonHasKey(
     column: string,

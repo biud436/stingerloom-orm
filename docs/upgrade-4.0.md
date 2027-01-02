@@ -338,6 +338,21 @@ qb.whereBetween("price", 10, 20); // 4.0
 
 A value converted by hand is converted twice, and the query returns other rows without an error. Look at each entity with a `transformer` or a custom column type. Raw `sql` fragments and `qAlias` conditions still take the stored value ([Where the transformer applies](./entities.md#column-transformers)).
 
+### JSON path conditions compare by value
+
+Conditions on a path of a JSON column, such as `u.profile.personal.age.gte(18)`, returned the wrong rows for some values in 3.x, without an error:
+
+| Condition | In 3.x |
+|---|---|
+| `.gt()` / `.gte()` / `.lt()` / `.lte()` / `.between()` with a number, on PostgreSQL | Compared as text, so `9` was greater than `18`. |
+| `.eq(true)` / `.eq(false)`, on MySQL and MariaDB | `true` matched no row, and `false` matched both. |
+| `.isNull()` where the document holds a JSON `null`, on MySQL and MariaDB | Did not match. `.as()` read the text `"null"`. |
+| `.contains("blue")` on an array, and `.hasKey()` of a key that holds `null`, on SQLite | Did not match. |
+| A `Date`, on PostgreSQL and MySQL | Compared in another format than the ISO string JSON stores. |
+| `.eq(null)` / `.neq(null)` | Matched no row. They are `.isNull()` and `.isNotNull()` now. |
+
+A workaround such as `.eq("true")` on MySQL or a `sql` fragment with a cast keeps working, and you can remove it. On PostgreSQL an index on the text of the path no longer serves a range of numbers; index the number instead ([How values are compared](./query-builder-json.md#how-values-are-compared)).
+
 ### `em.pipe()` skips soft-deleted rows
 
 The raw pipeline read every row, soft-deleted ones included, and rejected `withDeleted`. It now hides rows whose `@DeletedAt` column is set, as `find()` does, in every batch and in `count()`. A pipeline that has to read every row, such as a full export or a purge job, passes the new option:

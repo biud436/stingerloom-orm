@@ -72,9 +72,9 @@ export class SqliteExpression implements DialectExpression {
     value: unknown,
     _meta?: ColumnJsonMeta,
   ): Sql {
-    // SQLite has no native JSON containment operator. For scalars we fall back
-    // to an equality check at the given path; for objects/arrays we refuse
-    // rather than silently producing wrong results.
+    // SQLite has no native JSON containment operator. A scalar is looked up in
+    // the array at the path, or compared with the scalar there; for
+    // objects/arrays we refuse rather than silently producing wrong results.
     if (value === null || typeof value === "object") {
       throw new OrmError(
         OrmErrorCode.UNSUPPORTED_DATABASE,
@@ -83,7 +83,9 @@ export class SqliteExpression implements DialectExpression {
       );
     }
     const p = buildJsonPathString(path);
-    return sql`json_extract(${raw(column)}, ${p}) = ${value as string | number | boolean}`;
+    const scalar = value as string | number | boolean;
+    const element = sql`EXISTS (SELECT 1 FROM json_each(${raw(column)}, ${p}) AS "element" WHERE "element"."value" = ${scalar})`;
+    return sql`CASE json_type(${raw(column)}, ${p}) WHEN 'array' THEN ${element} ELSE json_extract(${raw(column)}, ${p}) = ${scalar} END`;
   }
 
   jsonHasKey(
@@ -93,7 +95,8 @@ export class SqliteExpression implements DialectExpression {
     _meta?: ColumnJsonMeta,
   ): Sql {
     const p = buildJsonPathString([...path, key]);
-    return sql`json_extract(${raw(column)}, ${p}) IS NOT NULL`;
+    // json_type(), because json_extract() is NULL for a key that holds null.
+    return sql`json_type(${raw(column)}, ${p}) IS NOT NULL`;
   }
 
   jsonArrayLength(

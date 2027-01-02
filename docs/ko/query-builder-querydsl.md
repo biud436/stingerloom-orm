@@ -239,7 +239,7 @@ await em.createQueryBuilder(User, "u")
   .getRawMany();
 ```
 
-JSON 경로 별칭은 다이얼렉트의 텍스트 추출 연산자로 컴파일됩니다. PostgreSQL은 `#>>`, MySQL은 `JSON_UNQUOTE(JSON_EXTRACT(...))`, SQLite는 `json_extract()`를 씁니다. 경로 문자열은 바인딩 파라미터로 넘깁니다. 그래서 직렬화 과정에서도 경로가 안전하게 보존됩니다.
+JSON 경로 별칭은 다이얼렉트의 텍스트 추출 연산자로 컴파일됩니다. PostgreSQL은 `->>`, MySQL은 `JSON_UNQUOTE(JSON_EXTRACT(...))`, SQLite는 `json_extract()`를 씁니다. 경로 문자열은 바인딩 파라미터로 넘깁니다. 그래서 직렬화 과정에서도 경로가 안전하게 보존됩니다.
 
 `addSelect(u.age.as("years"))`로 기존 SELECT 목록 뒤에 덧붙여도 됩니다. 한 번의 `select([...])`에 별칭 컬럼과 집계를 섞어 넣어도 됩니다.
 
@@ -1055,7 +1055,7 @@ qb.where(u.tags.arrayContains(["admin"]).not());       // NOT (...)
 | `random()` | `random()` `[0, 1)` 반환 | `RAND()` `[0, 1)` 반환 | `RANDOM()` 64-bit signed integer 반환 | SQLite에서 `[0, 1)` 범위가 필요하면 직접 정규화. |
 | Full-text search (`.matchAgainst()` / `Conditions.fullTextSearch`) | `to_tsvector / @@` (tsvector 파이프라인) | `MATCH() AGAINST(...)` (FULLTEXT 인덱스 필요) | DSL 미지원: `UNSUPPORTED_DATABASE`를 던짐 | SQLite는 FTS5 가상 테이블과 `em.query()`를 사용. |
 | `jsonContains`: object/array 값 | 네이티브 `@>` containment | 네이티브 `JSON_CONTAINS` | object/array 미지원: `UNSUPPORTED_DATABASE`를 던짐 | SQLite는 경로의 스칼라 동등 비교만 지원. `metadata.profile.role.eq('admin')` 형태나 raw SQL 사용. |
-| `jsonExtract` / `jsonHasKey` / `jsonArrayLength` / `jsonTypeOf` | 네이티브 (`->`, `?`, `jsonb_array_length`, `jsonb_typeof`) | 네이티브 (`JSON_EXTRACT`, `JSON_CONTAINS_PATH`, `JSON_LENGTH`, `JSON_TYPE`) | 네이티브 (`json_extract`, `json_array_length`, `json_type`) |  |
+| `jsonExtract` / `jsonHasKey` / `jsonArrayLength` / `jsonTypeOf` | 네이티브 (`->`, `jsonb_exists`, `jsonb_array_length`, `jsonb_typeof`) | 네이티브 (`JSON_EXTRACT`, `JSON_CONTAINS_PATH`, `JSON_LENGTH`, `JSON_TYPE`) | 네이티브 (`json_extract`, `json_array_length`, `json_type`) |  |
 | `ilike` (case-insensitive LIKE) | 네이티브 `ILIKE` | `*_ci` 콜레이션에서는 기본 `LIKE`가 대소문자 무시, `*_bin`은 `LOWER()`로 대체 | `LIKE`는 ASCII만 대소문자 무시, ASCII 밖의 유니코드는 ICU 확장 필요 |  |
 | 숫자 / 문자열 헬퍼 (`.abs`, `.floor`, `.ceil`, `.round`, `.length`, `.substring`, `.trim`, …) | 네이티브 | 네이티브 | 네이티브 |  |
 

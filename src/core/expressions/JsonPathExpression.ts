@@ -95,33 +95,32 @@ export class JsonPathCondition implements ConditionLike {
     const column = resolveColumn(this.ref);
     const m = this.meta;
     switch (this.kind) {
-      case "isNull": {
-        const extract = dialectExpression.jsonExtract(column, this.path, true, m);
-        return sql`${extract} IS NULL`;
-      }
-      case "isNotNull": {
-        const extract = dialectExpression.jsonExtract(column, this.path, true, m);
-        return sql`${extract} IS NOT NULL`;
-      }
+      case "isNull":
+        return sql`${jsonPathText(dialectExpression, column, this.path, m)} IS NULL`;
+      case "isNotNull":
+        return sql`${jsonPathText(dialectExpression, column, this.path, m)} IS NOT NULL`;
       case "compare": {
-        const extract = dialectExpression.jsonExtract(column, this.path, true, m);
-        return sql`${extract} ${raw(this.operator!)} ${this.value as any}`;
+        const { text, values } = this.operands(dialectExpression, column, [this.value]);
+        return sql`${text} ${raw(this.operator!)} ${values[0] as any}`;
       }
       case "in":
       case "notIn": {
-        const extract = dialectExpression.jsonExtract(column, this.path, true, m);
-        const values = (this.value as unknown[]) ?? [];
-        if (values.length === 0) {
+        const list = (this.value as unknown[]) ?? [];
+        if (list.length === 0) {
           return this.kind === "in" ? sql`1 = 0` : sql`1 = 1`;
         }
+        const { text, values } = this.operands(dialectExpression, column, list);
         const op = this.kind === "in" ? "IN" : "NOT IN";
         const placeholders = values.map((v) => sql`${v as any}`);
-        return sql`${extract} ${raw(op)} (${join(placeholders, ", ")})`;
+        return sql`${text} ${raw(op)} (${join(placeholders, ", ")})`;
       }
       case "between": {
-        const extract = dialectExpression.jsonExtract(column, this.path, true, m);
-        const [a, b] = this.value as [unknown, unknown];
-        return sql`${extract} BETWEEN ${a as any} AND ${b as any}`;
+        const { text, values } = this.operands(
+          dialectExpression,
+          column,
+          this.value as [unknown, unknown],
+        );
+        return sql`${text} BETWEEN ${values[0] as any} AND ${values[1] as any}`;
       }
       case "contains":
         return dialectExpression.jsonContains(column, this.path, this.value, m);
@@ -137,6 +136,32 @@ export class JsonPathCondition implements ConditionLike {
       }
     }
   }
+
+  /** The text at the path and the values it is compared with, for this dialect. */
+  private operands(
+    dialect: DialectExpression,
+    column: string,
+    values: readonly unknown[],
+  ): { text: Sql; values: readonly unknown[] } {
+    const text = dialect.jsonExtract(column, this.path, true, this.meta);
+    // A Date is an ISO string in a document, as JSON.stringify() writes it.
+    const stored = values.map((v) => (v instanceof Date ? v.toJSON() : v));
+    const ordering = this.kind === "between" || /^[<>]=?$/.test(this.operator ?? "");
+    return dialect.jsonOperands?.(text, stored, ordering) ?? { text, values: stored };
+  }
+}
+
+/** @internal The text at a JSON path, with SQL NULL for a JSON `null`. */
+export function jsonPathText(
+  dialect: DialectExpression,
+  column: string,
+  path: ReadonlyArray<JsonPathSegment>,
+  meta?: ColumnJsonMeta,
+): Sql {
+  return (
+    dialect.jsonText?.(column, path, meta) ??
+    dialect.jsonExtract(column, path, true, meta)
+  );
 }
 
 /**
@@ -242,13 +267,15 @@ class JsonPathExpressionBase {
   }
 
   eq(value: unknown): JsonPathCondition {
+    if (value === null) return this.isNull();
     return new JsonPathCondition(this._ref, this._path, "compare", "=", value, this._meta);
   }
   neq(value: unknown): JsonPathCondition {
+    if (value === null) return this.isNotNull();
     return new JsonPathCondition(this._ref, this._path, "compare", "!=", value, this._meta);
   }
   ne(value: unknown): JsonPathCondition {
-    return new JsonPathCondition(this._ref, this._path, "compare", "!=", value, this._meta);
+    return this.neq(value);
   }
   gt(value: unknown): JsonPathCondition {
     return new JsonPathCondition(this._ref, this._path, "compare", ">", value, this._meta);
@@ -361,7 +388,7 @@ class JsonPathExpressionBase {
       if (!dialect) {
         throw jsonPathDialectRequired("JsonPathExpression.as()");
       }
-      return dialect.jsonExtract(resolveColumn(ref), path, true, meta);
+      return jsonPathText(dialect, resolveColumn(ref), path, meta);
     });
   }
 

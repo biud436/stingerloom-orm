@@ -89,6 +89,23 @@ export class MySqlExpression implements DialectExpression {
     return sql`JSON_EXTRACT(${raw(column)}, ${p})`;
   }
 
+  jsonText(
+    column: string,
+    path: ReadonlyArray<string | number>,
+    meta?: ColumnJsonMeta,
+  ): Sql {
+    // JSON_UNQUOTE() turns a JSON null into the string 'null'.
+    return sql`IF(${this.jsonTypeOf(column, path, meta)} = 'NULL', NULL, ${this.jsonExtract(column, path, true, meta)})`;
+  }
+
+  jsonOperands(
+    text: Sql,
+    values: readonly unknown[],
+  ): { text: Sql; values: readonly unknown[] } {
+    // A bound boolean is 1 or 0, and the text 'true' compares to both as 0.
+    return { text, values: values.map((v) => (typeof v === "boolean" ? String(v) : v)) };
+  }
+
   jsonContains(
     column: string,
     path: ReadonlyArray<string | number>,

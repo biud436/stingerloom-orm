@@ -7,7 +7,7 @@ import {
   AggregateExpression,
   isAggregateExpression,
 } from "./AggregateExpression";
-import { isJsonPathExpression } from "./JsonPathExpression";
+import { isJsonPathExpression, jsonPathText } from "./JsonPathExpression";
 import { renderExpressionArg } from "./expressionArg";
 import { InvalidQueryError } from "../../errors/InvalidQueryError";
 
@@ -45,7 +45,7 @@ export function renderNullishArg(
       _path: ReadonlyArray<string | number>;
       _meta?: import("../../dialects/DialectExpression").ColumnJsonMeta;
     };
-    return dialect.jsonExtract(resolveColumn(jp._ref), jp._path, true, jp._meta);
+    return jsonPathText(dialect, resolveColumn(jp._ref), jp._path, jp._meta);
   }
   return renderExpressionArg(arg, resolveColumn, dialect);
 }

@@ -269,13 +269,13 @@ await em.createQueryBuilder(User, "u")
   .groupBy(["u.name", "u.metadata"])
   .getRawMany();
 // SELECT "u"."name" AS "display_name",
-//        ("u"."metadata" #>> $1) AS "contact",
+//        "u"."metadata" -> $1 ->> $2 AS "contact",
 //        COUNT("u"."id") AS "total"
 // …
 ```
 
 JSON path aliases compile to the dialect's preferred text-extraction
-operator (`#>>` on PostgreSQL, `JSON_UNQUOTE(JSON_EXTRACT(...))` on
+operator (`->>` on PostgreSQL, `JSON_UNQUOTE(JSON_EXTRACT(...))` on
 MySQL, `json_extract()` on SQLite) with the path supplied as a bound
 parameter — so it survives `getRawMany()` serialization and is free of
 injection risk.
@@ -1177,7 +1177,7 @@ When an expression has no equivalent on the active dialect, the renderer throws 
 | `random()` | `random()` returns `[0, 1)` | `RAND()` returns `[0, 1)` | `RANDOM()` returns 64-bit signed integer | SQLite callers should normalize to `[0, 1)` if they need a fraction. |
 | Full-text search (`.matchAgainst()` / `Conditions.fullTextSearch`) | `to_tsvector / @@` (tsvector pipeline) | `MATCH() AGAINST(...)` (FULLTEXT index required) | **Unsupported via DSL** — throws `UNSUPPORTED_DATABASE` | SQLite: use FTS5 virtual tables with `em.query()`. |
 | `jsonContains` — object/array value | Native `@>` containment | Native `JSON_CONTAINS` | **Unsupported for objects/arrays** — throws `UNSUPPORTED_DATABASE` | SQLite supports scalar equality at a path — use `metadata.profile.role.eq('admin')` or raw SQL. |
-| `jsonExtract` / `jsonHasKey` / `jsonArrayLength` / `jsonTypeOf` | Native (`->`, `?`, `jsonb_array_length`, `jsonb_typeof`) | Native (`JSON_EXTRACT`, `JSON_CONTAINS_PATH`, `JSON_LENGTH`, `JSON_TYPE`) | Native (`json_extract`, `json_array_length`, `json_type`) | — |
+| `jsonExtract` / `jsonHasKey` / `jsonArrayLength` / `jsonTypeOf` | Native (`->`, `jsonb_exists`, `jsonb_array_length`, `jsonb_typeof`) | Native (`JSON_EXTRACT`, `JSON_CONTAINS_PATH`, `JSON_LENGTH`, `JSON_TYPE`) | Native (`json_extract`, `json_array_length`, `json_type`) | — |
 | `ilike` (case-insensitive LIKE) | Native `ILIKE` | `LIKE` is case-insensitive by default on `*_ci` collations; `LOWER()` fallback for `*_bin` | `LIKE` is ASCII-insensitive; non-ASCII unicode requires the ICU extension | — |
 | Numeric / string helpers (`.abs`, `.floor`, `.ceil`, `.round`, `.length`, `.substring`, `.trim`, …) | Native | Native | Native | — |
 

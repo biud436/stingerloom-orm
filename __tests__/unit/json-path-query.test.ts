@@ -296,17 +296,15 @@ describe("PostgresExpression — JSON methods", () => {
     expect(s.sql).not.toContain("#>");
   });
 
-  it("jsonContains on json column falls back to #> + ARRAY (no GIN lift)", () => {
+  it("jsonContains on a json column casts the sub-document to jsonb", () => {
     const s = expr.jsonContains(
       '"u"."preferences"',
       ["theme"],
       "dark",
       { dbType: "json", nullable: true },
     );
-    // json type lacks @> / expression GIN — keep legacy form.
-    expect(s.sql).toContain("#>");
-    expect(s.sql).toContain("ARRAY[");
-    expect(s.sql).toContain("::jsonb");
+    // json has no @> of its own.
+    expect(s.sql).toBe('("u"."preferences" -> ?)::jsonb @> to_jsonb(?::text)');
   });
 
   it("jsonHasKey uses jsonb_exists() (avoids ? operator/placeholder collision)", () => {
