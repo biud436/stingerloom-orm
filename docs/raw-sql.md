@@ -312,8 +312,7 @@ const orderUsers = em.createQueryBuilder()
 const query = em.createQueryBuilder()
   .select(["*"])
   .from('"users"')
-  .where([])
-  .appendSql(sql`AND "id" IN ${orderUsers}`)
+  .where([sql`"id" IN ${orderUsers}`])
   .build();
 ```
 
