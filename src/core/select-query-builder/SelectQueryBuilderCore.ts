@@ -19,6 +19,7 @@ import type { ConditionLike, ColumnResolver } from "../expressions/ConditionLike
 import { resolveConditionInput } from "../expressions/conditionInput";
 import { withColumnNames } from "../expressions/bareColumnRef";
 import { withDayColumns } from "../expressions/columnOperand";
+import { operatorCondition, valueCondition } from "../query-builder/condition/operandCondition";
 import type {
   AggregateExpression,
   AggregateCondition,
@@ -35,7 +36,6 @@ import type { ColumnCondition } from "../query-builder/condition/ColumnCondition
 import type {
   RowValidator,
   ArrayValidator,
-  WhereOperator,
 } from "../query-builder/types";
 
 /**
@@ -607,93 +607,20 @@ export abstract class SelectQueryBuilderCore<T> {
     const column = columnOrCondition;
     const qualified = this.resolveColumn(column);
 
-    // Overload 2: where("name", "Alice") — 2 args, equals
-    if (value === undefined) {
-      const val = operatorOrValue;
-      if (val === null) {
-        return Conditions.isNull(qualified);
-      }
-      if (val instanceof Object && "sql" in val) {
-        // Sql object passed as value
-        return sql`${raw(qualified)} = ${val}`;
-      }
-      if (Array.isArray(val)) {
-        return Conditions.in(qualified, this.toStoredOperands(column, val));
-      }
-      return Conditions.equals(qualified, this.toStoredOperand(column, val));
-    }
-
-    // Overload 3: where("age", ">=", 18) — 3 args, operator
-    const operator = operatorOrValue as string;
     const stored = (v: any) => this.toStoredOperand(column, v);
-    const normalizedOp = operator.trim().toUpperCase() as WhereOperator;
+    // Overload 2: where("name", "Alice"), 2 args
+    if (value === undefined) return valueCondition(qualified, operatorOrValue, stored);
 
-    switch (normalizedOp) {
-      case "=":
-        // `col = NULL` is always UNKNOWN; rewrite to IS NULL so the explicit
-        // operator form matches the two-arg `where(col, null)` shorthand.
-        if (value === null) return Conditions.isNull(qualified);
-        return Conditions.equals(qualified, stored(value));
-      case "!=":
-      case "<>":
-        if (value === null) return Conditions.isNotNull(qualified);
-        return Conditions.notEquals(qualified, stored(value));
-      case ">":
-        return Conditions.gt(qualified, stored(value));
-      case ">=":
-        return Conditions.gte(qualified, stored(value));
-      case "<":
-        return Conditions.lt(qualified, stored(value));
-      case "<=":
-        return Conditions.lte(qualified, stored(value));
-      case "LIKE":
-        return Conditions.like(qualified, value);
-      case "NOT LIKE":
-        return Conditions.notLike(qualified, value);
-      case "ILIKE":
-        if (this.dialectExpression) {
-          return this.dialectExpression.ilike(qualified, value);
-        }
-        return sql`${raw(qualified)} ILIKE ${value}`;
-      case "IN":
-        return Conditions.in(
-          qualified,
-          (Array.isArray(value) ? value : [value]).map(stored),
-        );
-      case "NOT IN":
-        return Conditions.notIn(
-          qualified,
-          (Array.isArray(value) ? value : [value]).map(stored),
-        );
-      case "IS NULL":
-        return Conditions.isNull(qualified);
-      case "IS NOT NULL":
-        return Conditions.isNotNull(qualified);
-      case "BETWEEN":
-        if (Array.isArray(value) && value.length === 2) {
-          return Conditions.between(
-            qualified,
-            stored(value[0]),
-            stored(value[1]),
-          );
-        }
-        throw new OrmError(
-          OrmErrorCode.INVALID_QUERY,
-          `BETWEEN operator requires an array of [min, max]. Got: ${typeof value}`,
-        );
-      default:
-        throw new OrmError(
-          OrmErrorCode.INVALID_QUERY,
-          `Unsupported operator: "${operator}". Use =, !=, <>, <, >, <=, >=, LIKE, IN, NOT IN, IS NULL, IS NOT NULL, BETWEEN.`,
-        );
-    }
+    // Overload 3: where("age", ">=", 18), 3 args
+    const operator = operatorOrValue as string;
+    const condition = operatorCondition(qualified, operator, value, stored, this.dialectExpression);
+    if (condition) return condition;
+    throw new OrmError(
+      OrmErrorCode.INVALID_QUERY,
+      `Unsupported operator: "${operator}". Use =, !=, <>, <, >, <=, >=, LIKE, IN, NOT IN, IS NULL, IS NOT NULL, BETWEEN.`,
+    );
   }
 
-  /**
-   * Maps the operand of a string-column where (`where("u.price", ">", 12)`)
-   * through the column's `transformer.to`, so it is compared in the stored
-   * representation. `null` and raw `sql` operands are left as written.
-   */
   private comparesByDay(ref: string): boolean {
     const dot = ref.indexOf(".");
     return dot > 0
@@ -701,6 +628,11 @@ export abstract class SelectQueryBuilderCore<T> {
       : comparesByDay(this.propertyToColumnMap, ref);
   }
 
+  /**
+   * Maps the operand of a string-column where (`where("u.price", ">", 12)`)
+   * through the column's `transformer.to`, so it is compared in the stored
+   * representation. `null` and raw `sql` operands are left as written.
+   */
   private toStoredOperand(ref: string, value: any): any {
     if (
       value === null ||

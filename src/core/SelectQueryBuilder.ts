@@ -17,7 +17,6 @@ import {
   type ColumnResolver,
 } from "./expressions/ConditionLike";
 import { resolveConditionInput } from "./expressions/conditionInput";
-import { columnOperand } from "./expressions/columnOperand";
 import { OrderExpression, isOrderExpression } from "./expressions/OrderExpression";
 import { resolveColumnOrExpression } from "./expressions/bareColumnRef";
 import {
@@ -801,7 +800,7 @@ export class SelectQueryBuilder<
   whereNotIn(column: ColumnOf<T>, values: any[]): this;
   whereNotIn(column: string, values: any[]): this;
   whereNotIn(column: string, values: any[]): this {
-    const operands = columnOperand(internalState(this).columnResolver, column, values);
+    const operands = internalState(this).toStoredOperands(column, values);
     this.whereClauses.push(Conditions.notIn(this.resolveColumn(column), operands));
     return this;
   }
@@ -832,7 +831,7 @@ export class SelectQueryBuilder<
   whereBetween(column: ColumnOf<T>, min: any, max: any): this;
   whereBetween(column: string, min: any, max: any): this;
   whereBetween(column: string, min: any, max: any): this {
-    const [low, high] = columnOperand(internalState(this).columnResolver, column, [min, max]);
+    const [low, high] = internalState(this).toStoredOperands(column, [min, max]);
     this.whereClauses.push(Conditions.between(this.resolveColumn(column), low, high));
     return this;
   }
@@ -1552,6 +1551,7 @@ export class SelectQueryBuilder<
       internalState(this).columnResolver,
       (id) => this.em.wrap(id),
       this.dialectExpression,
+      internalState(this).toStoredOperand,
     );
     fn(group);
     this.whereClauses.push(group.build());
@@ -1579,6 +1579,7 @@ export class SelectQueryBuilder<
       internalState(this).columnResolver,
       (id) => this.em.wrap(id),
       this.dialectExpression,
+      internalState(this).toStoredOperand,
     );
     fn(group);
     const groupSql = group.build();

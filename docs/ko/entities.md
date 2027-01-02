@@ -346,7 +346,7 @@ ssn: string;
 | 커서 인코딩, `orderBy` | 저장된 값 |
 | `increment` / `decrement` | 저장된 값을 그대로 계산하는 raw 연산 |
 
-where 규칙은 `find`, `findOne`, `count`, `exists`, 집계, `findWithCursor`, `updateMany` / `delete` / `softDelete` / `restore`의 조건에 적용됩니다. 쿼리 빌더의 `where(column, value)`, `where(column, operator, value)`, `whereIn`, where 객체 형태에도 적용됩니다. 범위 연산자는 `to`가 값의 순서를 보존한다고 가정합니다. `sum` / `avg`는 `from`이 센트를 원 단위로 바꾸는 것 같은 선형 변환이라고 가정합니다. `min` / `max`는 순서만 보존되면 됩니다. `from`이 유한한 숫자를 반환하지 않는 집계는 저장된 값을 그대로 반환합니다. `json`과 `jsonb` 컬럼의 조건에 문자열을 주면 저장할 때와 같은 JSON으로 바꿔서 비교합니다. 그 밖의 값은 드라이버에 그대로 전달합니다.
+where 규칙은 `find`, `findOne`, `count`, `exists`, 집계, `findWithCursor`, `updateMany` / `delete` / `softDelete` / `restore`의 조건에 적용됩니다. 쿼리 빌더의 `where(column, value)`, `where(column, operator, value)`, `whereIn`, `whereNotIn`, `whereBetween`, where 객체 형태에도 적용됩니다. `andWhereGroup`과 `orWhereGroup` 안의 조건도 같습니다. 범위 연산자는 `to`가 값의 순서를 보존한다고 가정합니다. `sum` / `avg`는 `from`이 센트를 원 단위로 바꾸는 것 같은 선형 변환이라고 가정합니다. `min` / `max`는 순서만 보존되면 됩니다. `from`이 유한한 숫자를 반환하지 않는 집계는 저장된 값을 그대로 반환합니다. `json`과 `jsonb` 컬럼의 조건에 문자열을 주면 저장할 때와 같은 JSON으로 바꿔서 비교합니다. 그 밖의 값은 드라이버에 그대로 전달합니다.
 
 읽기 전용인 레거시 `transform` 옵션은 하위 호환을 위해 지금도 동작합니다. 같은 컬럼에 `transform`과 `transformer`를 모두 설정하면 읽기 방향에서는 `transformer.from`이 우선합니다. `transform` 옵션은 deprecated입니다. 새 코드에서는 항상 `transformer`를 쓰세요.
 
