@@ -345,6 +345,18 @@ SQLite는 연결이 하나뿐입니다. 예전에는 겹친 트랜잭션들이 �
 UPDATE events SET day = date(day, 'localtime') WHERE day LIKE '%Z';
 ```
 
+### `transformer`를 적용하는 쿼리 빌더 조건
+
+3.x의 `where()`와 `whereIn()`은 컬럼의 `transformer.to`로 값을 변환한 뒤 비교했습니다. 반면 `whereNotIn()`과 `whereBetween()`은 넘긴 값을 그대로 비교했습니다. `andWhereGroup()`과 `orWhereGroup()` 안의 조건도 마찬가지였습니다. 이제 모두 값을 변환합니다. 엔티티의 속성에 담기는 값을 그대로 넘기세요. 그동안 변환하지 않던 조건에 넘기려고 값을 직접 변환했다면 그 코드는 제거하세요.
+
+```typescript
+// transformer가 price를 센트 단위로 변환합니다
+qb.whereBetween("price", 1000, 2000); // 3.x
+qb.whereBetween("price", 10, 20); // 4.0
+```
+
+직접 변환한 값을 넘기면 두 번 변환됩니다. 이때 쿼리는 에러 없이 다른 행을 반환합니다. 그래서 `transformer`나 커스텀 컬럼 타입을 쓰는 엔티티를 하나씩 확인해야 합니다. raw `sql` 조각과 `qAlias` 조건에는 예전처럼 저장된 값을 넘깁니다. 자세한 내용은 [컬럼 트랜스포머](./entities.md#컬럼-트랜스포머)에 있습니다.
+
 ### 소프트 삭제된 행을 읽지 않는 `em.pipe()`
 
 예전의 raw 파이프라인은 소프트 삭제된 행까지 모든 행을 읽었습니다. 그리고 `withDeleted`를 거부했습니다. 이제는 `find()`처럼 `@DeletedAt` 컬럼에 값이 있는 행을 읽지 않습니다. 모든 배치와 `count()`에 같은 규칙이 적용됩니다. 전체 내보내기나 하드 삭제 작업처럼 모든 행을 읽어야 하는 파이프라인에는 새 옵션을 넘기세요.

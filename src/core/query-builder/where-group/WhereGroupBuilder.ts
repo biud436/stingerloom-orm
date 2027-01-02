@@ -7,6 +7,7 @@ import { columnOperand } from "../../expressions/columnOperand";
 import type { DialectExpression } from "../../../dialects/DialectExpression";
 import { OrmError } from "../../../errors/OrmError";
 import { OrmErrorCode } from "../../../errors/OrmErrorCode";
+import { operatorCondition, valueCondition } from "../condition/operandCondition";
 import type { WhereOperator } from "../types";
 import { resolveUndefinedOperatorValue } from "../whereArguments";
 
@@ -39,6 +40,8 @@ export class WhereGroupBuilder<T> {
      * construct groups without a live EntityManager.
      */
     private readonly dialectExpression?: DialectExpression,
+    /** A value as the column `ref` stores it: what its write transformer makes of it. */
+    private readonly toStoredOperand: (ref: string, value: any) => any = (_ref, value) => value,
   ) {}
 
   where(condition: Sql): this;
@@ -67,49 +70,27 @@ export class WhereGroupBuilder<T> {
       value = resolveUndefinedOperatorValue("where", columnOrCondition as string, valueOrOperator);
     }
     const col = this.columnResolver(columnOrCondition);
-    valueOrOperator = columnOperand(this.columnResolver, columnOrCondition, valueOrOperator);
-    value = columnOperand(this.columnResolver, columnOrCondition, value);
-    if (value !== undefined) {
-      const op = (valueOrOperator as string).trim().toUpperCase();
-      if (op === "IS NULL") {
-        this.conditions.push(Conditions.isNull(col));
-      } else if (op === "IS NOT NULL") {
-        this.conditions.push(Conditions.isNotNull(col));
-      } else if (op === "IN") {
-        this.conditions.push(Conditions.in(col, value as any[]));
-      } else if (op === "NOT IN") {
-        this.conditions.push(Conditions.notIn(col, value as any[]));
-      } else if (op === "BETWEEN") {
-        const [min, max] = value as [any, any];
-        this.conditions.push(Conditions.between(col, min, max));
-      } else if (op === "LIKE") {
-        this.conditions.push(Conditions.like(col, value));
-      } else if (op === "NOT LIKE") {
-        this.conditions.push(Conditions.notLike(col, value));
-      } else {
-        this.conditions.push(sql`${raw(col)} ${raw(op)} ${value}`);
-      }
-    } else if (valueOrOperator === null) {
-      // where(col, null) means IS NULL — `col = NULL` is always UNKNOWN.
-      this.conditions.push(Conditions.isNull(col));
-    } else if (Array.isArray(valueOrOperator)) {
-      // where(col, [...]) is shorthand for an IN list, matching the top-level
-      // builder's resolveCondition behavior.
-      this.conditions.push(Conditions.in(col, valueOrOperator));
-    } else {
-      this.conditions.push(Conditions.equals(col, valueOrOperator));
+    const stored = (v: any) => this.toStoredOperand(columnOrCondition, v);
+    if (value === undefined) {
+      this.conditions.push(valueCondition(col, valueOrOperator, stored));
+      return this;
     }
+    const operator = valueOrOperator as string;
+    this.conditions.push(
+      operatorCondition(col, operator, value, stored, this.dialectExpression) ??
+        sql`${raw(col)} ${raw(operator.trim().toUpperCase())} ${columnOperand(this.columnResolver, columnOrCondition, value)}`,
+    );
     return this;
   }
 
   whereIn(column: string, values: any[]): this {
-    const operands = columnOperand(this.columnResolver, column, values);
+    const operands = values.map((v) => this.toStoredOperand(column, v));
     this.conditions.push(Conditions.in(this.columnResolver(column), operands));
     return this;
   }
 
   whereNotIn(column: string, values: any[]): this {
-    const operands = columnOperand(this.columnResolver, column, values);
+    const operands = values.map((v) => this.toStoredOperand(column, v));
     this.conditions.push(Conditions.notIn(this.columnResolver(column), operands));
     return this;
   }
@@ -125,7 +106,7 @@ export class WhereGroupBuilder<T> {
   }
 
   whereBetween(column: string, min: any, max: any): this {
-    const [low, high] = columnOperand(this.columnResolver, column, [min, max]);
+    const [low, high] = [min, max].map((v) => this.toStoredOperand(column, v));
     this.conditions.push(Conditions.between(this.columnResolver(column), low, high));
     return this;
   }

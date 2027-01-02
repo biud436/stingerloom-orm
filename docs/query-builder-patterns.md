@@ -56,7 +56,7 @@ qb.where("active", true)
 // WHERE "active" = true AND ("age" >= 18 AND "role" = 'user')
 ```
 
-The group builder supports the same WHERE helpers as the main builder: `whereIn()`, `whereNull()`, `whereNotNull()`, `whereBetween()`, `whereLike()`.
+The group builder supports the same WHERE helpers as the main builder: `whereIn()`, `whereNotIn()`, `whereNull()`, `whereNotNull()`, `whereBetween()`, `whereLike()`.
 
 ```typescript
 qb.where("status", "active")

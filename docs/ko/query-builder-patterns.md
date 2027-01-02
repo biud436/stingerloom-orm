@@ -60,7 +60,7 @@ qb.where("active", true)
 // WHERE "active" = true AND ("age" >= 18 AND "role" = 'user')
 ```
 
-그룹 빌더는 `whereIn()`, `whereNull()`, `whereNotNull()`, `whereBetween()`, `whereLike()` 등 메인 빌더와 같은 WHERE 헬퍼를 모두 지원합니다.
+그룹 빌더는 `whereIn()`, `whereNotIn()`, `whereNull()`, `whereNotNull()`, `whereBetween()`, `whereLike()` 등 메인 빌더와 같은 WHERE 헬퍼를 모두 지원합니다.
 
 ## 재사용 가능한 변환: `pipe()`
 

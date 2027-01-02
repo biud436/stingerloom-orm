@@ -326,6 +326,18 @@ Rows that 3.x wrote are still read as the same date, but conditions no longer fi
 UPDATE events SET day = date(day, 'localtime') WHERE day LIKE '%Z';
 ```
 
+### Query builder conditions apply the `transformer`
+
+In 3.x `whereNotIn()`, `whereBetween()` and the conditions inside `andWhereGroup()` / `orWhereGroup()` compared a column with the value as you gave it, while `where()` and `whereIn()` applied the `transformer.to` of the column first. Now all of them apply it. Give the value your entity holds, and remove a conversion you wrote for these methods:
+
+```typescript
+// price is stored in cents through a transformer
+qb.whereBetween("price", 1000, 2000); // 3.x
+qb.whereBetween("price", 10, 20); // 4.0
+```
+
+A value converted by hand is converted twice, and the query returns other rows without an error. Look at each entity with a `transformer` or a custom column type. Raw `sql` fragments and `qAlias` conditions still take the stored value ([Where the transformer applies](./entities.md#column-transformers)).
+
 ### `em.pipe()` skips soft-deleted rows
 
 The raw pipeline read every row, soft-deleted ones included, and rejected `withDeleted`. It now hides rows whose `@DeletedAt` column is set, as `find()` does, in every batch and in `count()`. A pipeline that has to read every row, such as a full export or a purge job, passes the new option:
