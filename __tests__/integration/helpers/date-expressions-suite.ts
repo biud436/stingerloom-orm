@@ -125,7 +125,8 @@ export function defineDateExpressionsSuite(
       expect(await number(after(40 * HOUR), exp.dateDiff(b.end, b.start, "day"))).toBe(1);
       expect(await number(after(40 * HOUR), exp.dateDiff(b.start, b.end, "day"))).toBe(-1);
       expect(await number(after(59 * MINUTE), exp.dateDiff(b.end, b.start, "hour"))).toBe(0);
-      expect(await number(after(1_900), exp.dateDiff(b.end, b.start, "second"))).toBe(1);
+      expect(await number(after(119_000), exp.dateDiff(b.end, b.start, "minute"))).toBe(1);
+      expect(await number(after(119_000), exp.dateDiff(b.end, b.start, "second"))).toBe(119);
       expect(await number(after(3 * DAY), exp.dateDiff(b.end, start, "day"))).toBe(3);
     });
 
