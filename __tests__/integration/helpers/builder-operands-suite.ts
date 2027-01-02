@@ -134,6 +134,16 @@ export function defineBuilderOperandsSuite(
       expect(await shops((qb) => qb.andWhereGroup((g: any) => g.where("p.price", 3)))).toEqual([2]);
     });
 
+    it("onVal() of a join with null", async () => {
+      const joined = (operator: string) =>
+        names((qb) =>
+          qb.innerJoin(E.Item, "j", (join: any) => join.on("j.id", "=", "i.id").onVal("j.price", operator, null)),
+        );
+      expect(await joined("=")).toEqual(["dan"]);
+      expect(await joined("!=")).toEqual(["ann", "bob", "cat"]);
+      expect(await joined("<>")).toEqual(["ann", "bob", "cat"]);
+    });
+
     it("whereHas() and withCount() callbacks", async () => {
       const shops = await em
         .createQueryBuilder(E.Shop, "s")

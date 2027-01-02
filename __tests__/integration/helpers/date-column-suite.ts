@@ -241,10 +241,12 @@ export function defineDateColumnSuite(
       });
 
       it("a joined table and an aggregate", async () => {
-        const rows = await em.createQueryBuilder(E.Event, "a")
-          .innerJoin(E.Event, "b", (join: any) => join.on("a.id", "=", "b.id").onVal("b.day", "=", day(2)))
-          .getMany();
-        expect(titles(rows)).toEqual(["e2"]);
+        const joined = async (on: (join: any) => any) =>
+          titles(await em.createQueryBuilder(E.Event, "a")
+            .innerJoin(E.Event, "b", (join: any) => on(join.on("a.id", "=", "b.id"))).getMany());
+        expect(await joined((join) => join.onVal("b.day", "=", day(2)))).toEqual(["e2"]);
+        expect(await joined((join) => join.onIn("b.day", [day(1), day(2)]))).toEqual(["e1", "e2"]);
+        expect(await joined((join) => join.onValBetween("b.day", day(2), day(3)))).toEqual(["e2", "e3"]);
         const e = qAlias(E.Event, "e") as any;
         const last = await em.createQueryBuilder(e)
           .select(["title"]).groupBy(["title"]).having(e.day.max().eq(day(3))).getRawMany();
